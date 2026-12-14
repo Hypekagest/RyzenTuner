@@ -1,0 +1,124 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Media;
+
+namespace RyzenTuner.Controls;
+
+/// <summary>
+/// AMD Ryzen Master / Hydra inspired circular radial arc gauge for top telemetry strip.
+/// </summary>
+public sealed class ArcGaugeControl : FrameworkElement
+{
+    public static readonly DependencyProperty TitleProperty =
+        DependencyProperty.Register(nameof(Title), typeof(string), typeof(ArcGaugeControl),
+            new FrameworkPropertyMetadata("METRIC", FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty ValueProperty =
+        DependencyProperty.Register(nameof(Value), typeof(double), typeof(ArcGaugeControl),
+            new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty MaximumProperty =
+        DependencyProperty.Register(nameof(Maximum), typeof(double), typeof(ArcGaugeControl),
+            new FrameworkPropertyMetadata(100.0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty DisplayTextProperty =
+        DependencyProperty.Register(nameof(DisplayText), typeof(string), typeof(ArcGaugeControl),
+            new FrameworkPropertyMetadata("0", FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty SubTextProperty =
+        DependencyProperty.Register(nameof(SubText), typeof(string), typeof(ArcGaugeControl),
+            new FrameworkPropertyMetadata("", FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty AccentColorProperty =
+        DependencyProperty.Register(nameof(AccentColor), typeof(Color), typeof(ArcGaugeControl),
+            new FrameworkPropertyMetadata(Color.FromRgb(0xFF, 0x6B, 0x1A), FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public string Title { get => (string)GetValue(TitleProperty); set => SetValue(TitleProperty, value); }
+    public double Value { get => (double)GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
+    public double Maximum { get => (double)GetValue(MaximumProperty); set => SetValue(MaximumProperty, value); }
+    public string DisplayText { get => (string)GetValue(DisplayTextProperty); set => SetValue(DisplayTextProperty, value); }
+    public string SubText { get => (string)GetValue(SubTextProperty); set => SetValue(SubTextProperty, value); }
+    public Color AccentColor { get => (Color)GetValue(AccentColorProperty); set => SetValue(AccentColorProperty, value); }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        double w = ActualWidth;
+        double h = ActualHeight;
+        if (w < 60 || h < 60) return;
+
+        // Card container
+        var cardBg = new SolidColorBrush(Color.FromRgb(0x13, 0x19, 0x26));
+        var cardBorder = new Pen(new SolidColorBrush(Color.FromRgb(0x24, 0x2F, 0x45)), 1);
+        dc.DrawRoundedRectangle(cardBg, cardBorder, new Rect(0, 0, w, h), 8, 8);
+
+        double cx = w / 2.0;
+        double cy = h * 0.56;
+        double radius = Math.Min(w, h) * 0.36;
+
+        // 240-degree sweep arc (from 150° to 390°)
+        const double startDeg = 150.0;
+        const double sweepDeg = 240.0;
+
+        // Track arc
+        var trackPen = new Pen(new SolidColorBrush(Color.FromRgb(0x25, 0x30, 0x47)), 6.5)
+        {
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round
+        };
+        DrawArc(dc, cx, cy, radius, startDeg, sweepDeg, trackPen);
+
+        // Active value arc
+        double frac = Maximum > 0 ? Math.Clamp(Value / Maximum, 0.0, 1.0) : 0.0;
+        if (frac > 0.005)
+        {
+            var accentPen = new Pen(new SolidColorBrush(AccentColor), 6.5)
+            {
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round
+            };
+            DrawArc(dc, cx, cy, radius, startDeg, sweepDeg * frac, accentPen);
+        }
+
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var fontBold = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+        var fontNormal = new Typeface("Segoe UI");
+
+        // Top Title
+        var titleFt = new FormattedText(Title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            fontBold, 10.5, new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1)), dpi);
+        dc.DrawText(titleFt, new Point(cx - titleFt.Width / 2.0, 5));
+
+        // Center Value
+        var valFt = new FormattedText(DisplayText ?? "0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            fontBold, 17.5, new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC)), dpi);
+        dc.DrawText(valFt, new Point(cx - valFt.Width / 2.0, cy - valFt.Height / 2.0 - 2));
+
+        // Bottom SubText
+        if (!string.IsNullOrEmpty(SubText))
+        {
+            var subFt = new FormattedText(SubText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                fontBold, 10.5, new SolidColorBrush(AccentColor), dpi);
+            dc.DrawText(subFt, new Point(cx - subFt.Width / 2.0, h - subFt.Height - 4));
+        }
+    }
+
+    private static void DrawArc(DrawingContext dc, double cx, double cy, double r, double startDeg, double sweepDeg, Pen pen)
+    {
+        if (sweepDeg <= 0.1) return;
+        double startRad = startDeg * Math.PI / 180.0;
+        double endRad = (startDeg + sweepDeg) * Math.PI / 180.0;
+
+        var startPt = new Point(cx + r * Math.Cos(startRad), cy + r * Math.Sin(startRad));
+        var endPt = new Point(cx + r * Math.Cos(endRad), cy + r * Math.Sin(endRad));
+        bool isLargeArc = sweepDeg > 180.0;
+
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            ctx.BeginFigure(startPt, isFilled: false, isClosed: false);
+            ctx.ArcTo(endPt, new Size(r, r), 0, isLargeArc, SweepDirection.Clockwise, isStroked: true, isSmoothJoin: true);
+        }
+        geo.Freeze();
+        dc.DrawGeometry(null, pen, geo);
+    }
+}

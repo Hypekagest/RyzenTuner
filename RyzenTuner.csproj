@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>RyzenTuner</AssemblyName>
+    <RootNamespace>RyzenTuner</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>3.3.0</Version>
+    <Product>RyzenTuner</Product>
+    <Description>Clean-room AMD Ryzen Telemetry, Per-Core Stability Diagnostic, WHEA Monitor &amp; Curve Optimizer Manager (Zero-WinRing0)</Description>
+  </PropertyGroup>
+
+</Project>

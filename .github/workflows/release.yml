@@ -1,0 +1,45 @@
+name: Build and Release RyzenTuner
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Release
+        run: dotnet build RyzenTuner.csproj -c Release -o publish
+
+      - name: Prepare Release Archive
+        shell: pwsh
+        run: |
+          Remove-Item 'publish\*.pdb' -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force 'publish\Modules' | Out-Null
+          Copy-Item 'README.md' 'publish\README.md' -Force
+          Copy-Item 'LICENSE' 'publish\LICENSE' -Force
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'dev' }
+          $zipName = "RyzenTuner-$tag-win-x64.zip"
+          Compress-Archive -Path 'publish\*' -DestinationPath $zipName -Force
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" "$env:ZIP_NAME" --title "RyzenTuner ${{ github.ref_name }}" --generate-notes

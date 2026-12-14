@@ -1,0 +1,1225 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Threading;
+using RyzenTuner.Models;
+using RyzenTuner.Services;
+
+namespace RyzenTuner.ViewModels;
+
+public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
+{
+    private readonly NativeTelemetryService _telemetryService = new();
+    private readonly WheaMonitorService _wheaService = new();
+    private readonly ProfileService _profileService = new();
+    private readonly HardwareBackendDetector _backendDetector = new();
+    private readonly PowerPlanService _powerPlanService = new();
+    private readonly BenchmarkService _benchmarkService = new();
+    private readonly ModuleInstallerService _moduleInstaller = new();
+    private readonly RyzenSmuBridge _smuBridge;
+    private readonly HybridOcEngine _hybridOcEngine;
+    private readonly PerCoreStressEngine _stressEngine;
+    private readonly AllCoreOcAutoTuner _allCoreAutoTuner;
+    private readonly DispatcherTimer _telemetryTimer;
+    private readonly Dictionary<int, CoreCoSearchState> _coSearchStates = new();
+
+    private CancellationTokenSource? _diagnosticCts;
+    private CancellationTokenSource? _benchmarkCts;
+    private CancellationTokenSource? _allCoreTuneCts;
+    private TuningProfile? _selectedProfile;
+    private CoreTelemetry? _selectedCore;
+    private WindowsPowerPlan? _selectedPowerPlan;
+    private BenchmarkResult? _selectedBenchmark;
+
+    // Navigation (0=Control, 1=AutoTuner, 2=Hybrid/Manual, 3=Bench/Charts, 4=BIOS/Profiles, 5=System/PawnIO/WHEA)
+    private int _activeNavIndex;
+
+    private bool _isDiagnosticRunning;
+    private double _diagnosticProgress;
+    private string _diagnosticStatus = "Pronto: scegli la velocità e avvia l'Auto-Tuner adattivo per-core.";
+
+    private bool _isBenchmarkRunning;
+    private double _benchmarkProgress;
+    private string _benchmarkStatus = "Pronto per misurare le prestazioni Single-Core e Multi-Core.";
+    private int _benchmarkDurationSeconds = 5;
+    private int _latestSingleCoreScore;
+    private int _latestMultiCoreScore;
+
+    // Live Telemetry & Gauges
+    private double _averageClockMHz;
+    private double _peakClockMHz;
+    private double _averageLoadPercent;
+    private double _liveTempValue;
+    private string _liveTempDisplay = "N/D";
+    private string _liveTempSub = "Richiede PawnIO";
+    private double _liveVcoreValue;
+    private string _liveVcoreDisplay = "Auto";
+    private string _liveVcoreSub = "PBO2 / BIOS";
+    private double _livePowerValue;
+    private string _livePowerDisplay = "-";
+    private string _livePowerSub = "Limite PPT";
+    private string _ramUsageText = "-";
+    private string _uptimeText = "-";
+    private int _recentWheaCount;
+    private string _biosGuidePreview = string.Empty;
+    private string _lastSmuActionBanner = string.Empty;
+
+    // Diagnostic & Adaptive CO Settings
+    private int _secondsPerCore = 20;
+    private int _diagnosticPasses = 3;
+    private bool _autoApplyCoBetweenPasses = true;
+    private WorkloadMode _selectedWorkload = WorkloadMode.GamingSim;
+    private bool _useBothSmtThreads = true;
+    private bool _stopOnFirstError;
+    private int _coStepBack = 5;
+    private int _coStepForward = 5; // Coarse-to-fine default (-5 instead of timid -2!)
+    private int _bulkCoValue = -15;
+    private string _newProfileName = "Custom Ryzen Profile";
+
+    private bool _useExternalStressTool;
+    private string _externalToolPath = string.Empty;
+    private string _externalToolArgs = "skip-warnings stress BBP VT3 -TL:{seconds}";
+
+    // All-Core OC Auto-Tuner state
+    private bool _isAllCoreTuning;
+    private double _allCoreTuneProgress;
+    private string _allCoreTuneStatus = "Scegli un profilo sicuro e avvia l'Auto-Tuner All-Core per trovare frequenza e tensione ottimali.";
+    private AllCoreTuningPreset _selectedAllCorePreset = AllCoreTuningPreset.BalancedDaily;
+    private int _allCoreSecondsPerStep = 15;
+
+    // Hybrid OC State
+    private bool _hybridOcEnabled;
+    private string _hybridOcStateBadge = "Inattivo";
+    private int _hybridP2EnterLoad = 70;
+    private int _hybridP1ReturnLoad = 45;
+    private int _hybridHysteresisSec = 2;
+    private int _hybridThermalAbortC = 88;
+    private bool _hybridRevertOnWhea = true;
+
+    public event EventHandler<(double AvgClock, double PeakClock, double AvgLoad)>? TelemetrySampled;
+
+    public CpuTopologyInfo Topology { get; }
+    public RyzenSafetyEnvelope Safety => Topology.SafetyEnvelope;
+    public HardwareBackendStatus BackendStatus { get; }
+    public RyzenSmuBridge SmuBridge => _smuBridge;
+
+    public ObservableCollection<CoreTelemetry> Cores { get; } = new();
+    public ObservableCollection<TuningProfile> Profiles { get; } = new();
+    public ObservableCollection<WheaEventEntry> WheaEvents { get; } = new();
+    public ObservableCollection<WindowsPowerPlan> PowerPlans { get; } = new();
+    public ObservableCollection<BenchmarkResult> BenchmarkHistory { get; } = new();
+    public ObservableCollection<string> LogEntries { get; } = new();
+
+    public IReadOnlyList<WorkloadOption> AvailableWorkloads { get; } = new List<WorkloadOption>
+    {
+        new() { Mode = WorkloadMode.GamingSim, DisplayName = "Gaming (Simulazione Videogiochi — Consigliato)" },
+        new() { Mode = WorkloadMode.TransientBurst, DisplayName = "Transient Burst (Salti Boost / Idle)" },
+        new() { Mode = WorkloadMode.MixedFloatInt, DisplayName = "Misto Float + Integer" },
+        new() { Mode = WorkloadMode.CacheStress, DisplayName = "Stress Cache L1 / L2 / L3" },
+        new() { Mode = WorkloadMode.Avx2Heavy, DisplayName = "AVX2 / FMA Heavy (Carico Estremo)" }
+    };
+
+    public string CpuSummaryLine =>
+        $"{Topology.PhysicalCores}C / {Topology.LogicalProcessors}T  •  {Topology.CcdCount} CCD  •  L2 {Topology.L2CacheKBPerCore}KB  •  L3 {Topology.L3CacheMBTotal}MB";
+
+    public string SafetyLimitsSummary =>
+        $"Limiti sicuri {Safety.Codename}: Vcore max {Safety.HardMaxVoltageV:F3}V (daily ≤ {Safety.RecommendedMaxDailyVoltageV:F3}V)  •  CO {Safety.MinCoOffset}..+{Safety.MaxCoOffset}  •  Abort termico {Safety.DefaultThermalAbortC}°C";
+
+    public string SmuStatusBadge => _smuBridge.LiveSmuWriteReady ? "SMU LIVE ATTIVO" : "SAFE / BIOS MODE";
+    public string SmuStatusDetails => _smuBridge.StatusSummary;
+    public string ModulesFolderPath => _smuBridge.ModulesDirectory;
+    public bool IsCurveShaperSupported => Safety.SupportsCurveShaper;
+
+    // Navigation Index & Visibility Helpers
+    public int ActiveNavIndex
+    {
+        get => _activeNavIndex;
+        set
+        {
+            if (_activeNavIndex != value)
+            {
+                _activeNavIndex = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsControlView));
+                OnPropertyChanged(nameof(IsAutoTunerView));
+                OnPropertyChanged(nameof(IsHybridManualView));
+                OnPropertyChanged(nameof(IsBenchChartsView));
+                OnPropertyChanged(nameof(IsBiosProfilesView));
+                OnPropertyChanged(nameof(IsSystemView));
+            }
+        }
+    }
+
+    public bool IsControlView => ActiveNavIndex == 0;
+    public bool IsAutoTunerView => ActiveNavIndex == 1;
+    public bool IsHybridManualView => ActiveNavIndex == 2;
+    public bool IsBenchChartsView => ActiveNavIndex == 3;
+    public bool IsBiosProfilesView => ActiveNavIndex == 4;
+    public bool IsSystemView => ActiveNavIndex == 5;
+
+    // Operating Mode selector (Ryzen Master Mode Cards)
+    public OperatingMode ActiveMode
+    {
+        get => SelectedProfile?.Mode ?? OperatingMode.Pbo2CurveOptimizer;
+        set
+        {
+            if (SelectedProfile != null && SelectedProfile.Mode != value)
+            {
+                SelectedProfile.Mode = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsModeStockEco));
+                OnPropertyChanged(nameof(IsModePbo2Co));
+                OnPropertyChanged(nameof(IsModeHybridOc));
+                OnPropertyChanged(nameof(IsModeManualOc));
+                RefreshBiosGuidePreview();
+            }
+        }
+    }
+
+    public bool IsModeStockEco { get => ActiveMode == OperatingMode.StockEco; set { if (value) ActiveMode = OperatingMode.StockEco; } }
+    public bool IsModePbo2Co { get => ActiveMode == OperatingMode.Pbo2CurveOptimizer; set { if (value) ActiveMode = OperatingMode.Pbo2CurveOptimizer; } }
+    public bool IsModeHybridOc { get => ActiveMode == OperatingMode.HybridOcDynamic; set { if (value) ActiveMode = OperatingMode.HybridOcDynamic; } }
+    public bool IsModeManualOc { get => ActiveMode == OperatingMode.ManualAllCoreOc; set { if (value) ActiveMode = OperatingMode.ManualAllCoreOc; } }
+
+    public TuningProfile? SelectedProfile
+    {
+        get => _selectedProfile;
+        set
+        {
+            if (_selectedProfile != value)
+            {
+                _selectedProfile = value;
+                OnPropertyChanged();
+                ApplySelectedProfileToCoreView();
+                RefreshBiosGuidePreview();
+                RaiseProfilePropertyChanges();
+            }
+        }
+    }
+
+    public CoreTelemetry? SelectedCore { get => _selectedCore; set { _selectedCore = value; OnPropertyChanged(); } }
+    public WindowsPowerPlan? SelectedPowerPlan { get => _selectedPowerPlan; set { _selectedPowerPlan = value; OnPropertyChanged(); } }
+    public BenchmarkResult? SelectedBenchmark { get => _selectedBenchmark; set { _selectedBenchmark = value; OnPropertyChanged(); } }
+
+    public bool IsDiagnosticRunning
+    {
+        get => _isDiagnosticRunning;
+        private set
+        {
+            _isDiagnosticRunning = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CanStartDiagnostic));
+            OnPropertyChanged(nameof(CanStartBenchmark));
+            OnPropertyChanged(nameof(CanStartAllCoreTune));
+        }
+    }
+
+    public bool CanStartDiagnostic => !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning;
+    public double DiagnosticProgress { get => _diagnosticProgress; set { _diagnosticProgress = value; OnPropertyChanged(); } }
+    public string DiagnosticStatus { get => _diagnosticStatus; set { _diagnosticStatus = value; OnPropertyChanged(); } }
+
+    public bool IsAllCoreTuning
+    {
+        get => _isAllCoreTuning;
+        private set
+        {
+            _isAllCoreTuning = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CanStartAllCoreTune));
+            OnPropertyChanged(nameof(CanStartDiagnostic));
+            OnPropertyChanged(nameof(CanStartBenchmark));
+        }
+    }
+
+    public bool CanStartAllCoreTune => !IsAllCoreTuning && !IsDiagnosticRunning && !IsBenchmarkRunning;
+    public double AllCoreTuneProgress { get => _allCoreTuneProgress; set { _allCoreTuneProgress = value; OnPropertyChanged(); } }
+    public string AllCoreTuneStatus { get => _allCoreTuneStatus; set { _allCoreTuneStatus = value; OnPropertyChanged(); } }
+    public int AllCoreSecondsPerStep { get => _allCoreSecondsPerStep; set { _allCoreSecondsPerStep = Math.Clamp(value, 5, 120); OnPropertyChanged(); } }
+
+    public AllCoreTuningPreset SelectedAllCorePreset
+    {
+        get => _selectedAllCorePreset;
+        set
+        {
+            if (_selectedAllCorePreset != value)
+            {
+                _selectedAllCorePreset = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsAllCorePresetCool));
+                OnPropertyChanged(nameof(IsAllCorePresetBalanced));
+                OnPropertyChanged(nameof(IsAllCorePresetMaxSafe));
+            }
+        }
+    }
+
+    public bool IsAllCorePresetCool { get => SelectedAllCorePreset == AllCoreTuningPreset.CoolUndervolt; set { if (value) SelectedAllCorePreset = AllCoreTuningPreset.CoolUndervolt; } }
+    public bool IsAllCorePresetBalanced { get => SelectedAllCorePreset == AllCoreTuningPreset.BalancedDaily; set { if (value) SelectedAllCorePreset = AllCoreTuningPreset.BalancedDaily; } }
+    public bool IsAllCorePresetMaxSafe { get => SelectedAllCorePreset == AllCoreTuningPreset.MaxSafePerformance; set { if (value) SelectedAllCorePreset = AllCoreTuningPreset.MaxSafePerformance; } }
+
+    public bool IsBenchmarkRunning
+    {
+        get => _isBenchmarkRunning;
+        private set
+        {
+            _isBenchmarkRunning = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CanStartBenchmark));
+            OnPropertyChanged(nameof(CanStartDiagnostic));
+            OnPropertyChanged(nameof(CanStartAllCoreTune));
+        }
+    }
+
+    public bool CanStartBenchmark => !IsBenchmarkRunning && !IsDiagnosticRunning && !IsAllCoreTuning;
+    public double BenchmarkProgress { get => _benchmarkProgress; set { _benchmarkProgress = value; OnPropertyChanged(); } }
+    public string BenchmarkStatus { get => _benchmarkStatus; set { _benchmarkStatus = value; OnPropertyChanged(); } }
+    public int BenchmarkDurationSeconds { get => _benchmarkDurationSeconds; set { _benchmarkDurationSeconds = Math.Clamp(value, 2, 30); OnPropertyChanged(); } }
+    public int LatestSingleCoreScore { get => _latestSingleCoreScore; set { _latestSingleCoreScore = value; OnPropertyChanged(); } }
+    public int LatestMultiCoreScore { get => _latestMultiCoreScore; set { _latestMultiCoreScore = value; OnPropertyChanged(); } }
+
+    // Gauges & Telemetry Properties
+    public double AverageClockMHz { get => _averageClockMHz; set { _averageClockMHz = value; OnPropertyChanged(); OnPropertyChanged(nameof(PeakClockDisplay)); } }
+    public double PeakClockMHz { get => _peakClockMHz; set { _peakClockMHz = value; OnPropertyChanged(); OnPropertyChanged(nameof(PeakClockDisplay)); } }
+    public string PeakClockDisplay => $"{PeakClockMHz:F0}";
+    public double AverageLoadPercent { get => _averageLoadPercent; set { _averageLoadPercent = value; OnPropertyChanged(); OnPropertyChanged(nameof(LoadDisplay)); } }
+    public string LoadDisplay => $"{AverageLoadPercent:F0}%";
+    public double LiveTempValue { get => _liveTempValue; set { _liveTempValue = value; OnPropertyChanged(); } }
+    public string LiveTempDisplay { get => _liveTempDisplay; set { _liveTempDisplay = value; OnPropertyChanged(); } }
+    public string LiveTempSub { get => _liveTempSub; set { _liveTempSub = value; OnPropertyChanged(); } }
+    public double LiveVcoreValue { get => _liveVcoreValue; set { _liveVcoreValue = value; OnPropertyChanged(); } }
+    public string LiveVcoreDisplay { get => _liveVcoreDisplay; set { _liveVcoreDisplay = value; OnPropertyChanged(); } }
+    public string LiveVcoreSub { get => _liveVcoreSub; set { _liveVcoreSub = value; OnPropertyChanged(); } }
+    public double LivePowerValue { get => _livePowerValue; set { _livePowerValue = value; OnPropertyChanged(); } }
+    public string LivePowerDisplay { get => _livePowerDisplay; set { _livePowerDisplay = value; OnPropertyChanged(); } }
+    public string LivePowerSub { get => _livePowerSub; set { _livePowerSub = value; OnPropertyChanged(); } }
+    public string RamUsageText { get => _ramUsageText; set { _ramUsageText = value; OnPropertyChanged(); } }
+    public string UptimeText { get => _uptimeText; set { _uptimeText = value; OnPropertyChanged(); } }
+    public int RecentWheaCount { get => _recentWheaCount; set { _recentWheaCount = value; OnPropertyChanged(); OnPropertyChanged(nameof(WheaDisplay)); OnPropertyChanged(nameof(WheaSubText)); } }
+    public string WheaDisplay => RecentWheaCount.ToString();
+    public string WheaSubText => RecentWheaCount == 0 ? "Stabile • OK" : "Errori rilevati";
+    public string BiosGuidePreview { get => _biosGuidePreview; set { _biosGuidePreview = value; OnPropertyChanged(); } }
+    public string LastSmuActionBanner { get => _lastSmuActionBanner; set { _lastSmuActionBanner = value; OnPropertyChanged(); } }
+
+    // Diagnostic parameters
+    public int SecondsPerCore { get => _secondsPerCore; set { _secondsPerCore = Math.Clamp(value, 5, 3600); OnPropertyChanged(); } }
+    public int DiagnosticPasses { get => _diagnosticPasses; set { _diagnosticPasses = Math.Clamp(value, 1, 10); OnPropertyChanged(); } }
+    public bool AutoApplyCoBetweenPasses { get => _autoApplyCoBetweenPasses; set { _autoApplyCoBetweenPasses = value; OnPropertyChanged(); } }
+    public WorkloadMode SelectedWorkload { get => _selectedWorkload; set { _selectedWorkload = value; OnPropertyChanged(); } }
+    public bool UseBothSmtThreads { get => _useBothSmtThreads; set { _useBothSmtThreads = value; OnPropertyChanged(); } }
+    public bool StopOnFirstError { get => _stopOnFirstError; set { _stopOnFirstError = value; OnPropertyChanged(); } }
+    public int CoStepBack { get => _coStepBack; set { _coStepBack = Math.Clamp(value, 2, 12); OnPropertyChanged(); } }
+    public int CoStepForward { get => _coStepForward; set { _coStepForward = Math.Clamp(value, 2, 10); OnPropertyChanged(); } }
+    public int BulkCoValue { get => _bulkCoValue; set { _bulkCoValue = Safety.ClampCo(value); OnPropertyChanged(); } }
+    public string NewProfileName { get => _newProfileName; set { _newProfileName = value; OnPropertyChanged(); } }
+
+    public bool UseExternalStressTool { get => _useExternalStressTool; set { _useExternalStressTool = value; OnPropertyChanged(); } }
+    public string ExternalToolPath { get => _externalToolPath; set { _externalToolPath = value; OnPropertyChanged(); } }
+    public string ExternalToolArgs { get => _externalToolArgs; set { _externalToolArgs = value; OnPropertyChanged(); } }
+
+    // Hybrid OC Properties
+    public bool HybridOcEnabled
+    {
+        get => _hybridOcEnabled;
+        set
+        {
+            if (_hybridOcEnabled != value)
+            {
+                _hybridOcEnabled = value;
+                OnPropertyChanged();
+                if (SelectedProfile != null)
+                {
+                    _hybridOcEngine.SetEnabled(value, SelectedProfile, BuildHybridConfig());
+                }
+            }
+        }
+    }
+
+    public string HybridOcStateBadge { get => _hybridOcStateBadge; set { _hybridOcStateBadge = value; OnPropertyChanged(); } }
+    public int HybridP2EnterLoad { get => _hybridP2EnterLoad; set { _hybridP2EnterLoad = Math.Clamp(value, 40, 95); OnPropertyChanged(); } }
+    public int HybridP1ReturnLoad { get => _hybridP1ReturnLoad; set { _hybridP1ReturnLoad = Math.Clamp(value, 15, 75); OnPropertyChanged(); } }
+    public int HybridHysteresisSec { get => _hybridHysteresisSec; set { _hybridHysteresisSec = Math.Clamp(value, 1, 15); OnPropertyChanged(); } }
+    public int HybridThermalAbortC { get => _hybridThermalAbortC; set { _hybridThermalAbortC = Math.Clamp(value, 70, Safety.HardMaxThermalC); OnPropertyChanged(); } }
+    public bool HybridRevertOnWhea { get => _hybridRevertOnWhea; set { _hybridRevertOnWhea = value; OnPropertyChanged(); } }
+
+    // Active Profile PBO + Manual OC + Curve Shaper Bindings (clamped to SafetyEnvelope)
+    public int ActivePpt
+    {
+        get => SelectedProfile?.PptWatts ?? Safety.DefaultPptW;
+        set { if (SelectedProfile != null) { SelectedProfile.PptWatts = Safety.ClampPpt(value); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+    }
+
+    public int ActiveTdc
+    {
+        get => SelectedProfile?.TdcAmps ?? Safety.DefaultTdcA;
+        set { if (SelectedProfile != null) { SelectedProfile.TdcAmps = Safety.ClampTdc(value); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+    }
+
+    public int ActiveEdc
+    {
+        get => SelectedProfile?.EdcAmps ?? Safety.DefaultEdcA;
+        set { if (SelectedProfile != null) { SelectedProfile.EdcAmps = Safety.ClampEdc(value); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+    }
+
+    public int ActiveBoostOverride
+    {
+        get => SelectedProfile?.MaxBoostOverrideMHz ?? 0;
+        set { if (SelectedProfile != null) { SelectedProfile.MaxBoostOverrideMHz = Math.Clamp(value, -200, 200); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+    }
+
+    public int ActivePboScalar
+    {
+        get => SelectedProfile?.PboScalar ?? 1;
+        set { if (SelectedProfile != null) { SelectedProfile.PboScalar = Math.Clamp(value, 1, 10); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+    }
+
+    public int ActiveThermalLimit
+    {
+        get => SelectedProfile?.ThermalThrottleLimitC ?? Safety.DefaultThermalAbortC;
+        set { if (SelectedProfile != null) { SelectedProfile.ThermalThrottleLimitC = Math.Clamp(value, 60, Safety.HardMaxThermalC); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+    }
+
+    public int ActiveManualFreqMHz
+    {
+        get => SelectedProfile?.ManualAllCoreFreqMHz ?? 4450;
+        set { if (SelectedProfile != null) { SelectedProfile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(value); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+    }
+
+    public double ActiveManualVoltageV
+    {
+        get => SelectedProfile?.ManualVoltageV ?? 1.200;
+        set
+        {
+            if (SelectedProfile != null)
+            {
+                SelectedProfile.ManualVoltageV = Math.Round(Safety.ClampVoltage(value), 3);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(VoltageSafetyLabel));
+                RefreshBiosGuidePreview();
+            }
+        }
+    }
+
+    public string VoltageSafetyLabel => ActiveManualVoltageV <= Safety.RecommendedMaxDailyVoltageV
+        ? $"SICURO DAILY (≤ {Safety.RecommendedMaxDailyVoltageV:F3}V)"
+        : $"ENTHUSIAST (tetto rigido {Safety.HardMaxVoltageV:F3}V)";
+
+    public int CurveShaperMin { get => SelectedProfile?.CurveShaperMinFreqOffset ?? 0; set { if (SelectedProfile != null) { SelectedProfile.CurveShaperMinFreqOffset = Math.Clamp(value, -30, 30); OnPropertyChanged(); RefreshBiosGuidePreview(); } } }
+    public int CurveShaperMed { get => SelectedProfile?.CurveShaperMedFreqOffset ?? -10; set { if (SelectedProfile != null) { SelectedProfile.CurveShaperMedFreqOffset = Math.Clamp(value, -30, 30); OnPropertyChanged(); RefreshBiosGuidePreview(); } } }
+    public int CurveShaperHigh { get => SelectedProfile?.CurveShaperHighFreqOffset ?? -15; set { if (SelectedProfile != null) { SelectedProfile.CurveShaperHighFreqOffset = Math.Clamp(value, -30, 30); OnPropertyChanged(); RefreshBiosGuidePreview(); } } }
+    public int CurveShaperMax { get => SelectedProfile?.CurveShaperMaxFreqOffset ?? -10; set { if (SelectedProfile != null) { SelectedProfile.CurveShaperMaxFreqOffset = Math.Clamp(value, -30, 30); OnPropertyChanged(); RefreshBiosGuidePreview(); } } }
+
+    public MainViewModel()
+    {
+        Topology = _telemetryService.DetectTopology();
+        BackendStatus = _backendDetector.Detect();
+        _smuBridge = new RyzenSmuBridge(Topology);
+        _hybridOcEngine = new HybridOcEngine(_smuBridge, Topology);
+        _stressEngine = new PerCoreStressEngine(_wheaService);
+        _allCoreAutoTuner = new AllCoreOcAutoTuner(_wheaService, _smuBridge);
+        _hybridThermalAbortC = Safety.DefaultThermalAbortC;
+
+        foreach (var mapping in Topology.CoreMappings)
+        {
+            var core = new CoreTelemetry
+            {
+                CoreIndex = mapping.PhysicalCoreIndex,
+                CcdIndex = mapping.CcdIndex,
+                LogicalIndices = mapping.LogicalProcessorIndices,
+                LogicalThreadsLabel = string.Join(", ", mapping.LogicalProcessorIndices.Select(t => $"T{t}"))
+            };
+            core.PropertyChanged += OnCorePropertyChanged;
+            Cores.Add(core);
+            _coSearchStates[core.CoreIndex] = new CoreCoSearchState();
+        }
+
+        SelectedCore = Cores.FirstOrDefault();
+
+        foreach (var profile in _profileService.LoadAllProfiles(Topology.PhysicalCores))
+        {
+            Profiles.Add(profile);
+        }
+
+        SelectedProfile = Profiles.FirstOrDefault(p => p.Name.Contains("Daily", StringComparison.OrdinalIgnoreCase))
+                       ?? Profiles.FirstOrDefault();
+
+        foreach (var bench in _benchmarkService.LoadHistory())
+        {
+            BenchmarkHistory.Add(bench);
+        }
+
+        if (BenchmarkHistory.Count > 0)
+        {
+            LatestSingleCoreScore = BenchmarkHistory[0].SingleCoreScore;
+            LatestMultiCoreScore = BenchmarkHistory[0].MultiCoreScore;
+        }
+
+        RefreshPowerPlans();
+
+        _hybridOcEngine.StateChanged += OnHybridOcStateChanged;
+        _stressEngine.ProgressChanged += OnDiagnosticProgressChanged;
+        _stressEngine.CoreCompleted += OnCoreTestCompleted;
+        _stressEngine.LogMessage += (_, msg) => AppendLog(msg);
+        _allCoreAutoTuner.ProgressChanged += OnAllCoreTuneProgress;
+        _allCoreAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
+
+        LastSmuActionBanner = _smuBridge.StatusSummary;
+        AppendLog($"RyzenTuner v3.0 avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog(_smuBridge.StatusSummary);
+
+        RefreshWheaEvents();
+
+        _telemetryService.SamplePerLogicalProcessor();
+        SampleTelemetry();
+        _telemetryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _telemetryTimer.Tick += (_, _) => SampleTelemetry();
+        _telemetryTimer.Start();
+    }
+
+    public void SampleTelemetry()
+    {
+        var (currentMhz, maxMhz, loads) = _telemetryService.SamplePerLogicalProcessor();
+        double sumMhz = 0;
+        double peakMhz = 0;
+        double sumLoad = 0;
+
+        foreach (var core in Cores)
+        {
+            double coreCurr = 0;
+            double coreMax = 0;
+            double coreLoad = 0;
+            int valid = 0;
+
+            foreach (int tid in core.LogicalIndices)
+            {
+                if (tid >= 0 && tid < currentMhz.Length)
+                {
+                    coreCurr = Math.Max(coreCurr, currentMhz[tid]);
+                    coreMax = Math.Max(coreMax, maxMhz[tid]);
+                    coreLoad += loads[tid];
+                    valid++;
+                }
+            }
+
+            if (valid > 0)
+            {
+                core.CurrentClockMHz = coreCurr;
+                core.MaxClockMHz = coreMax;
+                core.LoadPercent = Math.Clamp(coreLoad / valid, 0, 100);
+                sumMhz += coreCurr;
+                if (coreCurr > peakMhz) peakMhz = coreCurr;
+                sumLoad += core.LoadPercent;
+            }
+        }
+
+        if (Cores.Count > 0)
+        {
+            AverageClockMHz = sumMhz / Cores.Count;
+            PeakClockMHz = peakMhz;
+            AverageLoadPercent = sumLoad / Cores.Count;
+        }
+
+        // Poll Live SMU Hardware Sensors (PawnIO / ZenStates-Core if installed)
+        var sensors = _smuBridge.ReadLiveSensors();
+        if (sensors.IsLiveSmuData)
+        {
+            if (sensors.TctlTempC.HasValue)
+            {
+                LiveTempValue = sensors.TctlTempC.Value;
+                LiveTempDisplay = $"{sensors.TctlTempC.Value:F1}°C";
+                LiveTempSub = sensors.TctlTempC.Value >= HybridThermalAbortC ? "CALDA!" : "Tctl Live";
+            }
+            if (sensors.VcoreVolts.HasValue)
+            {
+                LiveVcoreValue = sensors.VcoreVolts.Value;
+                LiveVcoreDisplay = $"{sensors.VcoreVolts.Value:F3}V";
+                LiveVcoreSub = "SVI2 Live";
+            }
+            if (sensors.PackagePowerWatts.HasValue)
+            {
+                LivePowerValue = sensors.PackagePowerWatts.Value;
+                LivePowerDisplay = $"{sensors.PackagePowerWatts.Value:F0}W";
+                LivePowerSub = $"PPT / {ActivePpt}W";
+            }
+        }
+        else
+        {
+            LiveTempValue = 0;
+            LiveTempDisplay = "N/D";
+            LiveTempSub = "Installa PawnIO";
+            LiveVcoreValue = ActiveManualVoltageV;
+            LiveVcoreDisplay = ActiveMode == OperatingMode.ManualAllCoreOc ? $"{ActiveManualVoltageV:F2}V" : "Auto";
+            LiveVcoreSub = ActiveMode == OperatingMode.ManualAllCoreOc ? "Target OC" : "PBO2 / BIOS";
+            LivePowerValue = ActivePpt;
+            LivePowerDisplay = $"{ActivePpt}W";
+            LivePowerSub = "Limite PPT";
+        }
+
+        // Tick Hybrid OC Watchdog if enabled
+        if (HybridOcEnabled && SelectedProfile != null)
+        {
+            _hybridOcEngine.Tick(AverageLoadPercent, sensors.TctlTempC, 0, SelectedProfile, BuildHybridConfig());
+        }
+
+        var mem = PowerPlanService.GetMemoryAndUptime();
+        RamUsageText = $"{mem.UsedRamGB:F1} / {mem.TotalRamGB:F1} GB ({mem.MemoryLoadPercent}%)";
+        UptimeText = $"Uptime {(int)mem.Uptime.TotalHours}h {mem.Uptime.Minutes:D2}m";
+
+        TelemetrySampled?.Invoke(this, (AverageClockMHz, PeakClockMHz, AverageLoadPercent));
+    }
+
+    public SmuApplyResult ApplyActiveModeToSmu()
+    {
+        if (SelectedProfile == null)
+        {
+            return new SmuApplyResult { Success = false, Message = "Nessun profilo attivo." };
+        }
+
+        SaveCurrentProfile();
+        SmuApplyResult res;
+
+        switch (ActiveMode)
+        {
+            case OperatingMode.StockEco:
+                res = _smuBridge.ApplyPboLimits(Math.Min(ActivePpt, 88), Math.Min(ActiveTdc, 60), Math.Min(ActiveEdc, 90));
+                break;
+
+            case OperatingMode.Pbo2CurveOptimizer:
+                var pbo = _smuBridge.ApplyPboLimits(ActivePpt, ActiveTdc, ActiveEdc);
+                var co = _smuBridge.ApplyPerCoreCurveOptimizer(SelectedProfile.PerCoreCoOffsets);
+                res = new SmuApplyResult
+                {
+                    Success = pbo.Success && co.Success,
+                    SimulatedOnly = pbo.SimulatedOnly,
+                    Message = $"{pbo.Message} | {co.Message}"
+                };
+                break;
+
+            case OperatingMode.HybridOcDynamic:
+                HybridOcEnabled = true;
+                res = new SmuApplyResult
+                {
+                    Success = true,
+                    SimulatedOnly = !_smuBridge.LiveSmuWriteReady,
+                    Message = $"Hybrid OC Dinamico attivato (P1 PBO2/CO ↔ P2 {ActiveManualFreqMHz} MHz @ {ActiveManualVoltageV:F3}V, Watchdog {HybridThermalAbortC}°C)."
+                };
+                break;
+
+            case OperatingMode.ManualAllCoreOc:
+                HybridOcEnabled = false;
+                res = _smuBridge.ApplySafeAllCoreOc(ActiveManualFreqMHz, ActiveManualVoltageV);
+                break;
+
+            default:
+                res = _smuBridge.RevertToSafeStock();
+                break;
+        }
+
+        LastSmuActionBanner = res.Message;
+        AppendLog(res.Message);
+        return res;
+    }
+
+    public SmuApplyResult RevertToSafeStock()
+    {
+        HybridOcEnabled = false;
+        ActiveMode = OperatingMode.StockEco;
+        var res = _smuBridge.RevertToSafeStock();
+        LastSmuActionBanner = res.Message;
+        AppendLog(res.Message);
+        return res;
+    }
+
+    public void ReinitializeSmuBridge()
+    {
+        _smuBridge.Initialize();
+        OnPropertyChanged(nameof(SmuStatusBadge));
+        OnPropertyChanged(nameof(SmuStatusDetails));
+        LastSmuActionBanner = _smuBridge.StatusSummary;
+        AppendLog($"Bridge SMU ricaricato: {_smuBridge.StatusSummary}");
+    }
+
+    public async Task<ModuleInstallResult> InstallPawnIoAsync()
+    {
+        var progress = new Progress<string>(msg =>
+        {
+            LastSmuActionBanner = msg;
+            AppendLog($"[Installer] {msg}");
+        });
+        var res = await _moduleInstaller.DownloadAndLaunchPawnIoInstallerAsync(_smuBridge.ModulesDirectory, progress);
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Installer] {res.Message}");
+        return res;
+    }
+
+    public async Task<ModuleInstallResult> DownloadZenStatesCoreAsync()
+    {
+        var progress = new Progress<string>(msg =>
+        {
+            LastSmuActionBanner = msg;
+            AppendLog($"[Installer] {msg}");
+        });
+        var res = await _moduleInstaller.DownloadZenStatesCoreAsync(_smuBridge.ModulesDirectory, progress);
+        if (res.Success)
+        {
+            ReinitializeSmuBridge();
+        }
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Installer] {res.Message}");
+        return res;
+    }
+
+    public void ApplyDiagnosticPreset(int secondsPerCore, int passes, int coarseStep)
+    {
+        SecondsPerCore = secondsPerCore;
+        DiagnosticPasses = passes;
+        CoStepForward = coarseStep;
+        AutoApplyCoBetweenPasses = true;
+    }
+
+    public void NudgeCoreCo(CoreTelemetry core, int delta)
+    {
+        core.CurveOptimizerOffset = Safety.ClampCo(core.CurveOptimizerOffset + delta);
+        if (SelectedProfile != null)
+        {
+            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+            RefreshBiosGuidePreview();
+        }
+    }
+
+    public void RefreshPowerPlans()
+    {
+        var plans = _powerPlanService.GetPowerPlans();
+        PowerPlans.Clear();
+        foreach (var p in plans) PowerPlans.Add(p);
+        SelectedPowerPlan = PowerPlans.FirstOrDefault(p => p.IsActive) ?? PowerPlans.FirstOrDefault();
+    }
+
+    public bool ApplySelectedPowerPlan()
+    {
+        if (SelectedPowerPlan == null) return false;
+        bool ok = _powerPlanService.SetActivePowerPlan(SelectedPowerPlan.SchemeGuid);
+        if (ok)
+        {
+            AppendLog($"Piano energetico Windows impostato su: {SelectedPowerPlan.Name}");
+            RefreshPowerPlans();
+        }
+        return ok;
+    }
+
+    public void RefreshWheaEvents()
+    {
+        var events = _wheaService.QueryRecentWheaEvents(Topology, DateTime.UtcNow.AddDays(-14), 50);
+        WheaEvents.Clear();
+        foreach (var core in Cores) core.WheaCount = 0;
+
+        foreach (var ev in events)
+        {
+            WheaEvents.Add(ev);
+            if (ev.MappedPhysicalCore.HasValue)
+            {
+                var core = Cores.FirstOrDefault(c => c.CoreIndex == ev.MappedPhysicalCore.Value);
+                if (core != null) core.WheaCount++;
+            }
+        }
+
+        RecentWheaCount = WheaEvents.Count;
+    }
+
+    public async Task StartDiagnosticAsync(bool singleCoreOnly)
+    {
+        if (!CanStartDiagnostic) return;
+
+        var targets = singleCoreOnly && SelectedCore != null
+            ? new List<CoreTelemetry> { SelectedCore }
+            : Cores.ToList();
+
+        if (targets.Count == 0) return;
+
+        IsDiagnosticRunning = true;
+        DiagnosticProgress = 0;
+        _diagnosticCts = new CancellationTokenSource();
+
+        foreach (var c in targets)
+        {
+            _coSearchStates[c.CoreIndex] = new CoreCoSearchState();
+            c.HasConverged = false;
+            c.DiagnosticState = CoreDiagnosticState.Untested;
+            c.QualityBadge = "In analisi...";
+            c.StatusNote = "In coda";
+        }
+
+        var options = new DiagnosticOptions
+        {
+            SecondsPerCore = SecondsPerCore,
+            Passes = DiagnosticPasses,
+            AutoApplyCoBetweenPasses = AutoApplyCoBetweenPasses,
+            WorkloadMode = SelectedWorkload,
+            UseBothSmtThreads = UseBothSmtThreads,
+            StopOnFirstError = StopOnFirstError,
+            CoStepBackOnFailure = CoStepBack,
+            CoStepAggressiveOnPass = CoStepForward,
+            MinCoLimit = Safety.MinCoOffset,
+            MaxCoLimit = Safety.MaxCoOffset,
+            UseExternalStressTool = UseExternalStressTool,
+            ExternalExecutablePath = ExternalToolPath,
+            ExternalArgumentsTemplate = ExternalToolArgs
+        };
+
+        try
+        {
+            await _stressEngine.RunDiagnosticAsync(Topology, targets, options, _diagnosticCts.Token);
+            DiagnosticProgress = 100;
+            DiagnosticStatus = "Auto-Tuner completato. Controlla i badge di qualità e i valori CO consigliati.";
+            RefreshWheaEvents();
+        }
+        catch (OperationCanceledException)
+        {
+            DiagnosticStatus = "Diagnostica interrotta dall'utente.";
+            AppendLog("Diagnostica annullata.");
+        }
+        finally
+        {
+            IsDiagnosticRunning = false;
+            _diagnosticCts?.Dispose();
+            _diagnosticCts = null;
+        }
+    }
+
+    public void StopDiagnostic() => _diagnosticCts?.Cancel();
+
+    public async Task StartAllCoreAutoTuneAsync()
+    {
+        if (!CanStartAllCoreTune) return;
+
+        IsAllCoreTuning = true;
+        AllCoreTuneProgress = 0;
+        _allCoreTuneCts = new CancellationTokenSource();
+
+        try
+        {
+            var res = await _allCoreAutoTuner.RunAutoTuneAsync(
+                Topology,
+                SelectedAllCorePreset,
+                AllCoreSecondsPerStep,
+                HybridThermalAbortC,
+                _allCoreTuneCts.Token);
+
+            if (res.Success)
+            {
+                ActiveManualFreqMHz = res.RecommendedFreqMHz;
+                ActiveManualVoltageV = res.RecommendedVoltageV;
+                SaveCurrentProfile();
+                AllCoreTuneStatus = res.Summary;
+                LastSmuActionBanner = res.Summary;
+                RefreshWheaEvents();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            AllCoreTuneStatus = "Auto-Tuner All-Core interrotto dall'utente.";
+            AppendLog("[Auto-Tuner All-Core] Interrotto dall'utente.");
+        }
+        finally
+        {
+            IsAllCoreTuning = false;
+            _allCoreTuneCts?.Dispose();
+            _allCoreTuneCts = null;
+        }
+    }
+
+    public void StopAllCoreAutoTune() => _allCoreTuneCts?.Cancel();
+
+    private void OnAllCoreTuneProgress(object? sender, AllCoreOcStepProgress e)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            AllCoreTuneProgress = e.ProgressPercent;
+            AllCoreTuneStatus = e.StatusText;
+        });
+    }
+
+    public async Task StartBenchmarkAsync()
+    {
+        if (!CanStartBenchmark) return;
+
+        IsBenchmarkRunning = true;
+        BenchmarkProgress = 0;
+        _benchmarkCts = new CancellationTokenSource();
+
+        var progress = new Progress<(string Phase, double Percent)>(p =>
+        {
+            BenchmarkStatus = p.Phase;
+            BenchmarkProgress = p.Percent;
+        });
+
+        try
+        {
+            string profileLabel = SelectedProfile?.Name ?? "Default";
+            AppendLog($"Avvio Benchmark SC/MC ({BenchmarkDurationSeconds}s per fase, '{profileLabel}')...");
+            var res = await _benchmarkService.RunBenchmarkAsync(profileLabel, BenchmarkDurationSeconds, progress, _benchmarkCts.Token);
+
+            if (BenchmarkHistory.Count == 0) res.IsBaseline = true;
+
+            BenchmarkHistory.Insert(0, res);
+            var list = BenchmarkHistory.ToList();
+            _benchmarkService.SaveHistory(list);
+
+            BenchmarkHistory.Clear();
+            foreach (var item in list) BenchmarkHistory.Add(item);
+
+            LatestSingleCoreScore = res.SingleCoreScore;
+            LatestMultiCoreScore = res.MultiCoreScore;
+            BenchmarkStatus = $"Completato! SC: {res.SingleCoreScore} ({res.SingleCoreDeltaText}) • MC: {res.MultiCoreScore} ({res.MultiCoreDeltaText})";
+        }
+        catch (OperationCanceledException)
+        {
+            BenchmarkStatus = "Benchmark annullato.";
+        }
+        finally
+        {
+            IsBenchmarkRunning = false;
+            _benchmarkCts?.Dispose();
+            _benchmarkCts = null;
+        }
+    }
+
+    public void StopBenchmark() => _benchmarkCts?.Cancel();
+
+    public void SetSelectedBenchmarkAsBaseline()
+    {
+        if (SelectedBenchmark == null) return;
+        foreach (var item in BenchmarkHistory) item.IsBaseline = false;
+        SelectedBenchmark.IsBaseline = true;
+        var list = BenchmarkHistory.ToList();
+        _benchmarkService.SaveHistory(list);
+        BenchmarkHistory.Clear();
+        foreach (var item in list) BenchmarkHistory.Add(item);
+    }
+
+    public void ClearBenchmarkHistory()
+    {
+        BenchmarkHistory.Clear();
+        _benchmarkService.SaveHistory(new List<BenchmarkResult>());
+        LatestSingleCoreScore = 0;
+        LatestMultiCoreScore = 0;
+    }
+
+    public string BuildFullReport()
+    {
+        string activePlan = PowerPlans.FirstOrDefault(p => p.IsActive)?.Name ?? "N/D";
+        return ReportService.GenerateFullDiagnosticReport(
+            Topology, SelectedProfile, Cores, WheaEvents, BenchmarkHistory, activePlan);
+    }
+
+    public bool TryLaunchRyzenMaster()
+    {
+        string path = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "AMD", "RyzenMaster", "bin", "AMD Ryzen Master.exe");
+        if (!File.Exists(path)) return false;
+        try { Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true }); return true; }
+        catch { return false; }
+    }
+
+    public void ApplyRecommendedCoToProfile()
+    {
+        if (SelectedProfile == null) return;
+        foreach (var core in Cores)
+        {
+            if (core.DiagnosticState != CoreDiagnosticState.Untested)
+            {
+                core.CurveOptimizerOffset = Safety.ClampCo(core.RecommendedCoOffset);
+                SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+            }
+        }
+        SaveCurrentProfile();
+        AppendLog("Valori Curve Optimizer consigliati applicati al profilo attivo.");
+    }
+
+    public void ApplyBulkCoOffset()
+    {
+        if (SelectedProfile == null) return;
+        int safeVal = Safety.ClampCo(BulkCoValue);
+        foreach (var core in Cores)
+        {
+            core.CurveOptimizerOffset = safeVal;
+            core.RecommendedCoOffset = safeVal;
+            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = safeVal;
+        }
+        RefreshBiosGuidePreview();
+        AppendLog($"Impostato CO = {safeVal} su tutti i {Cores.Count} core.");
+    }
+
+    public void SaveCurrentProfile()
+    {
+        if (SelectedProfile == null) return;
+        foreach (var core in Cores)
+        {
+            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+        }
+        _profileService.SaveProfile(SelectedProfile);
+        RefreshBiosGuidePreview();
+    }
+
+    public void CreateNewProfile()
+    {
+        string name = string.IsNullOrWhiteSpace(NewProfileName)
+            ? $"Profilo {DateTime.Now:HHmmss}"
+            : NewProfileName.Trim();
+
+        var profile = new TuningProfile
+        {
+            Name = name,
+            Description = $"Profilo creato per {Safety.Codename}",
+            Mode = ActiveMode,
+            PptWatts = ActivePpt,
+            TdcAmps = ActiveTdc,
+            EdcAmps = ActiveEdc,
+            MaxBoostOverrideMHz = ActiveBoostOverride,
+            PboScalar = ActivePboScalar,
+            ThermalThrottleLimitC = ActiveThermalLimit,
+            ManualAllCoreFreqMHz = ActiveManualFreqMHz,
+            ManualVoltageV = ActiveManualVoltageV
+        };
+
+        foreach (var core in Cores) profile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+
+        _profileService.SaveProfile(profile);
+        Profiles.Add(profile);
+        SelectedProfile = profile;
+        AppendLog($"Creato nuovo profilo '{name}'.");
+    }
+
+    public void DeleteSelectedProfile()
+    {
+        if (SelectedProfile == null || Profiles.Count <= 1) return;
+        string name = SelectedProfile.Name;
+        _profileService.DeleteProfile(name);
+        Profiles.Remove(SelectedProfile);
+        SelectedProfile = Profiles.FirstOrDefault();
+    }
+
+    public bool ExportSelectedProfileToFile(string filePath)
+    {
+        if (SelectedProfile == null) return false;
+        foreach (var core in Cores)
+        {
+            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+        }
+        _profileService.ExportProfileToFile(SelectedProfile, filePath);
+        AppendLog($"Profilo '{SelectedProfile.Name}' esportato in: {filePath}");
+        return true;
+    }
+
+    public TuningProfile ImportProfileFromFile(string filePath)
+    {
+        var imported = _profileService.ImportProfileFromFile(filePath, Topology.PhysicalCores, Safety);
+        var existing = Profiles.FirstOrDefault(p => p.Name.Equals(imported.Name, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            int idx = Profiles.IndexOf(existing);
+            Profiles[idx] = imported;
+        }
+        else
+        {
+            Profiles.Add(imported);
+        }
+
+        SelectedProfile = imported;
+        AppendLog($"Profilo '{imported.Name}' importato e validato nei limiti sicuri {Safety.Codename}.");
+        return imported;
+    }
+
+    public void RefreshBiosGuidePreview()
+    {
+        if (SelectedProfile == null) { BiosGuidePreview = string.Empty; return; }
+        foreach (var core in Cores) SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+        BiosGuidePreview = _profileService.GenerateBiosGuide(SelectedProfile, Topology);
+    }
+
+    private HybridOcConfig BuildHybridConfig() => new()
+    {
+        Enabled = HybridOcEnabled,
+        P2EnterLoadPercent = HybridP2EnterLoad,
+        P1ReturnLoadPercent = HybridP1ReturnLoad,
+        HysteresisSeconds = HybridHysteresisSec,
+        P2AllCoreFreqMHz = ActiveManualFreqMHz,
+        P2TargetVoltageV = ActiveManualVoltageV,
+        ThermalAbortC = HybridThermalAbortC,
+        RevertOnWhea = HybridRevertOnWhea
+    };
+
+    private void OnHybridOcStateChanged(object? sender, HybridOcTransitionEventArgs e)
+    {
+        HybridOcStateBadge = e.NewState switch
+        {
+            HybridOcState.ProfileP1GamingPbo => "P1 • Gaming (PBO2 + CO)",
+            HybridOcState.ProfileP2HeavyAllCore => $"P2 • All-Core ({ActiveManualFreqMHz} MHz)",
+            HybridOcState.SafetyReverted => "SAFETY REVERT (Stock)",
+            _ => "Inattivo"
+        };
+
+        if (e.NewState == HybridOcState.SafetyReverted)
+        {
+            _hybridOcEnabled = false;
+            OnPropertyChanged(nameof(HybridOcEnabled));
+        }
+
+        LastSmuActionBanner = e.Reason;
+        AppendLog($"[Hybrid OC] {e.Reason}");
+    }
+
+    private void ApplySelectedProfileToCoreView()
+    {
+        if (SelectedProfile == null) return;
+        foreach (var core in Cores)
+        {
+            int offset = SelectedProfile.PerCoreCoOffsets.TryGetValue(core.CoreIndex, out int val) ? val : 0;
+            core.CurveOptimizerOffset = Safety.ClampCo(offset);
+            if (core.DiagnosticState == CoreDiagnosticState.Untested)
+            {
+                core.RecommendedCoOffset = core.CurveOptimizerOffset;
+            }
+        }
+    }
+
+    private void OnCorePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(CoreTelemetry.CurveOptimizerOffset) && sender is CoreTelemetry core && SelectedProfile != null)
+        {
+            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+            RefreshBiosGuidePreview();
+        }
+    }
+
+    private void OnDiagnosticProgressChanged(object? sender, DiagnosticProgressEventArgs e)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            var core = Cores.FirstOrDefault(c => c.CoreIndex == e.CurrentCoreIndex);
+            if (core != null && core.DiagnosticState != CoreDiagnosticState.Testing)
+            {
+                core.DiagnosticState = CoreDiagnosticState.Testing;
+                core.StatusNote = UseExternalStressTool ? "Testing (Tool Esterno)" : $"Test a CO {core.CurveOptimizerDisplay}";
+            }
+
+            double overall = ((e.CompletedCores + (e.CoreProgressPercent / 100.0)) / Math.Max(1, e.TotalCores)) * 100.0;
+            DiagnosticProgress = Math.Clamp(overall, 0, 100);
+            DiagnosticStatus = e.StatusText;
+        });
+    }
+
+    private void OnCoreTestCompleted(object? sender, CoreTestResult result)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            var core = Cores.FirstOrDefault(c => c.CoreIndex == result.PhysicalCoreIndex);
+            if (core == null) return;
+
+            if (!_coSearchStates.TryGetValue(core.CoreIndex, out var searchState))
+            {
+                searchState = new CoreCoSearchState();
+                _coSearchStates[core.CoreIndex] = searchState;
+            }
+
+            var decision = CurveOptimizerAdvisor.EvaluateStep(
+                core.CurveOptimizerOffset,
+                result,
+                searchState,
+                Safety,
+                coarseStep: CoStepForward,
+                fineBackoffOnWhea: CoStepBack);
+
+            core.RecommendedCoOffset = decision.RecommendedFinalOffset;
+            core.HasConverged = decision.Converged;
+            core.QualityBadge = decision.QualityBadge;
+
+            if (AutoApplyCoBetweenPasses)
+            {
+                core.CurveOptimizerOffset = decision.NextTestOffset;
+                if (_smuBridge.LiveSmuWriteReady && SelectedProfile != null)
+                {
+                    _smuBridge.ApplyPerCoreCurveOptimizer(SelectedProfile.PerCoreCoOffsets);
+                }
+            }
+
+            if (result.Passed)
+            {
+                core.DiagnosticState = decision.Converged
+                    ? CoreDiagnosticState.StableConverged
+                    : CoreDiagnosticState.ProbingDeeper;
+                core.StatusNote = decision.Explanation;
+            }
+            else if (result.DetectedWheaEvents.Count > 0)
+            {
+                core.DiagnosticState = CoreDiagnosticState.WheaDetected;
+                core.WheaCount += result.DetectedWheaEvents.Count;
+                core.StatusNote = decision.Explanation;
+            }
+            else
+            {
+                core.DiagnosticState = CoreDiagnosticState.Unstable;
+                core.StatusNote = decision.Explanation;
+            }
+        });
+    }
+
+    private void AppendLog(string message)
+    {
+        string line = $"[{DateTime.Now:HH:mm:ss}] {message}";
+        if (Application.Current?.Dispatcher.CheckAccess() ?? true)
+        {
+            LogEntries.Insert(0, line);
+            while (LogEntries.Count > 300) LogEntries.RemoveAt(LogEntries.Count - 1);
+        }
+        else
+        {
+            Application.Current.Dispatcher.BeginInvoke(() =>
+            {
+                LogEntries.Insert(0, line);
+                while (LogEntries.Count > 300) LogEntries.RemoveAt(LogEntries.Count - 1);
+            });
+        }
+    }
+
+    private void RaiseProfilePropertyChanges()
+    {
+        OnPropertyChanged(nameof(ActiveMode));
+        OnPropertyChanged(nameof(IsModeStockEco));
+        OnPropertyChanged(nameof(IsModePbo2Co));
+        OnPropertyChanged(nameof(IsModeHybridOc));
+        OnPropertyChanged(nameof(IsModeManualOc));
+        OnPropertyChanged(nameof(ActivePpt));
+        OnPropertyChanged(nameof(ActiveTdc));
+        OnPropertyChanged(nameof(ActiveEdc));
+        OnPropertyChanged(nameof(ActiveBoostOverride));
+        OnPropertyChanged(nameof(ActivePboScalar));
+        OnPropertyChanged(nameof(ActiveThermalLimit));
+        OnPropertyChanged(nameof(ActiveManualFreqMHz));
+        OnPropertyChanged(nameof(ActiveManualVoltageV));
+        OnPropertyChanged(nameof(VoltageSafetyLabel));
+        OnPropertyChanged(nameof(CurveShaperMin));
+        OnPropertyChanged(nameof(CurveShaperMed));
+        OnPropertyChanged(nameof(CurveShaperHigh));
+        OnPropertyChanged(nameof(CurveShaperMax));
+    }
+
+    public void Dispose()
+    {
+        _telemetryTimer.Stop();
+        _diagnosticCts?.Cancel();
+        _diagnosticCts?.Dispose();
+        _benchmarkCts?.Cancel();
+        _benchmarkCts?.Dispose();
+        _allCoreTuneCts?.Cancel();
+        _allCoreTuneCts?.Dispose();
+        _telemetryService.Dispose();
+        _smuBridge.Dispose();
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}

@@ -1,0 +1,292 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+using RyzenTuner.Models;
+using RyzenTuner.ViewModels;
+
+namespace RyzenTuner;
+
+public partial class MainWindow : Window
+{
+    private readonly MainViewModel _vm;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _vm = new MainViewModel();
+        DataContext = _vm;
+
+        _vm.TelemetrySampled += (_, sample) =>
+        {
+            ClockChart.AddSample(sample.AvgClock, sample.PeakClock);
+            LoadChart.AddSample(sample.AvgLoad);
+        };
+
+        ClockChart.AddSample(_vm.AverageClockMHz, _vm.PeakClockMHz);
+        LoadChart.AddSample(_vm.AverageLoadPercent);
+
+        Closed += (_, _) => _vm.Dispose();
+    }
+
+    private void NavItem_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_vm == null) return;
+        if (sender is RadioButton rb && rb.Tag is string tag && int.TryParse(tag, out int idx))
+        {
+            _vm.ActiveNavIndex = idx;
+        }
+    }
+
+    private void GoToAutoTuner_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ActiveNavIndex = 1;
+    }
+
+    private void ApplyLiveSmu_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.ActiveMode == OperatingMode.ManualAllCoreOc &&
+            _vm.ActiveManualVoltageV > _vm.Safety.RecommendedMaxDailyVoltageV)
+        {
+            var confirm = MessageBox.Show(
+                $"La tensione impostata ({_vm.ActiveManualVoltageV:F3}V) supera il livello daily consigliato ({_vm.Safety.RecommendedMaxDailyVoltageV:F3}V), pur restando entro il limite massimo sicuro ({_vm.Safety.HardMaxVoltageV:F3}V).\n\nVuoi procedere?",
+                "RyzenTuner — Conferma Sicurezza Tensione",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes) return;
+        }
+
+        var res = _vm.ApplyActiveModeToSmu();
+        MessageBox.Show(res.Message, "RyzenTuner", MessageBoxButton.OK,
+            res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private void ApplyManualOcSafe_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ActiveMode = OperatingMode.ManualAllCoreOc;
+        ApplyLiveSmu_Click(sender, e);
+    }
+
+    private void RevertStock_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _vm.RevertToSafeStock();
+        MessageBox.Show(res.Message, "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void CoreCoMinus_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is CoreTelemetry core)
+        {
+            _vm.NudgeCoreCo(core, -1);
+        }
+    }
+
+    private void CoreCoPlus_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is CoreTelemetry core)
+        {
+            _vm.NudgeCoreCo(core, +1);
+        }
+    }
+
+    private void DiagPresetFast_Click(object sender, RoutedEventArgs e) => _vm.ApplyDiagnosticPreset(15, 3, 10);
+    private void DiagPresetStd_Click(object sender, RoutedEventArgs e) => _vm.ApplyDiagnosticPreset(30, 4, 5);
+    private void DiagPresetDeep_Click(object sender, RoutedEventArgs e) => _vm.ApplyDiagnosticPreset(60, 6, 5);
+
+    private async void StartAllCores_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.StartDiagnosticAsync(singleCoreOnly: false);
+    }
+
+    private void StopDiagnostic_Click(object sender, RoutedEventArgs e) => _vm.StopDiagnostic();
+
+    private async void StartAllCoreAutoTune_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.StartAllCoreAutoTuneAsync();
+    }
+
+    private void StopAllCoreAutoTune_Click(object sender, RoutedEventArgs e) => _vm.StopAllCoreAutoTune();
+
+    private void ApplyRecommendedCo_Click(object sender, RoutedEventArgs e) => _vm.ApplyRecommendedCoToProfile();
+
+    private void BrowseExternalTool_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Seleziona eseguibile Stress Test (es. y-cruncher.exe / prime95.exe)",
+            Filter = "Eseguibili (*.exe)|*.exe|Tutti i file (*.*)|*.*"
+        };
+
+        if (dialog.ShowDialog() == true)
+        {
+            _vm.ExternalToolPath = dialog.FileName;
+            _vm.UseExternalStressTool = true;
+        }
+    }
+
+    private void PresetYCruncher_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ExternalToolArgs = "skip-warnings stress BBP VT3 -TL:{seconds}";
+    }
+
+    private void ExportReport_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Report Diagnostico Completo",
+            Filter = "Markdown (*.md)|*.md|Testo (*.txt)|*.txt",
+            FileName = $"RyzenTuner_Report_{DateTime.Now:yyyyMMdd_HHmm}.md"
+        };
+
+        if (dialog.ShowDialog() == true)
+        {
+            File.WriteAllText(dialog.FileName, _vm.BuildFullReport());
+            MessageBox.Show($"Report salvato in:\n{dialog.FileName}", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private async void StartBenchmark_Click(object sender, RoutedEventArgs e) => await _vm.StartBenchmarkAsync();
+    private void StopBenchmark_Click(object sender, RoutedEventArgs e) => _vm.StopBenchmark();
+    private void SetBaseline_Click(object sender, RoutedEventArgs e) => _vm.SetSelectedBenchmarkAsBaseline();
+
+    private void SaveProfile_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.SaveCurrentProfile();
+        MessageBox.Show("Profilo salvato correttamente.", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void NewProfile_Click(object sender, RoutedEventArgs e) => _vm.CreateNewProfile();
+    private void DeleteProfile_Click(object sender, RoutedEventArgs e) => _vm.DeleteSelectedProfile();
+    private void ApplyBulkCo_Click(object sender, RoutedEventArgs e) => _vm.ApplyBulkCoOffset();
+
+    private void ExportProfileJson_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedProfile == null) return;
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Profilo RyzenTuner",
+            Filter = "Profilo RyzenTuner (*.json)|*.json",
+            FileName = $"{_vm.SelectedProfile.Name.Replace(' ', '_')}.json"
+        };
+
+        if (dialog.ShowDialog() == true)
+        {
+            _vm.ExportSelectedProfileToFile(dialog.FileName);
+            MessageBox.Show($"Profilo esportato in:\n{dialog.FileName}", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void ImportProfileJson_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Importa Profilo RyzenTuner",
+            Filter = "Profilo RyzenTuner (*.json)|*.json|Tutti i file (*.*)|*.*"
+        };
+
+        if (dialog.ShowDialog() == true)
+        {
+            try
+            {
+                var imported = _vm.ImportProfileFromFile(dialog.FileName);
+                MessageBox.Show($"Profilo '{imported.Name}' caricato e validato nei limiti sicuri della CPU.", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Impossibile importare il profilo:\n{ex.Message}", "RyzenTuner — Errore", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    private void ApplyPowerPlan_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.ApplySelectedPowerPlan())
+        {
+            MessageBox.Show("Impossibile cambiare il piano energetico selezionato.", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void ReloadSmu_Click(object sender, RoutedEventArgs e) => _vm.ReinitializeSmuBridge();
+
+    private async void InstallPawnIo_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn) btn.IsEnabled = false;
+        try
+        {
+            var res = await _vm.InstallPawnIoAsync();
+            MessageBox.Show(res.Message, "RyzenTuner — PawnIO", MessageBoxButton.OK,
+                res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            if (sender is Button b) b.IsEnabled = true;
+        }
+    }
+
+    private async void DownloadZenStates_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn) btn.IsEnabled = false;
+        try
+        {
+            var res = await _vm.DownloadZenStatesCoreAsync();
+            MessageBox.Show(res.Message, "RyzenTuner — ZenStates-Core", MessageBoxButton.OK,
+                res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            if (sender is Button b) b.IsEnabled = true;
+        }
+    }
+
+    private void OpenPawnIoSite_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo { FileName = "https://pawnio.eu/", UseShellExecute = true }); }
+        catch { }
+    }
+
+    private void OpenModulesFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(_vm.ModulesFolderPath);
+            Process.Start(new ProcessStartInfo { FileName = _vm.ModulesFolderPath, UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void LaunchRyzenMaster_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.TryLaunchRyzenMaster())
+        {
+            MessageBox.Show("AMD Ryzen Master non trovato nel percorso predefinito.", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void RefreshWhea_Click(object sender, RoutedEventArgs e) => _vm.RefreshWheaEvents();
+
+    private void CopyBiosGuide_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(_vm.BiosGuidePreview))
+        {
+            Clipboard.SetText(_vm.BiosGuidePreview);
+            MessageBox.Show("Guida BIOS copiata negli appunti.", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void ExportBiosGuide_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Guida BIOS RyzenTuner",
+            Filter = "File di testo (*.txt)|*.txt",
+            FileName = $"RyzenTuner_BIOS_{DateTime.Now:yyyyMMdd_HHmm}.txt"
+        };
+
+        if (dialog.ShowDialog() == true)
+        {
+            File.WriteAllText(dialog.FileName, _vm.BiosGuidePreview);
+            MessageBox.Show($"Guida BIOS salvata in:\n{dialog.FileName}", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+}

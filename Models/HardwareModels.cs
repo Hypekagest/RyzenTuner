@@ -1,0 +1,419 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace RyzenTuner.Models;
+
+public enum RyzenGeneration
+{
+    Unknown,
+    Zen2Matisse,      // Ryzen 3000
+    Zen3Vermeer,      // Ryzen 5000
+    Zen4Raphael,      // Ryzen 7000
+    Zen5GraniteRidge  // Ryzen 9000
+}
+
+public enum OperatingMode
+{
+    StockEco,
+    Pbo2CurveOptimizer,
+    HybridOcDynamic,
+    ManualAllCoreOc
+}
+
+public enum CoreDiagnosticState
+{
+    Untested,
+    Testing,
+    ProbingDeeper,
+    StableConverged,
+    Unstable,
+    WheaDetected
+}
+
+public enum WorkloadMode
+{
+    GamingSim,
+    TransientBurst,
+    Avx2Heavy,
+    MixedFloatInt,
+    CacheStress
+}
+
+public sealed class WorkloadOption
+{
+    public WorkloadMode Mode { get; init; }
+    public string DisplayName { get; init; } = string.Empty;
+    public override string ToString() => DisplayName;
+}
+
+/// <summary>
+/// Strict per-architecture hardware safety guardrails so the software can never command
+/// unsafe voltages, thermal limits, or invalid SMU margins.
+/// </summary>
+public sealed class RyzenSafetyEnvelope
+{
+    public RyzenGeneration Generation { get; init; }
+    public string Codename { get; init; } = "Generic";
+    public string GenerationLabel { get; init; } = "AMD Ryzen";
+    public bool SupportsCurveOptimizer { get; init; } = true;
+    public bool SupportsCurveShaper { get; init; }
+
+    // Hard safety clamps (never bypassed)
+    public double MinSafeVoltageV { get; init; } = 0.900;
+    public double RecommendedMaxDailyVoltageV { get; init; } = 1.250;
+    public double HardMaxVoltageV { get; init; } = 1.325;
+    public int MinManualFreqMHz { get; init; } = 3200;
+    public int HardMaxManualFreqMHz { get; init; } = 5200;
+    public int DefaultThermalAbortC { get; init; } = 88;
+    public int HardMaxThermalC { get; init; } = 95;
+    public int MinCoOffset { get; init; } = -30;
+    public int MaxCoOffset { get; init; } = 30;
+    public int DefaultPptW { get; init; } = 88;
+    public int DefaultTdcA { get; init; } = 60;
+    public int DefaultEdcA { get; init; } = 90;
+    public int HardMaxPptW { get; init; } = 250;
+    public int HardMaxTdcA { get; init; } = 180;
+    public int HardMaxEdcA { get; init; } = 240;
+
+    public static RyzenSafetyEnvelope ForGeneration(RyzenGeneration gen, int physicalCores)
+    {
+        bool highCoreCount = physicalCores >= 12;
+        return gen switch
+        {
+            RyzenGeneration.Zen5GraniteRidge => new RyzenSafetyEnvelope
+            {
+                Generation = gen,
+                Codename = "Granite Ridge (Zen 5)",
+                GenerationLabel = "AMD Ryzen 9000 Series (Zen 5 • AM5)",
+                SupportsCurveOptimizer = true,
+                SupportsCurveShaper = true,
+                MinSafeVoltageV = 0.900,
+                RecommendedMaxDailyVoltageV = 1.200,
+                HardMaxVoltageV = 1.260,
+                MinManualFreqMHz = 3800,
+                HardMaxManualFreqMHz = 5700,
+                DefaultThermalAbortC = 92,
+                HardMaxThermalC = 95,
+                MinCoOffset = -40,
+                MaxCoOffset = 30,
+                DefaultPptW = highCoreCount ? 200 : 120,
+                DefaultTdcA = highCoreCount ? 140 : 90,
+                DefaultEdcA = highCoreCount ? 180 : 125,
+                HardMaxPptW = 260,
+                HardMaxTdcA = 190,
+                HardMaxEdcA = 250
+            },
+            RyzenGeneration.Zen4Raphael => new RyzenSafetyEnvelope
+            {
+                Generation = gen,
+                Codename = "Raphael (Zen 4)",
+                GenerationLabel = "AMD Ryzen 7000 Series (Zen 4 • AM5)",
+                SupportsCurveOptimizer = true,
+                SupportsCurveShaper = false,
+                MinSafeVoltageV = 0.900,
+                RecommendedMaxDailyVoltageV = 1.220,
+                HardMaxVoltageV = 1.280,
+                MinManualFreqMHz = 3800,
+                HardMaxManualFreqMHz = 5600,
+                DefaultThermalAbortC = 92,
+                HardMaxThermalC = 95,
+                MinCoOffset = -35,
+                MaxCoOffset = 30,
+                DefaultPptW = highCoreCount ? 200 : 120,
+                DefaultTdcA = highCoreCount ? 140 : 85,
+                DefaultEdcA = highCoreCount ? 180 : 125,
+                HardMaxPptW = 250,
+                HardMaxTdcA = 185,
+                HardMaxEdcA = 240
+            },
+            RyzenGeneration.Zen3Vermeer => new RyzenSafetyEnvelope
+            {
+                Generation = gen,
+                Codename = "Vermeer (Zen 3)",
+                GenerationLabel = "AMD Ryzen 5000 Series (Zen 3 • AM4)",
+                SupportsCurveOptimizer = true,
+                SupportsCurveShaper = false,
+                MinSafeVoltageV = 0.925,
+                RecommendedMaxDailyVoltageV = 1.250,
+                HardMaxVoltageV = 1.325,
+                MinManualFreqMHz = 3400,
+                HardMaxManualFreqMHz = 4950,
+                DefaultThermalAbortC = 88,
+                HardMaxThermalC = 90,
+                MinCoOffset = -30,
+                MaxCoOffset = 30,
+                DefaultPptW = highCoreCount ? 142 : 88,
+                DefaultTdcA = highCoreCount ? 95 : 60,
+                DefaultEdcA = highCoreCount ? 140 : 90,
+                HardMaxPptW = 220,
+                HardMaxTdcA = 160,
+                HardMaxEdcA = 200
+            },
+            RyzenGeneration.Zen2Matisse => new RyzenSafetyEnvelope
+            {
+                Generation = gen,
+                Codename = "Matisse (Zen 2)",
+                GenerationLabel = "AMD Ryzen 3000 Series (Zen 2 • AM4)",
+                SupportsCurveOptimizer = false,
+                SupportsCurveShaper = false,
+                MinSafeVoltageV = 0.950,
+                RecommendedMaxDailyVoltageV = 1.225,
+                HardMaxVoltageV = 1.300,
+                MinManualFreqMHz = 3400,
+                HardMaxManualFreqMHz = 4600,
+                DefaultThermalAbortC = 88,
+                HardMaxThermalC = 90,
+                MinCoOffset = -30,
+                MaxCoOffset = 30,
+                DefaultPptW = highCoreCount ? 142 : 88,
+                DefaultTdcA = highCoreCount ? 95 : 60,
+                DefaultEdcA = highCoreCount ? 140 : 90,
+                HardMaxPptW = 200,
+                HardMaxTdcA = 140,
+                HardMaxEdcA = 180
+            },
+            _ => new RyzenSafetyEnvelope
+            {
+                Generation = RyzenGeneration.Unknown,
+                Codename = "Generic CPU",
+                GenerationLabel = "Modalità Diagnostica Sicura (Read-Only SMU)",
+                SupportsCurveOptimizer = true,
+                SupportsCurveShaper = false
+            }
+        };
+    }
+
+    public double ClampVoltage(double volts) => Math.Clamp(volts, MinSafeVoltageV, HardMaxVoltageV);
+    public int ClampFrequencyMHz(int mhz) => Math.Clamp(mhz, MinManualFreqMHz, HardMaxManualFreqMHz);
+    public int ClampCo(int offset) => Math.Clamp(offset, MinCoOffset, MaxCoOffset);
+    public int ClampPpt(int watts) => Math.Clamp(watts, 45, HardMaxPptW);
+    public int ClampTdc(int amps) => Math.Clamp(amps, 35, HardMaxTdcA);
+    public int ClampEdc(int amps) => Math.Clamp(amps, 45, HardMaxEdcA);
+}
+
+public sealed class CpuTopologyInfo
+{
+    public string ProcessorName { get; set; } = "Unknown CPU";
+    public string VendorIdentifier { get; set; } = string.Empty;
+    public string ArchitectureNote { get; set; } = string.Empty;
+    public RyzenGeneration Generation { get; set; } = RyzenGeneration.Unknown;
+    public RyzenSafetyEnvelope SafetyEnvelope { get; set; } = RyzenSafetyEnvelope.ForGeneration(RyzenGeneration.Unknown, 6);
+    public bool IsAmdRyzen { get; set; }
+    public int PhysicalCores { get; set; }
+    public int LogicalProcessors { get; set; }
+    public bool SmtEnabled => LogicalProcessors > PhysicalCores;
+    public int CcdCount { get; set; } = 1;
+    public int BaseClockMHz { get; set; }
+    public int L2CacheKBPerCore { get; set; }
+    public int L3CacheMBTotal { get; set; }
+    public List<CoreMapping> CoreMappings { get; set; } = new();
+}
+
+public sealed class CoreMapping
+{
+    public int PhysicalCoreIndex { get; set; }
+    public int CcdIndex { get; set; }
+    public List<int> LogicalProcessorIndices { get; set; } = new();
+}
+
+public sealed class CoreTelemetry : INotifyPropertyChanged
+{
+    private double _currentClockMHz;
+    private double _maxClockMHz;
+    private double _loadPercent;
+    private int _curveOptimizerOffset;
+    private int _recommendedCoOffset;
+    private CoreDiagnosticState _diagnosticState = CoreDiagnosticState.Untested;
+    private string _statusNote = "Non testato";
+    private string _qualityBadge = "Da analizzare";
+    private int _wheaCount;
+    private bool _hasConverged;
+
+    public int CoreIndex { get; init; }
+    public int CcdIndex { get; init; }
+    public string LogicalThreadsLabel { get; init; } = string.Empty;
+    public List<int> LogicalIndices { get; init; } = new();
+
+    public string CoreTitle => $"CORE {CoreIndex}";
+    public string CcdLabel => $"CCD {CcdIndex}";
+
+    public double CurrentClockMHz
+    {
+        get => _currentClockMHz;
+        set { if (Math.Abs(_currentClockMHz - value) > 0.5) { _currentClockMHz = value; OnPropertyChanged(); } }
+    }
+
+    public double MaxClockMHz
+    {
+        get => _maxClockMHz;
+        set { if (Math.Abs(_maxClockMHz - value) > 0.5) { _maxClockMHz = value; OnPropertyChanged(); } }
+    }
+
+    public double LoadPercent
+    {
+        get => _loadPercent;
+        set { if (Math.Abs(_loadPercent - value) > 0.2) { _loadPercent = value; OnPropertyChanged(); } }
+    }
+
+    public int CurveOptimizerOffset
+    {
+        get => _curveOptimizerOffset;
+        set
+        {
+            int clamped = Math.Clamp(value, -50, 30);
+            if (_curveOptimizerOffset != clamped)
+            {
+                _curveOptimizerOffset = clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(CurveOptimizerDisplay));
+            }
+        }
+    }
+
+    public string CurveOptimizerDisplay => CurveOptimizerOffset == 0
+        ? "0"
+        : (CurveOptimizerOffset > 0 ? $"+{CurveOptimizerOffset}" : CurveOptimizerOffset.ToString());
+
+    public int RecommendedCoOffset
+    {
+        get => _recommendedCoOffset;
+        set
+        {
+            int clamped = Math.Clamp(value, -50, 30);
+            if (_recommendedCoOffset != clamped)
+            {
+                _recommendedCoOffset = clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(RecommendedCoDisplay));
+            }
+        }
+    }
+
+    public string RecommendedCoDisplay => RecommendedCoOffset == 0
+        ? "0"
+        : (RecommendedCoOffset > 0 ? $"+{RecommendedCoOffset}" : RecommendedCoOffset.ToString());
+
+    public CoreDiagnosticState DiagnosticState
+    {
+        get => _diagnosticState;
+        set
+        {
+            if (_diagnosticState != value)
+            {
+                _diagnosticState = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(DiagnosticStateLabel));
+                OnPropertyChanged(nameof(StateColorHex));
+            }
+        }
+    }
+
+    public string DiagnosticStateLabel => DiagnosticState switch
+    {
+        CoreDiagnosticState.Untested => "In attesa",
+        CoreDiagnosticState.Testing => "In test...",
+        CoreDiagnosticState.ProbingDeeper => "Ricerca limite...",
+        CoreDiagnosticState.StableConverged => "Stabile",
+        CoreDiagnosticState.Unstable => "Instabile",
+        CoreDiagnosticState.WheaDetected => "Errore WHEA",
+        _ => "N/D"
+    };
+
+    public string StateColorHex => DiagnosticState switch
+    {
+        CoreDiagnosticState.Testing or CoreDiagnosticState.ProbingDeeper => "#22D3EE",
+        CoreDiagnosticState.StableConverged => "#22C55E",
+        CoreDiagnosticState.Unstable => "#F59E0B",
+        CoreDiagnosticState.WheaDetected => "#EF4444",
+        _ => "#64748B"
+    };
+
+    public bool HasConverged
+    {
+        get => _hasConverged;
+        set { if (_hasConverged != value) { _hasConverged = value; OnPropertyChanged(); } }
+    }
+
+    public string QualityBadge
+    {
+        get => _qualityBadge;
+        set { if (_qualityBadge != value) { _qualityBadge = value; OnPropertyChanged(); } }
+    }
+
+    public string StatusNote
+    {
+        get => _statusNote;
+        set { if (_statusNote != value) { _statusNote = value; OnPropertyChanged(); } }
+    }
+
+    public int WheaCount
+    {
+        get => _wheaCount;
+        set { if (_wheaCount != value) { _wheaCount = value; OnPropertyChanged(); } }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+public sealed class HybridOcConfig
+{
+    public bool Enabled { get; set; }
+    public int P2EnterLoadPercent { get; set; } = 70;
+    public int P1ReturnLoadPercent { get; set; } = 45;
+    public int HysteresisSeconds { get; set; } = 2;
+
+    // P2 Heavy All-Core target (clamped by RyzenSafetyEnvelope)
+    public int P2AllCoreFreqMHz { get; set; } = 4450;
+    public double P2TargetVoltageV { get; set; } = 1.200;
+
+    // Thermal & WHEA Watchdog
+    public int ThermalAbortC { get; set; } = 88;
+    public bool RevertOnWhea { get; set; } = true;
+}
+
+public sealed class TuningProfile
+{
+    public string Name { get; set; } = "Default";
+    public string Description { get; set; } = string.Empty;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    public OperatingMode Mode { get; set; } = OperatingMode.Pbo2CurveOptimizer;
+
+    // PBO2 Limits
+    public int PptWatts { get; set; } = 142;
+    public int TdcAmps { get; set; } = 95;
+    public int EdcAmps { get; set; } = 140;
+    public int MaxBoostOverrideMHz { get; set; } = 0; // -200 to +200 MHz
+    public int PboScalar { get; set; } = 1; // 1x to 10x
+    public int ThermalThrottleLimitC { get; set; } = 85;
+
+    // Manual All-Core OC / Hybrid P2
+    public int ManualAllCoreFreqMHz { get; set; } = 4450;
+    public double ManualVoltageV { get; set; } = 1.200;
+
+    // Zen 5 Curve Shaper summary offsets (optional for Ryzen 9000 BIOS export)
+    public int CurveShaperMinFreqOffset { get; set; } = 0;
+    public int CurveShaperMedFreqOffset { get; set; } = -10;
+    public int CurveShaperHighFreqOffset { get; set; } = -15;
+    public int CurveShaperMaxFreqOffset { get; set; } = -10;
+
+    // Per-core Curve Optimizer offsets (indexed by physical core)
+    public Dictionary<int, int> PerCoreCoOffsets { get; set; } = new();
+}
+
+public sealed class WheaEventEntry
+{
+    public DateTime Timestamp { get; init; }
+    public int EventId { get; init; }
+    public string Level { get; init; } = string.Empty;
+    public int? ApicId { get; init; }
+    public int? MappedPhysicalCore { get; init; }
+    public string ErrorType { get; init; } = string.Empty;
+    public string Bank { get; init; } = string.Empty;
+    public string Summary { get; init; } = string.Empty;
+
+    public string CoreDisplay => MappedPhysicalCore.HasValue
+        ? $"Core #{MappedPhysicalCore.Value} (APIC {ApicId})"
+        : (ApicId.HasValue ? $"APIC {ApicId}" : "N/D");
+}

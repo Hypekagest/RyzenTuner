@@ -19,6 +19,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly PowerPlanService _powerPlanService = new();
     private readonly BenchmarkService _benchmarkService = new();
     private readonly ModuleInstallerService _moduleInstaller = new();
+    private readonly AppSettingsService _settingsService;
+    private readonly StartupTaskService _startupTaskService = new();
+    private readonly AppSettings _appSettings;
     private readonly RyzenSmuBridge _smuBridge;
     private readonly HybridOcEngine _hybridOcEngine;
     private readonly PerCoreStressEngine _stressEngine;
@@ -140,6 +143,22 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string HybridP2DisplaySub => Safety.SupportsManualAllCoreOc
         ? $"Vcore sicuro: {ActiveManualVoltageV:F3} V (auto-calibrato)"
         : "Protezione X3D attiva • CO preservato";
+    public bool IsStartupTaskRegistered => _startupTaskService.IsTaskRegistered();
+    public string StartupTaskStatusBadge => IsStartupTaskRegistered ? "ATTIVO ALL'AVVIO" : "DISATTIVATO";
+    public string StartupToggleButtonText => IsStartupTaskRegistered ? "Disattiva Avvio Automatico" : "Attiva Avvio Automatico Windows";
+    public bool StartMinimizedOnStartup
+    {
+        get => _appSettings.StartMinimizedOnStartup;
+        set
+        {
+            if (_appSettings.StartMinimizedOnStartup != value)
+            {
+                _appSettings.StartMinimizedOnStartup = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+            }
+        }
+    }
     public string CopyrightNotice => "Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.";
 
     // Navigation Index & Visibility Helpers (0..6)
@@ -203,6 +222,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (_selectedProfile != value)
             {
                 _selectedProfile = value;
+                if (value != null && _appSettings != null && _settingsService != null &&
+                    !string.Equals(_appSettings.LastActiveProfileName, value.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    _appSettings.LastActiveProfileName = value.Name;
+                    _settingsService.Save(_appSettings);
+                }
                 OnPropertyChanged();
                 ApplySelectedProfileToCoreView();
                 RefreshBiosGuidePreview();
@@ -338,6 +363,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (_hybridOcEnabled != value)
             {
                 _hybridOcEnabled = value;
+                if (_appSettings != null && _settingsService != null)
+                {
+                    _appSettings.HybridOcAutoStart = value;
+                    _settingsService.Save(_appSettings);
+                }
                 OnPropertyChanged();
                 if (SelectedProfile != null)
                 {
@@ -437,6 +467,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public MainViewModel()
     {
+        _settingsService = new AppSettingsService(_profileService.ProfilesDirectory);
+        _appSettings = _settingsService.Load();
+
         Topology = _telemetryService.DetectTopology();
         BackendStatus = _backendDetector.Detect();
         _smuBridge = new RyzenSmuBridge(Topology);
@@ -466,7 +499,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             Profiles.Add(profile);
         }
 
-        SelectedProfile = Profiles.FirstOrDefault(p => p.Name.Contains("Daily", StringComparison.OrdinalIgnoreCase))
+        SelectedProfile = (!string.IsNullOrWhiteSpace(_appSettings.LastActiveProfileName)
+                              ? Profiles.FirstOrDefault(p => p.Name.Equals(_appSettings.LastActiveProfileName, StringComparison.OrdinalIgnoreCase))
+                              : null)
+                       ?? Profiles.FirstOrDefault(p => p.Name.Contains("Daily", StringComparison.OrdinalIgnoreCase))
                        ?? Profiles.FirstOrDefault();
 
         foreach (var bench in _benchmarkService.LoadHistory())
@@ -490,7 +526,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _allCoreAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v3.5.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v3.6.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         RefreshWheaEvents();
@@ -709,7 +745,65 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (SelectedProfile != null)
         {
             SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
-            RefreshBiosGuidePreview();
+            SaveCurrentProfile();
+        }
+    }
+
+    public (bool Success, string Message) ToggleWindowsStartup(bool enable)
+    {
+        string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "RyzenTuner.exe");
+        var res = enable
+            ? _startupTaskService.EnableStartupTask(exePath)
+            : _startupTaskService.DisableStartupTask();
+
+        if (res.Success)
+        {
+            _appSettings.AutoApplyOnStartup = enable;
+            _appSettings.LastActiveProfileName = SelectedProfile?.Name ?? _appSettings.LastActiveProfileName;
+            _settingsService.Save(_appSettings);
+        }
+
+        OnPropertyChanged(nameof(IsStartupTaskRegistered));
+        OnPropertyChanged(nameof(StartupTaskStatusBadge));
+        OnPropertyChanged(nameof(StartupToggleButtonText));
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Avvio Windows] {res.Message}");
+        return res;
+    }
+
+    public async Task ExecuteStartupAutoApplyAsync()
+    {
+        if (!App.IsStartupLaunch && !_appSettings.AutoApplyOnStartup)
+        {
+            return;
+        }
+
+        if (!_settingsService.TryBeginSafeStartupApply(_appSettings))
+        {
+            string warn = "⚠ PROTEZIONE ANTI-CRASH: applicazione SMU all'avvio saltata dopo un riavvio anomalo! Verifica i valori prima di riapplicare.";
+            LastSmuActionBanner = warn;
+            AppendLog(warn);
+            return;
+        }
+
+        try
+        {
+            var res = ApplyActiveModeToSmu();
+            if (_appSettings.HybridOcAutoStart && SelectedProfile != null && !HybridOcEnabled)
+            {
+                HybridOcEnabled = true;
+            }
+            AppendLog($"[Avvio Windows] Profilo '{SelectedProfile?.Name}' applicato: {res.Message}");
+
+            // Keep PendingApplyGuard armed briefly so a BSOD during initial load clears safely on next reboot
+            await Task.Delay(5000);
+            _settingsService.MarkStartupApplySucceeded(_appSettings);
+            AppendLog("[Avvio Windows] Controllo stabilità post-avvio superato (guardia anti-crash disattivata).");
+        }
+        catch (Exception ex)
+        {
+            _settingsService.MarkStartupApplySucceeded(_appSettings);
+            AppendLog($"[Avvio Windows] Errore durante applicazione automatica: {ex.Message}");
         }
     }
 
@@ -795,8 +889,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await _stressEngine.RunDiagnosticAsync(Topology, targets, options, _diagnosticCts.Token);
+            ApplyRecommendedCoToProfile();
             DiagnosticProgress = 100;
-            DiagnosticStatus = "Auto-Tuner completato. Controlla i badge di qualità e i valori CO consigliati.";
+            DiagnosticStatus = $"Auto-Tuner completato e salvato automaticamente nel profilo '{SelectedProfile?.Name}'!";
+            AppendLog($"[Auto-Save] Risultati Auto-Tuner CO salvati automaticamente in '{SelectedProfile?.Name}'.");
             RefreshWheaEvents();
         }
         catch (OperationCanceledException)
@@ -985,6 +1081,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
         }
         _profileService.SaveProfile(SelectedProfile);
+        _appSettings.LastActiveProfileName = SelectedProfile.Name;
+        _settingsService.Save(_appSettings);
         RefreshBiosGuidePreview();
     }
 

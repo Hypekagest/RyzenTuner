@@ -6,10 +6,18 @@ namespace RyzenTuner;
 
 public partial class App : Application
 {
+    public static bool IsStartupLaunch { get; private set; }
+
     public App()
     {
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+    }
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        IsStartupLaunch = e.Args.Any(a => a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
+        base.OnStartup(e);
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)

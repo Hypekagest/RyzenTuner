@@ -27,6 +27,18 @@ public partial class MainWindow : Window
         ClockChart.AddSample(_vm.AverageClockMHz, _vm.PeakClockMHz);
         LoadChart.AddSample(_vm.AverageLoadPercent);
 
+        Loaded += async (_, _) =>
+        {
+            if (App.IsStartupLaunch)
+            {
+                if (_vm.StartMinimizedOnStartup)
+                {
+                    WindowState = WindowState.Minimized;
+                }
+                await _vm.ExecuteStartupAutoApplyAsync();
+            }
+        };
+
         Closed += (_, _) => _vm.Dispose();
     }
 
@@ -208,6 +220,14 @@ public partial class MainWindow : Window
     }
 
     private void ReloadSmu_Click(object sender, RoutedEventArgs e) => _vm.ReinitializeSmuBridge();
+
+    private void ToggleStartupTask_Click(object sender, RoutedEventArgs e)
+    {
+        bool enable = !_vm.IsStartupTaskRegistered;
+        var (ok, msg) = _vm.ToggleWindowsStartup(enable);
+        MessageBox.Show(msg, "RyzenTuner — Avvio Automatico", MessageBoxButton.OK,
+            ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
 
     private async void InstallPawnIo_Click(object sender, RoutedEventArgs e)
     {

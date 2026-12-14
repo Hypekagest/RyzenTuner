@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v3.5.1 © Hypekagest — Zen 3 / Zen 4 / Zen 5 Control Center"
+        Title="RyzenTuner v3.6.0 © Hypekagest — Zen 3 / Zen 4 / Zen 5 Control Center"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -33,7 +33,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v3.5.1 • Zen 2 / 3 / 4 / 5" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v3.6.0 • Zen 2 / 3 / 4 / 5" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#112C22" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -661,10 +661,11 @@
             </Grid>
 
             <!-- ========================================================= -->
-            <!-- VIEW 5: SISTEMA, PAWNIO SETUP, POWER PLANS & WHEA         -->
+            <!-- VIEW 5: SISTEMA, PAWNIO, AVVIO WINDOWS, POWER & WHEA      -->
             <!-- ========================================================= -->
             <Grid Grid.Row="2" Visibility="{Binding IsSystemView, Converter={StaticResource BoolToVis}}">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -696,8 +697,30 @@
                     </Grid>
                 </Border>
 
-                <!-- Windows Power Plan Switcher -->
+                <!-- Auto-Startup with Windows + Crash Protection -->
                 <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <TextBlock Text="AVVIO AUTOMATICO CON WINDOWS &amp; PROTEZIONE ANTI-CRASH" FontSize="13" FontWeight="Bold" Foreground="{StaticResource AccentOrange}" VerticalAlignment="Center" />
+                                <Border Background="#1B2838" BorderBrush="{StaticResource AccentCyan}" BorderThickness="1" CornerRadius="10" Padding="9,2" Margin="10,0,0,0">
+                                    <TextBlock Text="{Binding StartupTaskStatusBadge}" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentCyan}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="I risultati dell'Auto-Tuner vengono salvati automaticamente. Attivando l'avvio automatico, il profilo salvato viene riapplicato al login di Windows senza prompt UAC (con protezione anti-crash in caso di riavvio anomalo)."
+                                       TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6" />
+                            <CheckBox Content="Avvia ridotto a icona quando parte con Windows" IsChecked="{Binding StartMinimizedOnStartup}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="{Binding StartupToggleButtonText}" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Click="ToggleStartupTask_Click" />
+                    </Grid>
+                </Border>
+
+                <!-- Windows Power Plan Switcher -->
+                <Border Grid.Row="2" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -715,7 +738,7 @@
                 </Border>
 
                 <!-- WHEA Inspector Grid -->
-                <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="0">
+                <Border Grid.Row="3" Style="{StaticResource CardBorder}" Padding="0">
                     <DataGrid ItemsSource="{Binding WheaEvents}" IsReadOnly="True">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Data / Ora" Binding="{Binding Timestamp, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="155" />
@@ -737,7 +760,7 @@
                 <Border Style="{StaticResource CardBorder}" HorizontalAlignment="Center" VerticalAlignment="Center" Width="760" Padding="28">
                     <StackPanel HorizontalAlignment="Center">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="96" Height="96" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,0,14" />
-                        <TextBlock Text="RYZENTUNER v3.5.1" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
+                        <TextBlock Text="RYZENTUNER v3.6.0" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
                         <Border Background="#211D22" BorderBrush="{StaticResource AccentOrange}" BorderThickness="1.5" CornerRadius="16" Padding="18,6" HorizontalAlignment="Center" Margin="0,8,0,14">
                             <TextBlock Text="Creato e sviluppato da Hypekagest © 2026" FontSize="15" FontWeight="ExtraBold" Foreground="{StaticResource TextPrimary}" />
                         </Border>

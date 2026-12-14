@@ -490,7 +490,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _allCoreAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v3.5 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v3.5.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         RefreshWheaEvents();

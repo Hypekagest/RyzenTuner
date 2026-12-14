@@ -1,5 +1,6 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
-using System.Reflection;
 using System.Security.Principal;
 using Microsoft.Win32;
 using RyzenTuner.Models;
@@ -26,14 +27,16 @@ public sealed class SmuApplyResult
 
 /// <summary>
 /// Safe, zero-WinRing0 live SMU hardware bridge for Ryzen 3000 / 5000 / 7000 / 9000.
-/// Binds to open-source ZenStates-Core.dll (powered by Microsoft-signed PawnIO with LoadInpOutDriver=false)
-/// and enforces strict per-generation RyzenSafetyEnvelope clamps before EVERY hardware write.
+/// Spawns the lightweight .NET Framework 4.8 helper (RyzenTuner.SmuHost.exe) so legacy
+/// ZenStates-Core.dll runs natively under net48 (resolving the .NET 10 Mutex ctor mismatch)
+/// with LoadInpOutDriver=false (100% PawnIO), while enforcing RyzenSafetyEnvelope clamps
+/// in-process before EVERY command.
 /// </summary>
 public sealed class RyzenSmuBridge : IDisposable
 {
     private readonly CpuTopologyInfo _topology;
-    private object? _zenStatesCpu;
-    private Type? _zenStatesCpuType;
+    private readonly object _ipcLock = new();
+    private Process? _hostProcess;
     private string _lastInitDiagnostic = string.Empty;
 
     public string ModulesDirectory { get; }
@@ -53,86 +56,66 @@ public sealed class RyzenSmuBridge : IDisposable
 
     public void Initialize()
     {
-        DisposeCpuInstance();
-        _lastInitDiagnostic = string.Empty;
-        IsRunningAsAdmin = CheckIsAdministrator();
-        PawnIoDriverInstalled = CheckPawnIoInstalled();
+        lock (_ipcLock)
+        {
+            DisposeHostProcessLocked();
+            _lastInitDiagnostic = string.Empty;
+            IsRunningAsAdmin = CheckIsAdministrator();
+            PawnIoDriverInstalled = CheckPawnIoInstalled();
 
-        string zenDll = FindFile("ZenStates-Core.dll");
+            string zenDll = FindFile("ZenStates-Core.dll");
+            string hostExe = Path.Combine(AppContext.BaseDirectory, "RyzenTuner.SmuHost.exe");
 
-        if (!string.IsNullOrEmpty(zenDll) && _topology.IsAmdRyzen && _topology.Generation != RyzenGeneration.Unknown)
-        {
-            TryInitializeZenStatesCore(zenDll);
-        }
+            if (!string.IsNullOrEmpty(zenDll) &&
+                File.Exists(hostExe) &&
+                _topology.IsAmdRyzen &&
+                _topology.Generation != RyzenGeneration.Unknown)
+            {
+                TryStartHostLocked(hostExe, zenDll);
+            }
+            else if (!string.IsNullOrEmpty(zenDll) && !File.Exists(hostExe))
+            {
+                _lastInitDiagnostic = "RyzenTuner.SmuHost.exe non trovato accanto all'applicazione.";
+            }
 
-        LiveSmuWriteReady = ZenStatesCoreLoaded && _topology.Generation != RyzenGeneration.Unknown;
+            LiveSmuWriteReady = ZenStatesCoreLoaded && _topology.Generation != RyzenGeneration.Unknown;
 
-        if (LiveSmuWriteReady)
-        {
-            StatusSummary = $"SMU LIVE ATTIVO via PawnIO + ZenStates-Core ({_topology.SafetyEnvelope.Codename}) — Scrittura live e sensori reali attivi!";
-        }
-        else if (!IsRunningAsAdmin && PawnIoDriverInstalled && !string.IsNullOrEmpty(zenDll))
-        {
-            StatusSummary = "PawnIO e ZenStates-Core rilevati, ma servono i privilegi di Amministratore: chiudi e riapri RyzenTuner come Amministratore.";
-        }
-        else if (PawnIoDriverInstalled && !string.IsNullOrEmpty(zenDll))
-        {
-            StatusSummary = $"PawnIO e ZenStates-Core trovati, ma inizializzazione SMU fallita: {_lastInitDiagnostic}";
-        }
-        else if (PawnIoDriverInstalled)
-        {
-            StatusSummary = "Driver firmato PawnIO rilevato! Clicca 'Scarica ZenStates-Core.dll' qui a destra per attivare il controllo SMU live.";
-        }
-        else
-        {
-            StatusSummary = "Modalità Sicura (Solo Lettura / BIOS Export). Clicca 'Installa PawnIO (1-Click)' e 'Scarica ZenStates-Core.dll' per abilitare lo SMU live senza WinRing0.";
+            if (LiveSmuWriteReady)
+            {
+                StatusSummary = $"SMU LIVE ATTIVO via PawnIO + ZenStates-Core ({_topology.SafetyEnvelope.Codename}) — Scrittura live e sensori reali attivi!";
+            }
+            else if (!IsRunningAsAdmin && PawnIoDriverInstalled && !string.IsNullOrEmpty(zenDll))
+            {
+                StatusSummary = "PawnIO e ZenStates-Core rilevati, ma servono i privilegi di Amministratore: chiudi e riapri RyzenTuner come Amministratore.";
+            }
+            else if (PawnIoDriverInstalled && !string.IsNullOrEmpty(zenDll))
+            {
+                StatusSummary = $"PawnIO e ZenStates-Core trovati, ma inizializzazione SMU fallita: {_lastInitDiagnostic}";
+            }
+            else if (PawnIoDriverInstalled)
+            {
+                StatusSummary = "Driver firmato PawnIO rilevato! Clicca 'Scarica ZenStates-Core.dll' qui a destra per attivare il controllo SMU live.";
+            }
+            else
+            {
+                StatusSummary = "Modalità Sicura (Solo Lettura / BIOS Export). Clicca 'Installa PawnIO (1-Click)' e 'Scarica ZenStates-Core.dll' per abilitare lo SMU live senza WinRing0.";
+            }
         }
     }
 
     public LiveHardwareSensors ReadLiveSensors()
     {
-        if (ZenStatesCoreLoaded && _zenStatesCpu != null && _zenStatesCpuType != null)
+        if (LiveSmuWriteReady)
         {
-            try
+            string? resp = SendCommand("SENSORS");
+            if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
             {
-                InvokeOptionalMethod(_zenStatesCpu, _zenStatesCpuType, "RefreshPowerTable");
-
-                // 1. Live CPU Tctl/Tdie temperature via Cpu.GetCpuTemperature()
-                double? temp = ReadCpuTemperature(_zenStatesCpu, _zenStatesCpuType);
-
-                // 2. Live Vcore, Current & Package Power from Cpu.powerTable (FIELD!)
-                double? vcore = null;
-                double? ppt = null;
-                double? tdc = null;
-                double? edc = null;
-
-                object? pt = _zenStatesCpuType.GetField("powerTable", BindingFlags.Public | BindingFlags.Instance)?.GetValue(_zenStatesCpu)
-                          ?? _zenStatesCpuType.GetProperty("powerTable", BindingFlags.Public | BindingFlags.Instance)?.GetValue(_zenStatesCpu);
-
-                if (pt != null)
-                {
-                    var ptType = pt.GetType();
-                    vcore = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VOLTAGE", "VDDCR_VDD_VID");
-                    double? vddCurrent = ReadFloatProperty(pt, ptType, "VDDCR_VDD_CURRENT");
-
-                    // Raw PM table indices on Vermeer/Raphael/GraniteRidge: [0]=PPT_LIMIT, [1]=PPT_VALUE, [2]=TDC_LIMIT, [3]=TDC_VALUE
-                    var tableObj = ptType.GetProperty("Table")?.GetValue(pt) as float[];
-                    if (tableObj != null && tableObj.Length >= 6)
-                    {
-                        if (tableObj[1] > 1.0f && tableObj[1] < 400.0f) ppt = tableObj[1];
-                        if (tableObj[3] > 0.5f && tableObj[3] < 300.0f) tdc = tableObj[3];
-                        if (!temp.HasValue && tableObj[5] > 15.0f && tableObj[5] < 115.0f) temp = tableObj[5];
-                    }
-
-                    if (!ppt.HasValue && vcore.HasValue && vddCurrent.HasValue && vddCurrent.Value > 0.5)
-                    {
-                        ppt = vcore.Value * vddCurrent.Value;
-                    }
-                    if (!tdc.HasValue && vddCurrent.HasValue)
-                    {
-                        tdc = vddCurrent.Value;
-                    }
-                }
+                string[] parts = resp.Split('|');
+                double? temp = parts.Length > 1 ? ParseDouble(parts[1]) : null;
+                double? vcore = parts.Length > 2 ? ParseDouble(parts[2]) : null;
+                double? ppt = parts.Length > 3 ? ParseDouble(parts[3]) : null;
+                double? tdc = parts.Length > 4 ? ParseDouble(parts[4]) : null;
+                double? edc = parts.Length > 5 ? ParseDouble(parts[5]) : null;
 
                 if (temp.HasValue || vcore.HasValue || ppt.HasValue)
                 {
@@ -148,10 +131,6 @@ public sealed class RyzenSmuBridge : IDisposable
                     };
                 }
             }
-            catch
-            {
-                // Fall back gracefully
-            }
         }
 
         return new LiveHardwareSensors
@@ -162,7 +141,7 @@ public sealed class RyzenSmuBridge : IDisposable
     }
 
     /// <summary>
-    /// Safely applies PBO2 limits (PPT in mW, TDC/EDC in mA) clamped strictly within RyzenSafetyEnvelope.
+    /// Safely applies PBO2 limits clamped strictly within RyzenSafetyEnvelope.
     /// </summary>
     public SmuApplyResult ApplyPboLimits(int pptW, int tdcA, int edcA)
     {
@@ -171,7 +150,7 @@ public sealed class RyzenSmuBridge : IDisposable
         int safeTdc = env.ClampTdc(tdcA);
         int safeEdc = env.ClampEdc(edcA);
 
-        if (!LiveSmuWriteReady || _zenStatesCpu == null || _zenStatesCpuType == null)
+        if (!LiveSmuWriteReady)
         {
             return new SmuApplyResult
             {
@@ -181,12 +160,13 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        try
+        string? resp = SendCommand($"PBO|{safePpt}|{safeTdc}|{safeEdc}");
+        if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
         {
-            // ZenStates-Core expects milliwatts (W * 1000) and milliamps (A * 1000)
-            bool okPpt = InvokeSmuStatusUint(_zenStatesCpu, _zenStatesCpuType, "SetPPTLimit", (uint)(safePpt * 1000));
-            bool okTdc = InvokeSmuStatusUint(_zenStatesCpu, _zenStatesCpuType, "SetTDCVDDLimit", (uint)(safeTdc * 1000));
-            bool okEdc = InvokeSmuStatusUint(_zenStatesCpu, _zenStatesCpuType, "SetEDCVDDLimit", (uint)(safeEdc * 1000));
+            string[] parts = resp.Split('|');
+            bool okPpt = parts.Length > 1 && parts[1] == "1";
+            bool okTdc = parts.Length > 2 && parts[2] == "1";
+            bool okEdc = parts.Length > 3 && parts[3] == "1";
 
             return new SmuApplyResult
             {
@@ -195,10 +175,12 @@ public sealed class RyzenSmuBridge : IDisposable
                 Message = $"SMU Live applicato: PPT={safePpt}W ({(okPpt ? "OK" : "N/A")}), TDC={safeTdc}A ({(okTdc ? "OK" : "N/A")}), EDC={safeEdc}A ({(okEdc ? "OK" : "N/A")})."
             };
         }
-        catch (Exception ex)
+
+        return new SmuApplyResult
         {
-            return new SmuApplyResult { Success = false, Message = $"Errore applicazione PBO2 SMU: {ex.GetBaseException().Message}" };
-        }
+            Success = false,
+            Message = $"Errore applicazione PBO2 SMU: {resp ?? "nessuna risposta da SmuHost"}"
+        };
     }
 
     /// <summary>
@@ -216,7 +198,7 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        if (!LiveSmuWriteReady || _zenStatesCpu == null || _zenStatesCpuType == null)
+        if (!LiveSmuWriteReady)
         {
             return new SmuApplyResult
             {
@@ -226,54 +208,32 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        try
+        int applied = 0;
+        foreach (var kv in offsets)
         {
-            int applied = 0;
-            var makeMask = _zenStatesCpuType.GetMethod("MakeCoreMask", new[] { typeof(uint), typeof(uint), typeof(uint) });
-            var setSingleMask = _zenStatesCpuType.GetMethod("SetPsmMarginSingleCore", new[] { typeof(uint), typeof(int) });
-            var setSingleCcd = _zenStatesCpuType.GetMethod("SetPsmMarginSingleCore", new[] { typeof(uint), typeof(uint), typeof(uint), typeof(int) });
+            int safeCo = env.ClampCo(kv.Value);
+            var mapping = _topology.CoreMappings.FirstOrDefault(m => m.PhysicalCoreIndex == kv.Key);
+            uint ccd = (uint)(mapping?.CcdIndex ?? (kv.Key / 8));
+            uint coreInCcd = (uint)(kv.Key % 8);
 
-            foreach (var kv in offsets)
+            string? resp = SendCommand($"CO|{coreInCcd}|{ccd}|{safeCo}");
+            if (resp == "OK")
             {
-                int safeCo = env.ClampCo(kv.Value);
-                var mapping = _topology.CoreMappings.FirstOrDefault(m => m.PhysicalCoreIndex == kv.Key);
-                uint ccd = (uint)(mapping?.CcdIndex ?? (kv.Key / 8));
-                uint coreInCcd = (uint)(kv.Key % 8);
-
-                bool ok = false;
-                if (setSingleCcd != null)
-                {
-                    object? res = setSingleCcd.Invoke(_zenStatesCpu, new object[] { coreInCcd, ccd, 0u, safeCo });
-                    ok = res is bool b && b;
-                }
-                else if (setSingleMask != null)
-                {
-                    uint mask = makeMask != null && makeMask.Invoke(_zenStatesCpu, new object[] { coreInCcd, ccd, 0u }) is uint m
-                        ? m
-                        : (uint)kv.Key;
-                    object? res = setSingleMask.Invoke(_zenStatesCpu, new object[] { mask, safeCo });
-                    ok = res is bool b && b;
-                }
-
-                if (ok) applied++;
+                applied++;
             }
+        }
 
-            return new SmuApplyResult
-            {
-                Success = applied > 0,
-                SimulatedOnly = false,
-                Message = $"Curve Optimizer applicato LIVE su {applied}/{offsets.Count} core via SMU."
-            };
-        }
-        catch (Exception ex)
+        return new SmuApplyResult
         {
-            return new SmuApplyResult { Success = false, Message = $"Errore CO SMU: {ex.GetBaseException().Message}" };
-        }
+            Success = applied > 0,
+            SimulatedOnly = false,
+            Message = $"Curve Optimizer applicato LIVE su {applied}/{offsets.Count} core via SMU."
+        };
     }
 
     /// <summary>
     /// Safely applies All-Core frequency and voltage (used by Manual OC and Hybrid OC P2),
-    /// strictly enforcing voltage and frequency hardware ceilings.
+    /// strictly enforcing X3D protection and voltage/frequency hardware ceilings.
     /// </summary>
     public SmuApplyResult ApplySafeAllCoreOc(int freqMHz, double voltageV)
     {
@@ -291,7 +251,7 @@ public sealed class RyzenSmuBridge : IDisposable
         int safeFreq = env.ClampFrequencyMHz(freqMHz);
         double safeVolt = env.ClampVoltage(voltageV);
 
-        if (!LiveSmuWriteReady || _zenStatesCpu == null || _zenStatesCpuType == null)
+        if (!LiveSmuWriteReady)
         {
             return new SmuApplyResult
             {
@@ -301,24 +261,23 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        try
+        uint vid = VoltsToSvi2Vid(safeVolt);
+        string? resp = SendCommand($"OC|{safeFreq}|{vid}");
+        if (resp == "OK")
         {
-            InvokeOptionalMethod(_zenStatesCpu, _zenStatesCpuType, "EnableOcMode");
-            uint vid = VoltsToSvi2Vid(safeVolt);
-            bool okVolt = InvokeSmuStatusUint(_zenStatesCpu, _zenStatesCpuType, "SetOverclockCpuVid", vid);
-            bool okFreq = InvokeBoolUint(_zenStatesCpu, _zenStatesCpuType, "SetFrequencyAllCore", (uint)safeFreq);
-
             return new SmuApplyResult
             {
-                Success = okFreq || okVolt,
+                Success = true,
                 SimulatedOnly = false,
                 Message = $"All-Core OC applicato LIVE: {safeFreq} MHz @ {safeVolt:F3}V (VID 0x{vid:X2})."
             };
         }
-        catch (Exception ex)
+
+        return new SmuApplyResult
         {
-            return new SmuApplyResult { Success = false, Message = $"Errore applicazione All-Core OC: {ex.GetBaseException().Message}" };
-        }
+            Success = false,
+            Message = $"Errore applicazione All-Core OC: {resp ?? "nessuna risposta da SmuHost"}"
+        };
     }
 
     /// <summary>
@@ -326,7 +285,7 @@ public sealed class RyzenSmuBridge : IDisposable
     /// </summary>
     public SmuApplyResult RevertToSafeStock()
     {
-        if (!LiveSmuWriteReady || _zenStatesCpu == null || _zenStatesCpuType == null)
+        if (!LiveSmuWriteReady)
         {
             return new SmuApplyResult
             {
@@ -336,17 +295,10 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        try
+        var env = _topology.SafetyEnvelope;
+        string? resp = SendCommand($"RESET|{env.DefaultPptW}|{env.DefaultTdcA}|{env.DefaultEdcA}");
+        if (resp == "OK")
         {
-            InvokeOptionalMethod(_zenStatesCpu, _zenStatesCpuType, "DisableOcMode");
-            var env = _topology.SafetyEnvelope;
-            InvokeSmuStatusUint(_zenStatesCpu, _zenStatesCpuType, "SetPPTLimit", (uint)(env.DefaultPptW * 1000));
-            InvokeSmuStatusUint(_zenStatesCpu, _zenStatesCpuType, "SetTDCVDDLimit", (uint)(env.DefaultTdcA * 1000));
-            InvokeSmuStatusUint(_zenStatesCpu, _zenStatesCpuType, "SetEDCVDDLimit", (uint)(env.DefaultEdcA * 1000));
-
-            var setAll = _zenStatesCpuType.GetMethod("SetPsmMarginAllCores", new[] { typeof(int) });
-            setAll?.Invoke(_zenStatesCpu, new object[] { 0 });
-
             return new SmuApplyResult
             {
                 Success = true,
@@ -354,10 +306,12 @@ public sealed class RyzenSmuBridge : IDisposable
                 Message = "SMU ripristinato LIVE in sicurezza a Stock / PBO Auto (CO = 0)."
             };
         }
-        catch (Exception ex)
+
+        return new SmuApplyResult
         {
-            return new SmuApplyResult { Success = false, Message = $"Errore ripristino Stock SMU: {ex.GetBaseException().Message}" };
-        }
+            Success = false,
+            Message = $"Errore ripristino Stock SMU: {resp ?? "nessuna risposta da SmuHost"}"
+        };
     }
 
     public static uint VoltsToSvi2Vid(double volts)
@@ -367,66 +321,116 @@ public sealed class RyzenSmuBridge : IDisposable
         return (uint)Math.Clamp(vid, 0x20, 0x78);
     }
 
-    private void TryInitializeZenStatesCore(string dllPath)
+    private void TryStartHostLocked(string hostExe, string zenDllPath)
     {
         try
         {
-            var asm = Assembly.LoadFrom(dllPath);
-            var cpuType = asm.GetType("ZenStates.Core.Cpu");
-            if (cpuType == null)
+            var psi = new ProcessStartInfo
             {
-                _lastInitDiagnostic = "Tipo ZenStates.Core.Cpu non trovato nella DLL.";
+                FileName = hostExe,
+                Arguments = $"\"{zenDllPath}\"",
+                WorkingDirectory = Path.GetDirectoryName(zenDllPath) ?? AppContext.BaseDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            var proc = new Process { StartInfo = psi };
+            if (!proc.Start())
+            {
+                _lastInitDiagnostic = "Impossibile avviare RyzenTuner.SmuHost.exe.";
                 return;
             }
 
-            object? instance = null;
-            var optionsType = asm.GetType("ZenStates.Core.CoreOptions");
-            var ctorWithOptions = optionsType != null ? cpuType.GetConstructor(new[] { optionsType }) : null;
-
-            if (ctorWithOptions != null && optionsType != null)
+            var readTask = proc.StandardOutput.ReadLineAsync();
+            if (!readTask.Wait(TimeSpan.FromSeconds(6)))
             {
-                object? opts = Activator.CreateInstance(optionsType);
-                if (opts != null)
-                {
-                    // Explicitly disable legacy inpoutx64 so ONLY signed PawnIO is used!
-                    optionsType.GetProperty("LoadInpOutDriver")?.SetValue(opts, false);
-                }
-                instance = ctorWithOptions.Invoke(new[] { opts });
-            }
-            else
-            {
-                instance = Activator.CreateInstance(cpuType);
-            }
-
-            if (instance == null)
-            {
-                _lastInitDiagnostic = "Impossibile istanziare ZenStates.Core.Cpu.";
+                _lastInitDiagnostic = "Timeout avvio RyzenTuner.SmuHost.exe.";
+                try { proc.Kill(); } catch { }
+                proc.Dispose();
                 return;
             }
 
-            // Check ZenStates-Core Status / LastError
-            object? statusObj = cpuType.GetProperty("Status")?.GetValue(instance);
-            string statusStr = statusObj?.ToString() ?? "OK";
-            var lastErr = cpuType.GetProperty("LastError")?.GetValue(instance) as Exception;
-
-            if (statusStr.Equals("OK", StringComparison.OrdinalIgnoreCase) ||
-                statusStr.Equals("PARTIALLY_OK", StringComparison.OrdinalIgnoreCase))
+            string? readyLine = readTask.Result;
+            if (!string.IsNullOrEmpty(readyLine) && readyLine.StartsWith("READY|OK", StringComparison.Ordinal))
             {
-                _zenStatesCpu = instance;
-                _zenStatesCpuType = cpuType;
+                _hostProcess = proc;
                 ZenStatesCoreLoaded = true;
+                return;
             }
-            else
-            {
-                _lastInitDiagnostic = $"Status={statusStr}" + (lastErr != null ? $" ({lastErr.Message})" : "");
-                if (instance is IDisposable disp) disp.Dispose();
-            }
+
+            string errDetail = !string.IsNullOrEmpty(readyLine)
+                ? readyLine.Replace("READY|ERR|", "")
+                : proc.StandardError.ReadToEnd().Trim();
+
+            _lastInitDiagnostic = string.IsNullOrWhiteSpace(errDetail) ? "Inizializzazione SMU rifiutata" : errDetail;
+            try { if (!proc.HasExited) proc.Kill(); } catch { }
+            proc.Dispose();
         }
         catch (Exception ex)
         {
             ZenStatesCoreLoaded = false;
             _lastInitDiagnostic = ex.GetBaseException().Message;
         }
+    }
+
+    private string? SendCommand(string line)
+    {
+        lock (_ipcLock)
+        {
+            if (_hostProcess == null || _hostProcess.HasExited)
+            {
+                return null;
+            }
+
+            try
+            {
+                _hostProcess.StandardInput.WriteLine(line);
+                _hostProcess.StandardInput.Flush();
+
+                var readTask = _hostProcess.StandardOutput.ReadLineAsync();
+                if (readTask.Wait(TimeSpan.FromSeconds(4)))
+                {
+                    return readTask.Result;
+                }
+                return "ERR|Timeout comando SMU";
+            }
+            catch (Exception ex)
+            {
+                return $"ERR|{ex.GetBaseException().Message}";
+            }
+        }
+    }
+
+    private void DisposeHostProcessLocked()
+    {
+        if (_hostProcess != null)
+        {
+            try
+            {
+                if (!_hostProcess.HasExited)
+                {
+                    _hostProcess.StandardInput.WriteLine("QUIT");
+                    _hostProcess.StandardInput.Flush();
+                    if (!_hostProcess.WaitForExit(800))
+                    {
+                        _hostProcess.Kill();
+                    }
+                }
+            }
+            catch
+            {
+                try { if (!_hostProcess.HasExited) _hostProcess.Kill(); } catch { }
+            }
+            finally
+            {
+                _hostProcess.Dispose();
+                _hostProcess = null;
+            }
+        }
+        ZenStatesCoreLoaded = false;
     }
 
     private string FindFile(string fileName)
@@ -473,73 +477,18 @@ public sealed class RyzenSmuBridge : IDisposable
         }
     }
 
-    private static double? ReadCpuTemperature(object cpu, Type cpuType)
+    private static double? ParseDouble(string text)
     {
-        try
-        {
-            var m = cpuType.GetMethod("GetCpuTemperature", Type.EmptyTypes);
-            if (m != null)
-            {
-                object? res = m.Invoke(cpu, null);
-                if (res is float f && !float.IsNaN(f) && f > 5f && f < 120f) return f;
-                if (res is double d && !double.IsNaN(d) && d > 5.0 && d < 120.0) return d;
-            }
-        }
-        catch { }
-        return null;
-    }
-
-    private static void InvokeOptionalMethod(object obj, Type type, string methodName)
-    {
-        var m = type.GetMethod(methodName, Type.EmptyTypes);
-        m?.Invoke(obj, null);
-    }
-
-    private static bool InvokeSmuStatusUint(object obj, Type type, string methodName, uint value)
-    {
-        var m = type.GetMethod(methodName, new[] { typeof(uint) });
-        if (m == null) return false;
-        object? res = m.Invoke(obj, new object[] { value });
-        if (res == null) return false;
-        return res.ToString()?.Equals("OK", StringComparison.OrdinalIgnoreCase) == true;
-    }
-
-    private static bool InvokeBoolUint(object obj, Type type, string methodName, uint value)
-    {
-        var m = type.GetMethod(methodName, new[] { typeof(uint) });
-        if (m == null) return false;
-        object? res = m.Invoke(obj, new object[] { value });
-        return res is bool b && b;
-    }
-
-    private static double? ReadFloatProperty(object obj, Type type, params string[] names)
-    {
-        foreach (string name in names)
-        {
-            var prop = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-            if (prop != null)
-            {
-                object? val = prop.GetValue(obj);
-                if (val is float f && !float.IsNaN(f) && f > 0.01f) return f;
-                if (val is double d && !double.IsNaN(d) && d > 0.01) return d;
-            }
-        }
-        return null;
-    }
-
-    private void DisposeCpuInstance()
-    {
-        if (_zenStatesCpu is IDisposable disp)
-        {
-            try { disp.Dispose(); } catch { }
-        }
-        _zenStatesCpu = null;
-        _zenStatesCpuType = null;
-        ZenStatesCoreLoaded = false;
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : null;
     }
 
     public void Dispose()
     {
-        DisposeCpuInstance();
+        lock (_ipcLock)
+        {
+            DisposeHostProcessLocked();
+            LiveSmuWriteReady = false;
+        }
     }
 }

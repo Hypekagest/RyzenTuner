@@ -11,7 +11,7 @@
     <RootNamespace>RyzenTuner</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>3.5.0</Version>
+    <Version>3.5.1</Version>
     <Authors>Hypekagest</Authors>
     <Company>Hypekagest</Company>
     <Product>RyzenTuner by Hypekagest</Product>
@@ -20,8 +20,15 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="SmuHost\**" />
+    <None Remove="SmuHost\**" />
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\app_icon.png" />
   </ItemGroup>
+
+  <Target Name="BuildSmuHost" AfterTargets="Build">
+    <Exec Command="&quot;$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319\csc.exe&quot; /nologo /target:exe /platform:x64 /optimize+ /out:&quot;$(TargetDir)RyzenTuner.SmuHost.exe&quot; &quot;$(MSBuildProjectDirectory)\SmuHost\Program.cs&quot;" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\SmuHost\RyzenTuner.SmuHost.exe.config" DestinationFiles="$(TargetDir)RyzenTuner.SmuHost.exe.config" OverwriteReadOnlyFiles="true" />
+  </Target>
 
 </Project>

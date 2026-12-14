@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v3.5 © Hypekagest — Zen 3 / Zen 4 / Zen 5 Control Center"
+        Title="RyzenTuner v3.5.1 © Hypekagest — Zen 3 / Zen 4 / Zen 5 Control Center"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -33,7 +33,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v3.5 • Zen 2 / 3 / 4 / 5" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v3.5.1 • Zen 2 / 3 / 4 / 5" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#112C22" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -737,7 +737,7 @@
                 <Border Style="{StaticResource CardBorder}" HorizontalAlignment="Center" VerticalAlignment="Center" Width="760" Padding="28">
                     <StackPanel HorizontalAlignment="Center">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="96" Height="96" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,0,14" />
-                        <TextBlock Text="RYZENTUNER v3.5" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
+                        <TextBlock Text="RYZENTUNER v3.5.1" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
                         <Border Background="#211D22" BorderBrush="{StaticResource AccentOrange}" BorderThickness="1.5" CornerRadius="16" Padding="18,6" HorizontalAlignment="Center" Margin="0,8,0,14">
                             <TextBlock Text="Creato e sviluppato da Hypekagest © 2026" FontSize="15" FontWeight="ExtraBold" Foreground="{StaticResource TextPrimary}" />
                         </Border>

@@ -51,8 +51,9 @@ public sealed class ProfileService
         return Path.Combine(Path.GetTempPath(), "RyzenTuner_Profiles");
     }
 
-    public List<TuningProfile> LoadAllProfiles(int physicalCoreCount)
+    public List<TuningProfile> LoadAllProfiles(int physicalCoreCount, RyzenSafetyEnvelope? safety = null)
     {
+        var env = safety ?? RyzenSafetyEnvelope.ForGeneration(RyzenGeneration.Zen3Vermeer, physicalCoreCount);
         var profiles = new List<TuningProfile>();
         if (Directory.Exists(ProfilesDirectory))
         {
@@ -65,6 +66,16 @@ public sealed class ProfileService
                     if (profile != null)
                     {
                         EnsureCoreKeys(profile, physicalCoreCount);
+                        if (profile.ManualAllCoreFreqMHz <= 0)
+                        {
+                            profile.ManualAllCoreFreqMHz = env.DefaultAllCoreFreqMHz;
+                            profile.ManualVoltageV = env.DefaultAllCoreVoltageV;
+                        }
+                        else
+                        {
+                            profile.ManualAllCoreFreqMHz = env.ClampFrequencyMHz(profile.ManualAllCoreFreqMHz);
+                            profile.ManualVoltageV = Math.Round(env.ClampVoltage(profile.ManualVoltageV), 3);
+                        }
                         profiles.Add(profile);
                     }
                 }
@@ -77,7 +88,7 @@ public sealed class ProfileService
 
         if (profiles.Count == 0)
         {
-            profiles.AddRange(CreateBuiltInPresets(physicalCoreCount));
+            profiles.AddRange(CreateBuiltInPresets(physicalCoreCount, env));
             foreach (var preset in profiles)
             {
                 SaveProfile(preset);
@@ -147,7 +158,7 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v3.4 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine("  RYZENTUNER v3.5 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
         sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");
@@ -211,54 +222,64 @@ public sealed class ProfileService
         return sb.ToString();
     }
 
-    public static List<TuningProfile> CreateBuiltInPresets(int physicalCoreCount)
+    public static List<TuningProfile> CreateBuiltInPresets(int physicalCoreCount, RyzenSafetyEnvelope? safety = null)
     {
+        var env = safety ?? RyzenSafetyEnvelope.ForGeneration(RyzenGeneration.Zen3Vermeer, physicalCoreCount);
+
         var stock = new TuningProfile
         {
             Name = "Stock / Safe Baseline",
-            Description = "Valori conservativi di riferimento (CO 0 su tutti i core).",
-            PptWatts = 142,
-            TdcAmps = 95,
-            EdcAmps = 140,
+            Description = $"Valori conservativi di riferimento per {env.Codename} (CO 0 su tutti i core).",
+            PptWatts = env.DefaultPptW,
+            TdcAmps = env.DefaultTdcA,
+            EdcAmps = env.DefaultEdcA,
             MaxBoostOverrideMHz = 0,
             PboScalar = 1,
-            ThermalThrottleLimitC = 85
+            ThermalThrottleLimitC = env.DefaultThermalAbortC,
+            ManualAllCoreFreqMHz = env.DefaultAllCoreFreqMHz,
+            ManualVoltageV = env.DefaultAllCoreVoltageV
         };
 
         var eco = new TuningProfile
         {
             Name = "Eco 65W + Undervolt -15",
             Description = "Massima efficienza termica e silenziosità (stile Eco Mode AMD).",
-            PptWatts = 88,
-            TdcAmps = 60,
-            EdcAmps = 90,
+            PptWatts = Math.Min(88, env.DefaultPptW),
+            TdcAmps = Math.Min(60, env.DefaultTdcA),
+            EdcAmps = Math.Min(90, env.DefaultEdcA),
             MaxBoostOverrideMHz = 0,
             PboScalar = 1,
-            ThermalThrottleLimitC = 75
+            ThermalThrottleLimitC = Math.Min(78, env.DefaultThermalAbortC),
+            ManualAllCoreFreqMHz = env.ClampFrequencyMHz(env.DefaultAllCoreFreqMHz - 150),
+            ManualVoltageV = env.ClampVoltage(env.DefaultAllCoreVoltageV - 0.040)
         };
 
         var daily = new TuningProfile
         {
             Name = "Daily Undervolt -20",
-            Description = "Punto di partenza consigliato per tuning per-core con PBO2.",
-            PptWatts = 142,
-            TdcAmps = 95,
-            EdcAmps = 140,
+            Description = $"Punto di partenza consigliato per {env.Codename} con PBO2.",
+            PptWatts = env.DefaultPptW,
+            TdcAmps = env.DefaultTdcA,
+            EdcAmps = env.DefaultEdcA,
             MaxBoostOverrideMHz = 50,
             PboScalar = 1,
-            ThermalThrottleLimitC = 85
+            ThermalThrottleLimitC = env.DefaultThermalAbortC,
+            ManualAllCoreFreqMHz = env.DefaultAllCoreFreqMHz,
+            ManualVoltageV = env.DefaultAllCoreVoltageV
         };
 
         var perf = new TuningProfile
         {
             Name = "Performance Boost +150",
-            Description = "Limiti PBO estesi per raffreddamento AIO / custom loop.",
-            PptWatts = 200,
-            TdcAmps = 140,
-            EdcAmps = 180,
+            Description = "Limiti PBO estesi entro i limiti di sicurezza hardware.",
+            PptWatts = env.ClampPpt((int)Math.Round(env.DefaultPptW * 1.35)),
+            TdcAmps = env.ClampTdc((int)Math.Round(env.DefaultTdcA * 1.30)),
+            EdcAmps = env.ClampEdc((int)Math.Round(env.DefaultEdcA * 1.30)),
             MaxBoostOverrideMHz = 150,
             PboScalar = 2,
-            ThermalThrottleLimitC = 90
+            ThermalThrottleLimitC = Math.Min(env.HardMaxThermalC, env.DefaultThermalAbortC + 3),
+            ManualAllCoreFreqMHz = env.ClampFrequencyMHz(env.DefaultAllCoreFreqMHz + 150),
+            ManualVoltageV = env.ClampVoltage(env.RecommendedMaxDailyVoltageV)
         };
 
         for (int i = 0; i < Math.Max(1, physicalCoreCount); i++)

@@ -278,6 +278,16 @@ public sealed class RyzenSmuBridge : IDisposable
     public SmuApplyResult ApplySafeAllCoreOc(int freqMHz, double voltageV)
     {
         var env = _topology.SafetyEnvelope;
+        if (!env.SupportsManualAllCoreOc)
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = true,
+                Message = env.X3DProtectionNote
+            };
+        }
+
         int safeFreq = env.ClampFrequencyMHz(freqMHz);
         double safeVolt = env.ClampVoltage(voltageV);
 

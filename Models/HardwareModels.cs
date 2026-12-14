@@ -55,14 +55,19 @@ public sealed class RyzenSafetyEnvelope
     public RyzenGeneration Generation { get; init; }
     public string Codename { get; init; } = "Generic";
     public string GenerationLabel { get; init; } = "AMD Ryzen";
+    public bool IsX3D { get; init; }
+    public bool SupportsManualAllCoreOc { get; init; } = true;
     public bool SupportsCurveOptimizer { get; init; } = true;
     public bool SupportsCurveShaper { get; init; }
+    public string X3DProtectionNote { get; init; } = string.Empty;
 
     // Hard safety clamps (never bypassed)
     public double MinSafeVoltageV { get; init; } = 0.900;
+    public double DefaultAllCoreVoltageV { get; init; } = 1.200;
     public double RecommendedMaxDailyVoltageV { get; init; } = 1.250;
     public double HardMaxVoltageV { get; init; } = 1.325;
     public int MinManualFreqMHz { get; init; } = 3200;
+    public int DefaultAllCoreFreqMHz { get; init; } = 4450;
     public int HardMaxManualFreqMHz { get; init; } = 5200;
     public int DefaultThermalAbortC { get; init; } = 88;
     public int HardMaxThermalC { get; init; } = 95;
@@ -75,9 +80,107 @@ public sealed class RyzenSafetyEnvelope
     public int HardMaxTdcA { get; init; } = 180;
     public int HardMaxEdcA { get; init; } = 240;
 
-    public static RyzenSafetyEnvelope ForGeneration(RyzenGeneration gen, int physicalCores)
+    public static RyzenSafetyEnvelope ForGeneration(RyzenGeneration gen, int physicalCores, string processorName = "")
     {
         bool highCoreCount = physicalCores >= 12;
+        bool isX3D = processorName.Contains("X3D", StringComparison.OrdinalIgnoreCase);
+
+        if (gen == RyzenGeneration.Zen5GraniteRidge && isX3D)
+        {
+            return new RyzenSafetyEnvelope
+            {
+                Generation = gen,
+                Codename = "Granite Ridge X3D (Zen 5 • 3D V-Cache)",
+                GenerationLabel = "AMD Ryzen 9000X3D Series (Zen 5 • AM5)",
+                IsX3D = true,
+                SupportsManualAllCoreOc = true,
+                SupportsCurveOptimizer = true,
+                SupportsCurveShaper = true,
+                X3DProtectionNote = "Ryzen 9000X3D (2ª gen 3D V-Cache): OC sbloccato con limiti Vcore extra-sicuri (max 1.240V).",
+                MinSafeVoltageV = 0.900,
+                DefaultAllCoreVoltageV = 1.150,
+                RecommendedMaxDailyVoltageV = 1.180,
+                HardMaxVoltageV = 1.240,
+                MinManualFreqMHz = 4200,
+                DefaultAllCoreFreqMHz = 5100,
+                HardMaxManualFreqMHz = 5500,
+                DefaultThermalAbortC = 89,
+                HardMaxThermalC = 95,
+                MinCoOffset = -40,
+                MaxCoOffset = 30,
+                DefaultPptW = highCoreCount ? 162 : 120,
+                DefaultTdcA = highCoreCount ? 120 : 88,
+                DefaultEdcA = highCoreCount ? 160 : 120,
+                HardMaxPptW = 240,
+                HardMaxTdcA = 180,
+                HardMaxEdcA = 230
+            };
+        }
+
+        if (gen == RyzenGeneration.Zen4Raphael && isX3D)
+        {
+            return new RyzenSafetyEnvelope
+            {
+                Generation = gen,
+                Codename = "Raphael X3D (Zen 4 • 3D V-Cache)",
+                GenerationLabel = "AMD Ryzen 7000X3D Series (Zen 4 • AM5)",
+                IsX3D = true,
+                SupportsManualAllCoreOc = false,
+                SupportsCurveOptimizer = true,
+                SupportsCurveShaper = false,
+                X3DProtectionNote = "PROTEZIONE 3D V-CACHE (7000X3D): OC manuale Vcore bloccato per proteggere la cache 3D. Usa Curve Optimizer + Hybrid OC PBO2 Eco!",
+                MinSafeVoltageV = 0.900,
+                DefaultAllCoreVoltageV = 1.100,
+                RecommendedMaxDailyVoltageV = 1.120,
+                HardMaxVoltageV = 1.150,
+                MinManualFreqMHz = 3800,
+                DefaultAllCoreFreqMHz = 4850,
+                HardMaxManualFreqMHz = 5050,
+                DefaultThermalAbortC = 85,
+                HardMaxThermalC = 89,
+                MinCoOffset = -35,
+                MaxCoOffset = 30,
+                DefaultPptW = highCoreCount ? 142 : 95,
+                DefaultTdcA = highCoreCount ? 105 : 75,
+                DefaultEdcA = highCoreCount ? 145 : 105,
+                HardMaxPptW = 180,
+                HardMaxTdcA = 140,
+                HardMaxEdcA = 180
+            };
+        }
+
+        if (gen == RyzenGeneration.Zen3Vermeer && isX3D)
+        {
+            return new RyzenSafetyEnvelope
+            {
+                Generation = gen,
+                Codename = "Vermeer X3D (Zen 3 • 3D V-Cache)",
+                GenerationLabel = "AMD Ryzen 5000X3D Series (Zen 3 • AM4)",
+                IsX3D = true,
+                SupportsManualAllCoreOc = false,
+                SupportsCurveOptimizer = true,
+                SupportsCurveShaper = false,
+                X3DProtectionNote = "PROTEZIONE 3D V-CACHE (5000X3D): OC manuale Vcore bloccato per sicurezza hardware. Usa Curve Optimizer + Hybrid OC PBO2 Eco!",
+                MinSafeVoltageV = 0.925,
+                DefaultAllCoreVoltageV = 1.150,
+                RecommendedMaxDailyVoltageV = 1.150,
+                HardMaxVoltageV = 1.180,
+                MinManualFreqMHz = 3400,
+                DefaultAllCoreFreqMHz = 4450,
+                HardMaxManualFreqMHz = 4550,
+                DefaultThermalAbortC = 85,
+                HardMaxThermalC = 90,
+                MinCoOffset = -30,
+                MaxCoOffset = 30,
+                DefaultPptW = 115,
+                DefaultTdcA = 80,
+                DefaultEdcA = 115,
+                HardMaxPptW = 160,
+                HardMaxTdcA = 120,
+                HardMaxEdcA = 160
+            };
+        }
+
         return gen switch
         {
             RyzenGeneration.Zen5GraniteRidge => new RyzenSafetyEnvelope
@@ -85,12 +188,15 @@ public sealed class RyzenSafetyEnvelope
                 Generation = gen,
                 Codename = "Granite Ridge (Zen 5)",
                 GenerationLabel = "AMD Ryzen 9000 Series (Zen 5 • AM5)",
+                SupportsManualAllCoreOc = true,
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = true,
                 MinSafeVoltageV = 0.900,
+                DefaultAllCoreVoltageV = 1.165,
                 RecommendedMaxDailyVoltageV = 1.200,
                 HardMaxVoltageV = 1.260,
                 MinManualFreqMHz = 3800,
+                DefaultAllCoreFreqMHz = 5200,
                 HardMaxManualFreqMHz = 5700,
                 DefaultThermalAbortC = 92,
                 HardMaxThermalC = 95,
@@ -108,12 +214,15 @@ public sealed class RyzenSafetyEnvelope
                 Generation = gen,
                 Codename = "Raphael (Zen 4)",
                 GenerationLabel = "AMD Ryzen 7000 Series (Zen 4 • AM5)",
+                SupportsManualAllCoreOc = true,
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.900,
+                DefaultAllCoreVoltageV = 1.185,
                 RecommendedMaxDailyVoltageV = 1.220,
                 HardMaxVoltageV = 1.280,
                 MinManualFreqMHz = 3800,
+                DefaultAllCoreFreqMHz = 5100,
                 HardMaxManualFreqMHz = 5600,
                 DefaultThermalAbortC = 92,
                 HardMaxThermalC = 95,
@@ -131,12 +240,15 @@ public sealed class RyzenSafetyEnvelope
                 Generation = gen,
                 Codename = "Vermeer (Zen 3)",
                 GenerationLabel = "AMD Ryzen 5000 Series (Zen 3 • AM4)",
+                SupportsManualAllCoreOc = true,
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.925,
+                DefaultAllCoreVoltageV = 1.200,
                 RecommendedMaxDailyVoltageV = 1.250,
                 HardMaxVoltageV = 1.325,
                 MinManualFreqMHz = 3400,
+                DefaultAllCoreFreqMHz = 4450,
                 HardMaxManualFreqMHz = 4950,
                 DefaultThermalAbortC = 88,
                 HardMaxThermalC = 90,
@@ -154,12 +266,15 @@ public sealed class RyzenSafetyEnvelope
                 Generation = gen,
                 Codename = "Matisse (Zen 2)",
                 GenerationLabel = "AMD Ryzen 3000 Series (Zen 2 • AM4)",
+                SupportsManualAllCoreOc = true,
                 SupportsCurveOptimizer = false,
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.950,
+                DefaultAllCoreVoltageV = 1.200,
                 RecommendedMaxDailyVoltageV = 1.225,
                 HardMaxVoltageV = 1.300,
                 MinManualFreqMHz = 3400,
+                DefaultAllCoreFreqMHz = 4150,
                 HardMaxManualFreqMHz = 4600,
                 DefaultThermalAbortC = 88,
                 HardMaxThermalC = 90,
@@ -364,8 +479,8 @@ public sealed class HybridOcConfig
     public int P1ReturnLoadPercent { get; set; } = 45;
     public int HysteresisSeconds { get; set; } = 2;
 
-    // P2 Heavy All-Core target (clamped by RyzenSafetyEnvelope)
-    public int P2AllCoreFreqMHz { get; set; } = 4450;
+    // P2 Heavy All-Core target (0 = resolved dynamically from RyzenSafetyEnvelope)
+    public int P2AllCoreFreqMHz { get; set; }
     public double P2TargetVoltageV { get; set; } = 1.200;
 
     // Thermal & WHEA Watchdog
@@ -388,8 +503,8 @@ public sealed class TuningProfile
     public int PboScalar { get; set; } = 1; // 1x to 10x
     public int ThermalThrottleLimitC { get; set; } = 85;
 
-    // Manual All-Core OC / Hybrid P2
-    public int ManualAllCoreFreqMHz { get; set; } = 4450;
+    // Manual All-Core OC / Hybrid P2 (0 = resolved dynamically from RyzenSafetyEnvelope)
+    public int ManualAllCoreFreqMHz { get; set; }
     public double ManualVoltageV { get; set; } = 1.200;
 
     // Zen 5 Curve Shaper summary offsets (optional for Ryzen 9000 BIOS export)

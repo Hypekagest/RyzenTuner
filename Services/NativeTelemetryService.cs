@@ -153,7 +153,7 @@ public sealed class NativeTelemetryService : IDisposable
         }
 
         info.Generation = DetectRyzenGenerationEnum(info.ProcessorName, info.IsAmdRyzen);
-        info.SafetyEnvelope = RyzenSafetyEnvelope.ForGeneration(info.Generation, info.PhysicalCores);
+        info.SafetyEnvelope = RyzenSafetyEnvelope.ForGeneration(info.Generation, info.PhysicalCores, info.ProcessorName);
         info.ArchitectureNote = info.SafetyEnvelope.GenerationLabel;
         return info;
     }

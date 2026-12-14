@@ -97,7 +97,7 @@ public sealed class HybridOcEngine
                 if ((now - _highLoadSinceUtc.Value).TotalSeconds >= hysteresisSec)
                 {
                     _highLoadSinceUtc = null;
-                    EnterP2(config, $"Carico sostenuto {averageCpuLoadPercent:F0}% >= {config.P2EnterLoadPercent}% -> passaggio a P2 All-Core.");
+                    EnterP2(activeProfile, config, $"Carico sostenuto {averageCpuLoadPercent:F0}% >= {config.P2EnterLoadPercent}% -> passaggio a P2.");
                 }
             }
             else
@@ -138,10 +138,23 @@ public sealed class HybridOcEngine
         });
     }
 
-    private void EnterP2(HybridOcConfig config, string reason)
+    private void EnterP2(TuningProfile profile, HybridOcConfig config, string reason)
     {
         CurrentState = HybridOcState.ProfileP2HeavyAllCore;
-        var res = _smuBridge.ApplySafeAllCoreOc(config.P2AllCoreFreqMHz, config.P2TargetVoltageV);
+        SmuApplyResult res;
+
+        if (_topology.SafetyEnvelope.SupportsManualAllCoreOc)
+        {
+            res = _smuBridge.ApplySafeAllCoreOc(config.P2AllCoreFreqMHz, config.P2TargetVoltageV);
+        }
+        else
+        {
+            // Locked 3D V-Cache CPUs (5800X3D / 7800X3D): keep CO active and apply cooler Eco PBO2 limits under heavy load
+            int ecoPpt = Math.Max(65, (int)Math.Round(profile.PptWatts * 0.80));
+            int ecoTdc = Math.Max(55, (int)Math.Round(profile.TdcAmps * 0.85));
+            int ecoEdc = Math.Max(75, (int)Math.Round(profile.EdcAmps * 0.85));
+            res = _smuBridge.ApplyPboLimits(ecoPpt, ecoTdc, ecoEdc);
+        }
 
         StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
         {

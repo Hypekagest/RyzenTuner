@@ -18,7 +18,7 @@ public static class ReportService
         string activePowerPlanName)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# RyzenTuner v3.4 by Hypekagest © 2026 — Report Diagnostica & Tuning");
+        sb.AppendLine("# RyzenTuner v3.5 by Hypekagest © 2026 — Report Diagnostica & Tuning");
         sb.AppendLine($"Generato il: **{DateTime.Now:yyyy-MM-dd HH:mm:ss}** | *Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.*");
         sb.AppendLine();
         sb.AppendLine("## 1. Sistema & CPU");

@@ -132,6 +132,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string SmuStatusDetails => _smuBridge.StatusSummary;
     public string ModulesFolderPath => _smuBridge.ModulesDirectory;
     public bool IsCurveShaperSupported => Safety.SupportsCurveShaper;
+    public bool CanUseManualAllCoreOc => Safety.SupportsManualAllCoreOc;
+    public bool HasX3DNote => !string.IsNullOrEmpty(Safety.X3DProtectionNote);
+    public string HybridP2DisplayTitle => Safety.SupportsManualAllCoreOc
+        ? $"Target: {ActiveManualFreqMHz} MHz"
+        : "PBO2 Eco Termico (3D V-Cache)";
+    public string HybridP2DisplaySub => Safety.SupportsManualAllCoreOc
+        ? $"Vcore sicuro: {ActiveManualVoltageV:F3} V (auto-calibrato)"
+        : "Protezione X3D attiva • CO preservato";
     public string CopyrightNotice => "Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.";
 
     // Navigation Index & Visibility Helpers (0..6)
@@ -237,7 +245,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public bool CanStartAllCoreTune => !IsAllCoreTuning && !IsDiagnosticRunning && !IsBenchmarkRunning;
+    public bool CanStartAllCoreTune => Safety.SupportsManualAllCoreOc && !IsAllCoreTuning && !IsDiagnosticRunning && !IsBenchmarkRunning;
     public double AllCoreTuneProgress { get => _allCoreTuneProgress; set { _allCoreTuneProgress = value; OnPropertyChanged(); } }
     public string AllCoreTuneStatus { get => _allCoreTuneStatus; set { _allCoreTuneStatus = value; OnPropertyChanged(); } }
     public int AllCoreSecondsPerStep { get => _allCoreSecondsPerStep; set { _allCoreSecondsPerStep = Math.Clamp(value, 5, 120); OnPropertyChanged(); } }
@@ -385,13 +393,26 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public int ActiveManualFreqMHz
     {
-        get => SelectedProfile?.ManualAllCoreFreqMHz ?? 4450;
-        set { if (SelectedProfile != null) { SelectedProfile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(value); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+        get => SelectedProfile != null && SelectedProfile.ManualAllCoreFreqMHz > 0
+            ? SelectedProfile.ManualAllCoreFreqMHz
+            : Safety.DefaultAllCoreFreqMHz;
+        set
+        {
+            if (SelectedProfile != null)
+            {
+                SelectedProfile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(value);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HybridP2DisplayTitle));
+                RefreshBiosGuidePreview();
+            }
+        }
     }
 
     public double ActiveManualVoltageV
     {
-        get => SelectedProfile?.ManualVoltageV ?? 1.200;
+        get => SelectedProfile != null && SelectedProfile.ManualVoltageV > 0.5
+            ? SelectedProfile.ManualVoltageV
+            : Safety.DefaultAllCoreVoltageV;
         set
         {
             if (SelectedProfile != null)
@@ -399,6 +420,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 SelectedProfile.ManualVoltageV = Math.Round(Safety.ClampVoltage(value), 3);
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(VoltageSafetyLabel));
+                OnPropertyChanged(nameof(HybridP2DisplaySub));
                 RefreshBiosGuidePreview();
             }
         }
@@ -439,7 +461,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
         SelectedCore = Cores.FirstOrDefault();
 
-        foreach (var profile in _profileService.LoadAllProfiles(Topology.PhysicalCores))
+        foreach (var profile in _profileService.LoadAllProfiles(Topology.PhysicalCores, Safety))
         {
             Profiles.Add(profile);
         }
@@ -468,7 +490,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _allCoreAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v3.4 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v3.5 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         RefreshWheaEvents();
@@ -1202,6 +1224,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(ActiveThermalLimit));
         OnPropertyChanged(nameof(ActiveManualFreqMHz));
         OnPropertyChanged(nameof(ActiveManualVoltageV));
+        OnPropertyChanged(nameof(HybridP2DisplayTitle));
+        OnPropertyChanged(nameof(HybridP2DisplaySub));
         OnPropertyChanged(nameof(VoltageSafetyLabel));
         OnPropertyChanged(nameof(CurveShaperMin));
         OnPropertyChanged(nameof(CurveShaperMed));

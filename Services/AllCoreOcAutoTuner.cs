@@ -54,6 +54,17 @@ public sealed class AllCoreOcAutoTuner
         var env = topology.SafetyEnvelope;
         int baseClock = topology.BaseClockMHz > 2000 ? topology.BaseClockMHz : env.MinManualFreqMHz;
 
+        if (env.Generation == RyzenGeneration.Zen5GraniteRidge && env.IsX3D)
+        {
+            return preset switch
+            {
+                AllCoreTuningPreset.CoolUndervolt => (4800, 5100, 1.115),
+                AllCoreTuningPreset.BalancedDaily => (4950, 5250, 1.150),
+                AllCoreTuningPreset.MaxSafePerformance => (5050, 5350, env.RecommendedMaxDailyVoltageV),
+                _ => (4950, 5250, 1.150)
+            };
+        }
+
         return (env.Generation, preset) switch
         {
             (RyzenGeneration.Zen5GraniteRidge, AllCoreTuningPreset.CoolUndervolt) => (4700, 5200, 1.125),
@@ -84,6 +95,18 @@ public sealed class AllCoreOcAutoTuner
         CancellationToken cancellationToken)
     {
         var env = topology.SafetyEnvelope;
+        if (!env.SupportsManualAllCoreOc)
+        {
+            Log($"[Auto-Tuner All-Core] {env.X3DProtectionNote}");
+            return new AllCoreOcResult
+            {
+                Success = false,
+                RecommendedFreqMHz = env.DefaultAllCoreFreqMHz,
+                RecommendedVoltageV = env.DefaultAllCoreVoltageV,
+                Summary = env.X3DProtectionNote
+            };
+        }
+
         var (startFreq, ceilingFreq, rawVoltage) = GetPresetParameters(preset, topology);
 
         int safeFreq = env.ClampFrequencyMHz(startFreq);

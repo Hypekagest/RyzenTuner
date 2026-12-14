@@ -1,6 +1,8 @@
-# RyzenTuner v3.3
+# RyzenTuner v3.4 — by Hypekagest © 2026
 
-Applicazione desktop Windows (WPF / .NET 10) sviluppata da zero (*clean-room*) per telemetria live, diagnostica per-core, monitoraggio WHEA, benchmark e tuning PBO2 / Curve Optimizer / Hybrid OC su processori **AMD Ryzen** — **Zero-WinRing0**, 100% compatibile con Windows Defender, Core Isolation (HVCI) e sistemi anti-cheat.
+> **Copyright © 2026 Hypekagest — Tutti i diritti riservati. È vietata la distribuzione, copia o modifica senza il consenso dell'autore.**
+
+Applicazione desktop Windows (WPF / .NET 10) sviluppata da zero (*clean-room*) da **Hypekagest** per telemetria live, diagnostica per-core, monitoraggio WHEA, benchmark e tuning PBO2 / Curve Optimizer / Hybrid OC su processori **AMD Ryzen** — **Zero-WinRing0**, 100% compatibile con Windows Defender, Core Isolation (HVCI) e sistemi anti-cheat.
 
 > Clean-room Windows desktop tuning & diagnostic utility for **AMD Ryzen 3000 / 5000 / 7000 / 9000** processors without vulnerable kernel drivers (`WinRing0`).
 
@@ -57,6 +59,8 @@ Avvia `publish\RyzenTuner.exe` (richiede elevazione UAC per l'accesso opzionale 
 
 ---
 
-## Licenza
+## Copyright e Diritti d'Autore
 
-Distribuito sotto licenza [MIT](LICENSE).
+**Copyright © 2026 Hypekagest. Tutti i diritti riservati.**
+
+È vietata la distribuzione, riproduzione, modifica o condivisione non autorizzata di questo software senza il consenso scritto di **Hypekagest**. Consulta [LICENSE](LICENSE) per i dettagli completi.

@@ -2,7 +2,8 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v3.3 — Zen 3 / Zen 4 / Zen 5 Control Center (PawnIO Live SMU)"
+        Title="RyzenTuner v3.4 © Hypekagest — Zen 3 / Zen 4 / Zen 5 Control Center"
+        Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
         WindowStartupLocation="CenterScreen">
@@ -22,11 +23,17 @@
             <DockPanel>
                 <!-- Brand -->
                 <StackPanel DockPanel.Dock="Top" Margin="4,0,0,18">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="RYZEN" FontSize="20" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" />
-                        <TextBlock Text="TUNER" FontSize="20" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="2,0,0,0" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Image Source="pack://application:,,,/Assets/app_icon.png" Width="38" Height="38" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality" />
+                        <StackPanel VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="RYZEN" FontSize="17" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" />
+                                <TextBlock Text="TUNER" FontSize="17" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="2,0,0,0" />
+                            </StackPanel>
+                            <TextBlock Text="by Hypekagest © 2026" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentCyan}" />
+                        </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v3.0 • Zen 2 / 3 / 4 / 5" FontSize="11" Foreground="{StaticResource AccentCyan}" Margin="0,2,0,8" />
+                    <TextBlock Text="v3.4 • Zen 2 / 3 / 4 / 5" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#112C22" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -51,6 +58,7 @@
                     <RadioButton Content="📈  Benchmark &amp; Grafici" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="3" Checked="NavItem_Checked" />
                     <RadioButton Content="🛠  BIOS &amp; Profili" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="4" Checked="NavItem_Checked" />
                     <RadioButton Content="🛡  PawnIO, Power &amp; WHEA" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="5" Checked="NavItem_Checked" />
+                    <RadioButton Content="©   Hypekagest" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="6" Checked="NavItem_Checked" />
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -718,9 +726,45 @@
                 </Border>
             </Grid>
 
+            <!-- ========================================================= -->
+            <!-- VIEW 6: HYPEKAGEST © & COPYRIGHT / PROPRIETÀ INTELLETTUALE -->
+            <!-- ========================================================= -->
+            <Grid Grid.Row="2" Visibility="{Binding IsAboutView, Converter={StaticResource BoolToVis}}">
+                <Border Style="{StaticResource CardBorder}" HorizontalAlignment="Center" VerticalAlignment="Center" Width="760" Padding="28">
+                    <StackPanel HorizontalAlignment="Center">
+                        <Image Source="pack://application:,,,/Assets/app_icon.png" Width="96" Height="96" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,0,14" />
+                        <TextBlock Text="RYZENTUNER v3.4" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
+                        <Border Background="#211D22" BorderBrush="{StaticResource AccentOrange}" BorderThickness="1.5" CornerRadius="16" Padding="18,6" HorizontalAlignment="Center" Margin="0,8,0,14">
+                            <TextBlock Text="Creato e sviluppato da Hypekagest © 2026" FontSize="15" FontWeight="ExtraBold" Foreground="{StaticResource TextPrimary}" />
+                        </Border>
+
+                        <TextBlock Text="Copyright © 2026 Hypekagest — Tutti i diritti riservati." FontSize="15" FontWeight="Bold" Foreground="{StaticResource AccentCyan}" HorizontalAlignment="Center" Margin="0,0,0,14" />
+
+                        <Border Background="#1B1218" BorderBrush="#FF2B59" BorderThickness="1.5" CornerRadius="8" Padding="16" Margin="0,0,0,18">
+                            <StackPanel>
+                                <TextBlock Text="⚠ AVVISO LEGALE — VIETATA LA DISTRIBUZIONE SENZA CONSENSO" FontSize="13.5" FontWeight="ExtraBold" Foreground="#FF5C80" HorizontalAlignment="Center" Margin="0,0,0,8" />
+                                <TextBlock Text="Questo software, il codice sorgente, l'interfaccia e la grafica sono proprietà esclusiva di Hypekagest. È severamente vietata la copia, riproduzione, modifica, rivendita o distribuzione a terzi senza il consenso scritto dell'autore Hypekagest."
+                                           TextWrapping="Wrap" TextAlignment="Center" FontSize="13" Foreground="{StaticResource TextPrimary}" />
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button Content="🌐 Apri Repository GitHub (Hypekagest/RyzenTuner)" Style="{StaticResource PrimaryButton}" Click="OpenGitHubRepo_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
             <!-- BOTTOM STATUS BANNER -->
-            <Border Grid.Row="3" Background="#121825" BorderBrush="#232E45" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,10,0,0">
-                <TextBlock Text="{Binding LastSmuActionBanner}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis" />
+            <Border Grid.Row="3" Background="#121825" BorderBrush="#232E45" BorderThickness="1" CornerRadius="6" Padding="12,7" Margin="0,10,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{Binding LastSmuActionBanner}" FontSize="12" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis" Margin="0,0,14,0" />
+                    <TextBlock Grid.Column="1" Text="{Binding CopyrightNotice}" FontSize="12" FontWeight="Bold" Foreground="{StaticResource AccentOrange}" />
+                </Grid>
             </Border>
         </Grid>
     </Grid>

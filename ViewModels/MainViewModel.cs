@@ -132,8 +132,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string SmuStatusDetails => _smuBridge.StatusSummary;
     public string ModulesFolderPath => _smuBridge.ModulesDirectory;
     public bool IsCurveShaperSupported => Safety.SupportsCurveShaper;
+    public string CopyrightNotice => "Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.";
 
-    // Navigation Index & Visibility Helpers
+    // Navigation Index & Visibility Helpers (0..6)
     public int ActiveNavIndex
     {
         get => _activeNavIndex;
@@ -149,6 +150,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsBenchChartsView));
                 OnPropertyChanged(nameof(IsBiosProfilesView));
                 OnPropertyChanged(nameof(IsSystemView));
+                OnPropertyChanged(nameof(IsAboutView));
             }
         }
     }
@@ -159,6 +161,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsBenchChartsView => ActiveNavIndex == 3;
     public bool IsBiosProfilesView => ActiveNavIndex == 4;
     public bool IsSystemView => ActiveNavIndex == 5;
+    public bool IsAboutView => ActiveNavIndex == 6;
 
     // Operating Mode selector (Ryzen Master Mode Cards)
     public OperatingMode ActiveMode
@@ -465,7 +468,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _allCoreAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v3.0 avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v3.4 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         RefreshWheaEvents();

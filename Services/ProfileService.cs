@@ -147,7 +147,8 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v3.0 - GUIDA CONFIGURAZIONE BIOS / UEFI");
+        sb.AppendLine("  RYZENTUNER v3.4 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");
         sb.AppendLine($"Architettura   : {env.GenerationLabel}");
@@ -205,6 +206,8 @@ public sealed class ProfileService
 
         sb.AppendLine("Nota sicurezza: tutti i valori rispettano i limiti di sicurezza hardware");
         sb.AppendLine($"per {env.Codename}. Compatibile 100% con Windows Defender, HVCI e anti-cheat.");
+        sb.AppendLine();
+        sb.AppendLine("Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.");
         return sb.ToString();
     }
 

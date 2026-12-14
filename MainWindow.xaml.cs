@@ -245,6 +245,12 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private void OpenGitHubRepo_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo { FileName = "https://github.com/Hypekagest/RyzenTuner", UseShellExecute = true }); }
+        catch { }
+    }
+
     private void OpenModulesFolder_Click(object sender, RoutedEventArgs e)
     {
         try

@@ -10,9 +10,18 @@
     <AssemblyName>RyzenTuner</AssemblyName>
     <RootNamespace>RyzenTuner</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>3.3.0</Version>
-    <Product>RyzenTuner</Product>
-    <Description>Clean-room AMD Ryzen Telemetry, Per-Core Stability Diagnostic, WHEA Monitor &amp; Curve Optimizer Manager (Zero-WinRing0)</Description>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <Version>3.4.0</Version>
+    <Authors>Hypekagest</Authors>
+    <Company>Hypekagest</Company>
+    <Product>RyzenTuner by Hypekagest</Product>
+    <Copyright>Copyright © 2026 Hypekagest. Tutti i diritti riservati. Vietata la distribuzione senza consenso.</Copyright>
+    <Description>RyzenTuner by Hypekagest — AMD Ryzen Telemetry, Per-Core Stability Diagnostic, WHEA Monitor, Hybrid OC &amp; Curve Optimizer Manager (Zero-WinRing0)</Description>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\app_icon.png" />
+  </ItemGroup>
 
 </Project>

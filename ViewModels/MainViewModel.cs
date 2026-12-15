@@ -607,7 +607,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.0.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.0.2 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         RefreshWheaEvents();
@@ -976,6 +976,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             DiagnosticStatus = $"Auto-Tuner completato e salvato automaticamente nel profilo '{SelectedProfile?.Name}'!";
             AppendLog($"[Auto-Save] Risultati Auto-Tuner CO salvati automaticamente in '{SelectedProfile?.Name}'.");
             RefreshWheaEvents();
+            RefreshAiPredictions();
+            await TryAutoUploadCloudFleetAsync("Auto-Tuner CO");
         }
         catch (OperationCanceledException)
         {
@@ -1019,6 +1021,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 AllCoreTuneStatus = res.Summary;
                 LastSmuActionBanner = res.Summary;
                 RefreshWheaEvents();
+                await TryAutoUploadCloudFleetAsync("All-Core OC");
             }
         }
         catch (OperationCanceledException)
@@ -1078,11 +1081,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 PerCoreGamingOcStatus = res.Summary;
                 LastSmuActionBanner = res.Summary;
                 RefreshWheaEvents();
-
-                if (CloudFleetOptIn)
-                {
-                    await UploadToCloudFleetAsync();
-                }
+                await TryAutoUploadCloudFleetAsync("Gaming Per-Core OC");
             }
         }
         catch (OperationCanceledException)
@@ -1155,12 +1154,25 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public async Task<(bool Success, string Message)> SyncCloudFleetAsync()
     {
         CloudStatusText = "Connessione al Cloud Fleet in corso...";
-        var res = await _cloudFleet.DownloadAndMergeFleetPriorsAsync(_mlEngine);
+        string? workerPriorsUrl = CloudFleetService.ResolvePriorsUrl(CloudCollectorUrl);
+        var res = await _cloudFleet.DownloadAndMergeFleetPriorsAsync(_mlEngine, workerPriorsUrl);
         CloudStatusText = res.Message;
         RefreshAiPredictions();
         LastSmuActionBanner = res.Message;
         AppendLog($"[Cloud Fleet] {res.Message}");
         return (res.Success, res.Message);
+    }
+
+    private async Task TryAutoUploadCloudFleetAsync(string triggerName)
+    {
+        if (!CloudFleetOptIn) return;
+        if (CloudFleetService.ResolveSubmitUrl(CloudCollectorUrl) == null) return;
+
+        var payload = BuildAnonymousSubmission();
+        var res = await _cloudFleet.UploadAnonymousSessionAsync(
+            payload, CloudCollectorUrl, _profileService.ProfilesDirectory, allowLocalFallback: false);
+        CloudStatusText = res.Message;
+        AppendLog($"[Cloud Fleet Auto] ({triggerName}) {res.Message}");
     }
 
     public async Task<(bool Success, string Message)> UploadToCloudFleetAsync()
@@ -1200,7 +1212,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.0.1",
+            AppVersion = "4.0.2",
             TimestampUtc = DateTime.UtcNow
         };
     }
@@ -1237,6 +1249,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             LatestSingleCoreScore = res.SingleCoreScore;
             LatestMultiCoreScore = res.MultiCoreScore;
             BenchmarkStatus = $"Completato! SC: {res.SingleCoreScore} ({res.SingleCoreDeltaText}) • MC: {res.MultiCoreScore} ({res.MultiCoreDeltaText})";
+            RefreshAiPredictions();
+            await TryAutoUploadCloudFleetAsync("Benchmark SC/MC");
         }
         catch (OperationCanceledException)
         {

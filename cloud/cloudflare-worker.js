@@ -18,29 +18,52 @@ export default {
         return new Response(JSON.stringify({ error: "Invalid anonymous payload" }), { status: 400, headers: cors });
       }
 
+      const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
       const key = `prior:${data.CpuModel.toUpperCase()}`;
       const existing = await env.RYZEN_FLEET.get(key, "json") || {
         CpuKey: data.CpuModel.toUpperCase(),
         SampleCount: 0,
         MeanStableCo: -20,
         StdDevCo: 6.0,
-        MeanAllCoreMHz: data.StableAllCoreMHz || 4450,
+        MeanAllCoreMHz: data.StableAllCoreMHz >= 1000 && data.StableAllCoreMHz <= 7500 ? Math.round(data.StableAllCoreMHz) : 4450,
         MeanGamingPeakMHz: 4650,
-        MeanVoltageV: data.StableVoltageV || 1.18,
+        MeanVoltageV: data.StableVoltageV >= 0.70 && data.StableVoltageV <= 1.55 ? Number(data.StableVoltageV.toFixed(3)) : 1.18,
         MeanBenchSc: 0,
         MeanBenchMc: 0
       };
 
-      const coVals = Object.values(data.StablePerCoreCo || {});
+      const coVals = Object.values(data.StablePerCoreCo || {})
+        .filter(v => typeof v === "number" && Number.isFinite(v))
+        .map(v => clamp(v, -50, 30));
       const avgCo = coVals.length ? coVals.reduce((a, b) => a + b, 0) / coVals.length : existing.MeanStableCo;
-      const peakVals = Object.values(data.MeasuredPerCorePeakMHz || {});
+
+      const peakVals = Object.values(data.MeasuredPerCorePeakMHz || {})
+        .filter(v => typeof v === "number" && Number.isFinite(v) && v >= 1000 && v <= 7500)
+        .map(v => clamp(v, 1000, 7500));
       const avgPeak = peakVals.length ? peakVals.reduce((a, b) => a + b, 0) / peakVals.length : existing.MeanGamingPeakMHz;
 
       const n = existing.SampleCount;
       existing.MeanStableCo = Number(((existing.MeanStableCo * n + avgCo) / (n + 1)).toFixed(2));
       existing.MeanGamingPeakMHz = Math.round((existing.MeanGamingPeakMHz * n + avgPeak) / (n + 1));
-      if (data.StableAllCoreMHz > 1000) existing.MeanAllCoreMHz = Math.round((existing.MeanAllCoreMHz * n + data.StableAllCoreMHz) / (n + 1));
-      if (data.BenchmarkMc > 0) existing.MeanBenchMc = Math.round((existing.MeanBenchMc * n + data.BenchmarkMc) / (n + 1));
+
+      if (typeof data.StableAllCoreMHz === "number" && Number.isFinite(data.StableAllCoreMHz) && data.StableAllCoreMHz >= 1000) {
+        const clampedAllCore = clamp(data.StableAllCoreMHz, 1000, 7500);
+        existing.MeanAllCoreMHz = Math.round((existing.MeanAllCoreMHz * n + clampedAllCore) / (n + 1));
+      }
+
+      if (typeof data.StableVoltageV === "number" && Number.isFinite(data.StableVoltageV) && data.StableVoltageV >= 0.70 && data.StableVoltageV <= 1.55) {
+        const clampedVolt = clamp(data.StableVoltageV, 0.70, 1.55);
+        existing.MeanVoltageV = Number(((existing.MeanVoltageV * n + clampedVolt) / (n + 1)).toFixed(3));
+      }
+
+      if (typeof data.BenchmarkSc === "number" && Number.isFinite(data.BenchmarkSc) && data.BenchmarkSc > 0) {
+        existing.MeanBenchSc = Math.round((existing.MeanBenchSc * n + data.BenchmarkSc) / (n + 1));
+      }
+
+      if (typeof data.BenchmarkMc === "number" && Number.isFinite(data.BenchmarkMc) && data.BenchmarkMc > 0) {
+        existing.MeanBenchMc = Math.round((existing.MeanBenchMc * n + data.BenchmarkMc) / (n + 1));
+      }
+
       existing.SampleCount = n + 1;
 
       await env.RYZEN_FLEET.put(key, JSON.stringify(existing));

@@ -158,7 +158,7 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v4.0.1 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine("  RYZENTUNER v4.0.2 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
         sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");

@@ -47,6 +47,11 @@ public partial class MainWindow : Window
                 }
                 await _vm.ExecuteStartupAutoApplyAsync();
             }
+
+            if (_vm.CloudFleetOptIn && Services.CloudFleetService.ResolvePriorsUrl(_vm.CloudCollectorUrl) != null)
+            {
+                _ = _vm.SyncCloudFleetAsync();
+            }
         };
 
         Closed += (_, _) => _vm.Dispose();

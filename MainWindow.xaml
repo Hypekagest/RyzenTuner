@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v4.2.0 © Hypekagest — RyzenPilot AI &amp; OC Control Center"
+        Title="RyzenTuner v4.3.0 © Hypekagest — RyzenPilot AI &amp; OC Control Center"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v4.2.0 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v4.3.0 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource CaptionButton}" Click="WindowMinimize_Click" ToolTip="Riduci a icona">
@@ -75,7 +75,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v4.2.0 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v4.3.0 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -627,8 +627,8 @@
                             <!-- Mode 2: Per-Core Max Clock & Auto Gaming Profile Builder (works on 7800X3D/5800X3D too!) -->
                             <Border Background="{StaticResource BgInput}" BorderBrush="#395C6B" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,14">
                                 <StackPanel>
-                                    <TextBlock Text="2. MODALITÀ GAMING: TEST APPROFONDITO 3-FASI &amp; PROFILO ALL (GAME)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
-                                    <TextBlock Text="Testa entrambi i thread SMT per core con GamingSim + TransientBurst + AVX2/Shader, sonda il margine extra CO (-3), esegue verifica Multi-Core ALL (GAME) e applica subito l'override PBO2 + CO LIVE via SMU (attivo anche su 7800X3D / 5800X3D)."
+                                    <TextBlock Text="2. MODALITÀ GAMING: TEST APPROFONDITO + OVERCLOCK ATTIVO ALL (GAME)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock Text="Preserva i CO già certificati dall'Auto-Tuner (non li resetta!), verifica ogni core in SMT (GamingSim + TransientBurst + AVX2), poi esegue uno sweep ATTIVO di frequenza +50 MHz via SMU oltre il PBO stock e salva il risultato in 'ALL (GAME)' (su 7800X3D/5800X3D lavora in sicurezza PBO2 + CO)."
                                                TextWrapping="Wrap" FontSize="12" LineHeight="18" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
 
                                     <Grid Margin="0,0,0,8">
@@ -943,7 +943,7 @@
                 <Border Style="{StaticResource CardBorder}" HorizontalAlignment="Center" VerticalAlignment="Center" Width="760" Padding="28">
                     <StackPanel HorizontalAlignment="Center">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="96" Height="96" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,0,14" />
-                        <TextBlock Text="RYZENTUNER v4.2.0" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
+                        <TextBlock Text="RYZENTUNER v4.3.0" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
                         <Border Background="#252220" BorderBrush="{StaticResource AccentOrange}" BorderThickness="1" CornerRadius="16" Padding="18,6" HorizontalAlignment="Center" Margin="0,8,0,14">
                             <TextBlock Text="Creato e sviluppato da Hypekagest © 2026" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
                         </Border>

@@ -620,7 +620,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.2.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.3.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -1033,6 +1033,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 ActiveManualFreqMHz = res.RecommendedFreqMHz;
                 ActiveManualVoltageV = res.RecommendedVoltageV;
                 SaveCurrentProfile();
+                UpdateProfilesTableFromAllCoreOc(res);
                 _mlEngine.ObserveAllCoreRun(Topology, res.RecommendedFreqMHz, res.RecommendedVoltageV);
                 RefreshAiPredictions();
                 AllCoreTuneStatus = res.Summary;
@@ -1255,7 +1256,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.2.0",
+            AppVersion = "4.3.0",
             TimestampUtc = DateTime.UtcNow
         };
     }
@@ -1473,21 +1474,71 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
         foreach (var r in ProfilesTable) r.IsActive = ReferenceEquals(r, row);
         SelectedProfileRow = row;
+
+        // Propagate certified per-core CO curve cleanly to dynamic PBO2 workload tiers (1T-4T, 5T-8T, 9T-16T)
+        // WITHOUT overwriting ALL (GAME), ALL (AVX2), MANUAL OC, or user CUSTOM #1/#2 rows!
+        foreach (string tierName in new[] { "1T-4T", "5T-8T", "9T-16T" })
+        {
+            var tierRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals(tierName, StringComparison.OrdinalIgnoreCase));
+            if (tierRow != null)
+            {
+                tierRow.PerCoreCo = new Dictionary<int, int>(profile.PerCoreCoOffsets);
+                tierRow.UpdatedAtUtc = DateTime.UtcNow;
+            }
+        }
+
         _profileService.SaveProfilesTable(ProfilesTable);
+    }
+
+    private void UpdateProfilesTableFromAllCoreOc(AllCoreOcResult res)
+    {
+        int vidMv = (int)Math.Round(Safety.ClampVoltage(res.RecommendedVoltageV) * 1000.0);
+
+        var manualRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("MANUAL OC", StringComparison.OrdinalIgnoreCase));
+        if (manualRow != null)
+        {
+            manualRow.Enabled = Safety.SupportsManualAllCoreOc;
+            manualRow.Dynamic = false;
+            manualRow.TargetFreqMHz = res.RecommendedFreqMHz;
+            manualRow.VidMv = vidMv;
+            manualRow.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        var avxRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (AVX2)", StringComparison.OrdinalIgnoreCase));
+        if (avxRow != null)
+        {
+            avxRow.Enabled = true;
+            avxRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz - 50);
+            avxRow.VidMv = Math.Max(950, vidMv - 20);
+            avxRow.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        var midMultiRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("9T-16T", StringComparison.OrdinalIgnoreCase));
+        if (midMultiRow != null)
+        {
+            midMultiRow.TargetFreqMHz = res.RecommendedFreqMHz;
+            midMultiRow.VidMv = vidMv;
+            midMultiRow.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        _profileService.SaveProfilesTable(ProfilesTable);
+        AppendLog($"[Profiles Table] Aggiornati MANUAL OC ({res.RecommendedFreqMHz} MHz), ALL (AVX2) e 9T-16T dai risultati reali All-Core OC.");
     }
 
     private void UpdateProfilesTableFromGamingOc(PerCoreOcResult res)
     {
         int peak1T = res.MeasuredPeakMHzPerCore.Count > 0 ? res.MeasuredPeakMHzPerCore.Values.Max() : Safety.DefaultAllCoreFreqMHz;
         int allGameMHz = res.MeasuredAllGameMHz > 500 ? res.MeasuredAllGameMHz : peak1T;
+        int gamingVidMv = (int)Math.Round(Safety.ClampVoltage(res.ValidatedGamingVoltageV > 0.5 ? res.ValidatedGamingVoltageV : Safety.DefaultAllCoreVoltageV) * 1000.0);
         var gp = res.GeneratedGamingProfile;
 
         var allGameRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase));
         if (allGameRow != null)
         {
             allGameRow.Enabled = true;
-            allGameRow.Dynamic = true;
+            allGameRow.Dynamic = !res.UsedActiveFreqOverclock;
             allGameRow.TargetFreqMHz = allGameMHz;
+            allGameRow.VidMv = gamingVidMv;
             allGameRow.PptWatts = gp.PptWatts;
             allGameRow.TdcAmps = gp.TdcAmps;
             allGameRow.EdcAmps = gp.EdcAmps;
@@ -1501,9 +1552,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var row1T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase));
         if (row1T != null)
         {
-            row1T.TargetFreqMHz = peak1T;
+            row1T.TargetFreqMHz = Math.Max(peak1T, allGameMHz);
             row1T.PerCoreCo = new Dictionary<int, int>(res.OptimalCoPerCore);
             row1T.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        var row5T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("5T-8T", StringComparison.OrdinalIgnoreCase));
+        if (row5T != null)
+        {
+            row5T.TargetFreqMHz = (Math.Max(peak1T, allGameMHz) + allGameMHz) / 2;
+            row5T.PerCoreCo = new Dictionary<int, int>(res.OptimalCoPerCore);
+            row5T.UpdatedAtUtc = DateTime.UtcNow;
         }
 
         _profileService.SaveProfilesTable(ProfilesTable);

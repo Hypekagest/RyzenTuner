@@ -3,62 +3,66 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
-        <!-- Dark Palette -->
-        <SolidColorBrush x:Key="BgPrimary" Color="#0E121A" />
-        <SolidColorBrush x:Key="BgCard" Color="#161C28" />
-        <SolidColorBrush x:Key="BgElevated" Color="#1F2738" />
-        <SolidColorBrush x:Key="BgInput" Color="#111622" />
-        <SolidColorBrush x:Key="BorderSubtle" Color="#2C374F" />
-        <SolidColorBrush x:Key="AccentOrange" Color="#FF6B1A" />
-        <SolidColorBrush x:Key="AccentOrangeHover" Color="#FF843E" />
-        <SolidColorBrush x:Key="AccentCyan" Color="#22D3EE" />
-        <SolidColorBrush x:Key="AccentGreen" Color="#22C55E" />
-        <SolidColorBrush x:Key="AccentAmber" Color="#F59E0B" />
-        <SolidColorBrush x:Key="AccentRed" Color="#EF4444" />
-        <SolidColorBrush x:Key="TextPrimary" Color="#F1F5F9" />
-        <SolidColorBrush x:Key="TextSecondary" Color="#94A3B8" />
+        <!-- Calm Neutral Dark Palette (Low-Fatigue High Legibility) -->
+        <SolidColorBrush x:Key="BgPrimary" Color="#16181D" />
+        <SolidColorBrush x:Key="BgSidebar" Color="#121419" />
+        <SolidColorBrush x:Key="BgCard" Color="#1D2027" />
+        <SolidColorBrush x:Key="BgElevated" Color="#252933" />
+        <SolidColorBrush x:Key="BgInput" Color="#171A21" />
+        <SolidColorBrush x:Key="BorderSubtle" Color="#2E3340" />
+        <SolidColorBrush x:Key="AccentOrange" Color="#E87635" />
+        <SolidColorBrush x:Key="AccentOrangeHover" Color="#F08A4E" />
+        <SolidColorBrush x:Key="AccentCyan" Color="#56C2D6" />
+        <SolidColorBrush x:Key="AccentGreen" Color="#43C481" />
+        <SolidColorBrush x:Key="AccentAmber" Color="#E5A93C" />
+        <SolidColorBrush x:Key="AccentRed" Color="#E05D66" />
+        <SolidColorBrush x:Key="TextPrimary" Color="#E4E7EC" />
+        <SolidColorBrush x:Key="TextSecondary" Color="#98A2B3" />
 
-        <!-- Base TextBlock (larger, crisper, higher readability) -->
+        <!-- Base TextBlock (clean modern sans-serif, regular weight) -->
         <Style TargetType="TextBlock">
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
-            <Setter Property="FontFamily" Value="Segoe UI" />
-            <Setter Property="FontSize" Value="13.5" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="Normal" />
         </Style>
 
         <!-- CheckBox -->
         <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
 
         <!-- Clean Dark Expander (for optional advanced settings) -->
         <Style TargetType="Expander">
             <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Background" Value="#111622" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Background" Value="{StaticResource BgInput}" />
             <Setter Property="BorderBrush" Value="{StaticResource BorderSubtle}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="10" />
         </Style>
 
-        <!-- Giant Foolproof ON / OFF Switch for Hybrid OC -->
+        <!-- 1-Click ON / OFF Switch for Hybrid OC -->
         <Style x:Key="BigOnOffToggle" TargetType="ToggleButton">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Height" Value="64" />
-            <Setter Property="FontSize" Value="16" />
-            <Setter Property="FontWeight" Value="ExtraBold" />
-            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
                         <Border x:Name="ToggleBg"
-                                Background="#1C2436"
-                                BorderBrush="#FF6B1A"
-                                BorderThickness="2"
+                                Background="#222631"
+                                BorderBrush="#E87635"
+                                BorderThickness="1.5"
                                 CornerRadius="10"
                                 Padding="18,10">
                             <Grid>
@@ -67,31 +71,31 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <Ellipse x:Name="StatusDot" Grid.Column="0" Width="16" Height="16" Fill="#64748B" VerticalAlignment="Center" Margin="0,0,14,0" />
+                                <Ellipse x:Name="StatusDot" Grid.Column="0" Width="14" Height="14" Fill="#6E7787" VerticalAlignment="Center" Margin="0,0,14,0" />
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock x:Name="StateTitle" Text="HYBRID OC: SPENTO" FontSize="16" FontWeight="ExtraBold" Foreground="#F8FAFC" />
-                                    <TextBlock x:Name="StateSub" Text="Clicca qui per attivare la gestione automatica Gaming / Heavy Load" FontSize="12" FontWeight="SemiBold" Foreground="#94A3B8" />
+                                    <TextBlock x:Name="StateTitle" Text="HYBRID OC: SPENTO" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                                    <TextBlock x:Name="StateSub" Text="Clicca qui per attivare la gestione automatica Gaming / Heavy Load" FontSize="12.5" FontWeight="Normal" Foreground="{StaticResource TextSecondary}" />
                                 </StackPanel>
-                                <Border x:Name="Pill" Grid.Column="2" Background="#2A354D" CornerRadius="16" Padding="16,6" VerticalAlignment="Center">
-                                    <TextBlock x:Name="PillText" Text="OFF" FontSize="14" FontWeight="ExtraBold" Foreground="#CBD5E1" />
+                                <Border x:Name="Pill" Grid.Column="2" Background="#2E3442" CornerRadius="14" Padding="15,5" VerticalAlignment="Center">
+                                    <TextBlock x:Name="PillText" Text="OFF" FontSize="13" FontWeight="SemiBold" Foreground="#CBD2DE" />
                                 </Border>
                             </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="ToggleBg" Property="Background" Value="#242F46" />
+                                <Setter TargetName="ToggleBg" Property="Background" Value="#292E3B" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="ToggleBg" Property="Background" Value="#103627" />
-                                <Setter TargetName="ToggleBg" Property="BorderBrush" Value="#22C55E" />
-                                <Setter TargetName="StatusDot" Property="Fill" Value="#22C55E" />
+                                <Setter TargetName="ToggleBg" Property="Background" Value="#163226" />
+                                <Setter TargetName="ToggleBg" Property="BorderBrush" Value="#43C481" />
+                                <Setter TargetName="StatusDot" Property="Fill" Value="#43C481" />
                                 <Setter TargetName="StateTitle" Property="Text" Value="HYBRID OC: ATTIVO (ON)" />
-                                <Setter TargetName="StateTitle" Property="Foreground" Value="#4ADE80" />
+                                <Setter TargetName="StateTitle" Property="Foreground" Value="#7AE0A8" />
                                 <Setter TargetName="StateSub" Property="Text" Value="Gestione dinamica attiva • Watchdog Termico e WHEA in protezione" />
-                                <Setter TargetName="StateSub" Property="Foreground" Value="#BBF7D0" />
-                                <Setter TargetName="Pill" Property="Background" Value="#22C55E" />
+                                <Setter TargetName="StateSub" Property="Foreground" Value="#BCEBD0" />
+                                <Setter TargetName="Pill" Property="Background" Value="#43C481" />
                                 <Setter TargetName="PillText" Property="Text" Value="ON" />
-                                <Setter TargetName="PillText" Property="Foreground" Value="#052E16" />
+                                <Setter TargetName="PillText" Property="Foreground" Value="#0F261A" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -111,7 +115,9 @@
         <!-- Buttons -->
         <Style x:Key="PrimaryButton" TargetType="Button">
             <Setter Property="Background" Value="{StaticResource AccentOrange}" />
-            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="Foreground" Value="#FAFBFD" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Padding" Value="14,8" />
             <Setter Property="BorderThickness" Value="0" />
@@ -138,6 +144,9 @@
         <Style x:Key="SecondaryButton" TargetType="Button">
             <Setter Property="Background" Value="{StaticResource BgElevated}" />
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="BorderBrush" Value="{StaticResource BorderSubtle}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="12,7" />
@@ -151,7 +160,7 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentOrange}" />
-                                <Setter TargetName="Bd" Property="Background" Value="#273248" />
+                                <Setter TargetName="Bd" Property="Background" Value="#2D3240" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
@@ -164,21 +173,66 @@
 
         <Style x:Key="MiniButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
             <Setter Property="Padding" Value="7,2" />
-            <Setter Property="FontSize" Value="11" />
-            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="MinWidth" Value="26" />
+        </Style>
+
+        <!-- Seamless Dark Window Caption Buttons -->
+        <Style x:Key="CaptionButton" TargetType="Button">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#252933" />
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="CloseCaptionButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#C42B1C" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
             <Setter Property="Background" Value="{StaticResource AccentRed}" />
         </Style>
 
-        <!-- Left Navigation Rail RadioButton (AMD Ryzen Master / Hydra Style) -->
+        <!-- Left Navigation Rail RadioButton -->
         <Style x:Key="NavRailItem" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Padding" Value="14,11" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Padding" Value="14,10" />
             <Setter Property="Margin" Value="0,0,0,4" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
@@ -192,13 +246,14 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="RailBg" Property="Background" Value="#1A2233" />
+                                <Setter TargetName="RailBg" Property="Background" Value="#1D212B" />
                                 <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="RailBg" Property="Background" Value="#211D22" />
+                                <Setter TargetName="RailBg" Property="Background" Value="#232732" />
                                 <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
-                                <Setter Property="Foreground" Value="#FF843E" />
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -206,7 +261,7 @@
             </Setter>
         </Style>
 
-        <!-- Mode Selector Card RadioButton (Ryzen Master Mode Strip) -->
+        <!-- Mode Selector Card RadioButton -->
         <Style x:Key="ModeCard" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
             <Setter Property="Cursor" Value="Hand" />
@@ -214,17 +269,18 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Card" Background="#131926" BorderBrush="#263147" BorderThickness="1.5" CornerRadius="8" Padding="12,10">
+                        <Border x:Name="Card" Background="#1A1D24" BorderBrush="#2E3340" BorderThickness="1" CornerRadius="8" Padding="12,10">
                             <ContentPresenter />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Card" Property="BorderBrush" Value="#FF843E" />
-                                <Setter TargetName="Card" Property="Background" Value="#192133" />
+                                <Setter TargetName="Card" Property="BorderBrush" Value="#E87635" />
+                                <Setter TargetName="Card" Property="Background" Value="#222631" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Card" Property="BorderBrush" Value="#FF6B1A" />
-                                <Setter TargetName="Card" Property="Background" Value="#251C19" />
+                                <Setter TargetName="Card" Property="BorderBrush" Value="#E87635" />
+                                <Setter TargetName="Card" Property="BorderThickness" Value="1.5" />
+                                <Setter TargetName="Card" Property="Background" Value="#26211F" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -234,10 +290,12 @@
 
         <!-- Custom Dark ComboBoxItem -->
         <Style TargetType="ComboBoxItem">
-            <Setter Property="Background" Value="#161C28" />
-            <Setter Property="Foreground" Value="#F1F5F9" />
+            <Setter Property="Background" Value="#1D2027" />
+            <Setter Property="Foreground" Value="#E4E7EC" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="Padding" Value="10,7" />
-            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -250,12 +308,12 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="ItemBorder" Property="Background" Value="#27344D" />
-                                <Setter Property="Foreground" Value="#FFFFFF" />
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#2A303E" />
+                                <Setter Property="Foreground" Value="#E4E7EC" />
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="ItemBorder" Property="Background" Value="#36241B" />
-                                <Setter Property="Foreground" Value="#FF9554" />
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#322721" />
+                                <Setter Property="Foreground" Value="#F08A4E" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -264,14 +322,16 @@
             </Setter>
         </Style>
 
-        <!-- Custom Dark ComboBox (100% high-contrast, never white-on-white) -->
+        <!-- Custom Dark ComboBox (never white-on-white) -->
         <Style TargetType="ComboBox">
             <Setter Property="Background" Value="{StaticResource BgInput}" />
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="BorderBrush" Value="{StaticResource BorderSubtle}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="10,6" />
-            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -299,18 +359,18 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Path Grid.Column="1"
                                                       Data="M 0 0 L 4.5 5 L 9 0 Z"
-                                                      Fill="#94A3B8"
+                                                      Fill="#98A2B3"
                                                       HorizontalAlignment="Center"
                                                       VerticalAlignment="Center" />
                                             </Grid>
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Chrome" Property="BorderBrush" Value="#FF6B1A" />
-                                                <Setter TargetName="Chrome" Property="Background" Value="#171E2E" />
+                                                <Setter TargetName="Chrome" Property="BorderBrush" Value="#E87635" />
+                                                <Setter TargetName="Chrome" Property="Background" Value="#20242E" />
                                             </Trigger>
                                             <Trigger Property="IsChecked" Value="True">
-                                                <Setter TargetName="Chrome" Property="BorderBrush" Value="#FF6B1A" />
+                                                <Setter TargetName="Chrome" Property="BorderBrush" Value="#E87635" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -339,8 +399,8 @@
                                       MinWidth="{TemplateBinding ActualWidth}"
                                       MaxHeight="{TemplateBinding MaxDropDownHeight}">
                                     <Border x:Name="DropDownBorder"
-                                            Background="#161C28"
-                                            BorderBrush="#FF6B1A"
+                                            Background="#1D2027"
+                                            BorderBrush="#E87635"
                                             BorderThickness="1"
                                             CornerRadius="6"
                                             Margin="0,3,0,0">
@@ -369,8 +429,9 @@
 
         <Style TargetType="TabItem">
             <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="Padding" Value="14,9" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -381,8 +442,9 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
                                 <Setter TargetName="TabBorder" Property="BorderBrush" Value="{StaticResource AccentOrange}" />
-                                <Setter TargetName="TabBorder" Property="Background" Value="#161C28" />
+                                <Setter TargetName="TabBorder" Property="Background" Value="#1D2027" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
@@ -393,18 +455,19 @@
             </Setter>
         </Style>
 
-        <!-- DataGrid -->
+        <!-- DataGrid (clean regular weight rows, clear column headers) -->
         <Style TargetType="DataGrid">
             <Setter Property="Background" Value="{StaticResource BgCard}" />
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
-            <Setter Property="FontSize" Value="13.5" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="BorderBrush" Value="{StaticResource BorderSubtle}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="RowBackground" Value="#141A26" />
-            <Setter Property="AlternatingRowBackground" Value="#192131" />
+            <Setter Property="RowBackground" Value="#1B1E25" />
+            <Setter Property="AlternatingRowBackground" Value="#20242C" />
             <Setter Property="GridLinesVisibility" Value="Horizontal" />
-            <Setter Property="HorizontalGridLinesBrush" Value="#242E44" />
+            <Setter Property="HorizontalGridLinesBrush" Value="#2A2F3B" />
             <Setter Property="HeadersVisibility" Value="Column" />
             <Setter Property="AutoGenerateColumns" Value="False" />
             <Setter Property="CanUserAddRows" Value="False" />
@@ -415,18 +478,20 @@
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
             <Style.Triggers>
                 <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="#2D231D" />
-                    <Setter Property="Foreground" Value="#FFFFFF" />
+                    <Setter Property="Background" Value="#2D2622" />
+                    <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
                 </Trigger>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#222C40" />
+                    <Setter Property="Background" Value="#272C38" />
                 </Trigger>
             </Style.Triggers>
         </Style>
 
         <Style TargetType="DataGridColumnHeader">
-            <Setter Property="Background" Value="#1F2738" />
+            <Setter Property="Background" Value="#232732" />
             <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="12" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Padding" Value="10,8" />
             <Setter Property="BorderBrush" Value="{StaticResource BorderSubtle}" />
@@ -434,7 +499,7 @@
         </Style>
 
         <Style TargetType="DataGridCell">
-            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="Padding" Value="10,7" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
             <Setter Property="Template">
@@ -448,8 +513,8 @@
             </Setter>
             <Style.Triggers>
                 <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="#36251C" />
-                    <Setter Property="Foreground" Value="#FFFFFF" />
+                    <Setter Property="Background" Value="#332922" />
+                    <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -458,23 +523,25 @@
         <Style TargetType="TextBox">
             <Setter Property="Background" Value="{StaticResource BgInput}" />
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
-            <Setter Property="FontSize" Value="13.5" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="BorderBrush" Value="{StaticResource BorderSubtle}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="8,6" />
             <Setter Property="CaretBrush" Value="{StaticResource AccentOrange}" />
-            <Setter Property="SelectionBrush" Value="#FF6B1A" />
+            <Setter Property="SelectionBrush" Value="#E87635" />
         </Style>
 
         <!-- ListBoxItem -->
         <Style TargetType="ListBoxItem">
-            <Setter Property="Foreground" Value="#F8FAFC" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Foreground" Value="#D8DEE9" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Padding" Value="8,5" />
             <Style.Triggers>
                 <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="#253047" />
+                    <Setter Property="Background" Value="#282E3B" />
                 </Trigger>
             </Style.Triggers>
         </Style>

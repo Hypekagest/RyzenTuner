@@ -31,11 +31,11 @@ public sealed class LiveChartControl : FrameworkElement
 
     public static readonly DependencyProperty PrimaryColorProperty =
         DependencyProperty.Register(nameof(PrimaryColor), typeof(Color), typeof(LiveChartControl),
-            new FrameworkPropertyMetadata(Color.FromRgb(0xFF, 0x6B, 0x1A), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(Color.FromRgb(0xE8, 0x76, 0x35), FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty SecondaryColorProperty =
         DependencyProperty.Register(nameof(SecondaryColor), typeof(Color), typeof(LiveChartControl),
-            new FrameworkPropertyMetadata(Color.FromRgb(0x22, 0xD3, 0xEE), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(Color.FromRgb(0x56, 0xC2, 0xD6), FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty FixedMaxYProperty =
         DependencyProperty.Register(nameof(FixedMaxY), typeof(double), typeof(LiveChartControl),
@@ -69,9 +69,9 @@ public sealed class LiveChartControl : FrameworkElement
         double h = ActualHeight;
         if (w < 40 || h < 40) return;
 
-        var bgBrush = new SolidColorBrush(Color.FromRgb(0x11, 0x16, 0x22));
-        var borderPen = new Pen(new SolidColorBrush(Color.FromRgb(0x26, 0x31, 0x47)), 1);
-        dc.DrawRoundedRectangle(bgBrush, borderPen, new Rect(0, 0, w, h), 6, 6);
+        var bgBrush = new SolidColorBrush(Color.FromRgb(0x1D, 0x20, 0x27));
+        var borderPen = new Pen(new SolidColorBrush(Color.FromRgb(0x2E, 0x33, 0x40)), 1);
+        dc.DrawRoundedRectangle(bgBrush, borderPen, new Rect(0, 0, w, h), 8, 8);
 
         double padLeft = 46;
         double padRight = 12;
@@ -90,9 +90,10 @@ public sealed class LiveChartControl : FrameworkElement
         double minY = 0;
 
         // Horizontal grid lines & labels
-        var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(65, 0x64, 0x74, 0x8B)), 1);
-        var labelBrush = new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
-        var typeface = new Typeface("Segoe UI");
+        var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(48, 0x98, 0xA2, 0xB3)), 1);
+        var labelBrush = new SolidColorBrush(Color.FromRgb(0x8C, 0x96, 0xA8));
+        var uiFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        var typeface = new Typeface(uiFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
         for (int i = 0; i <= 3; i++)
@@ -108,8 +109,8 @@ public sealed class LiveChartControl : FrameworkElement
 
         // Title & legend
         var titleTxt = new FormattedText(Title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal),
-            11.5, new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0)), dpi);
+            new Typeface(uiFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal),
+            11.5, new SolidColorBrush(Color.FromRgb(0xE4, 0xE7, 0xEC)), dpi);
         dc.DrawText(titleTxt, new Point(10, 6));
 
         double legendX = w - 10;
@@ -204,13 +205,13 @@ public sealed class LiveChartControl : FrameworkElement
         if (fillArea)
         {
             var areaBrush = new LinearGradientBrush(
-                Color.FromArgb(75, color.R, color.G, color.B),
+                Color.FromArgb(50, color.R, color.G, color.B),
                 Color.FromArgb(4, color.R, color.G, color.B),
                 90);
             dc.DrawGeometry(areaBrush, null, fillGeo);
         }
 
-        var pen = new Pen(new SolidColorBrush(color), 2.0) { LineJoin = PenLineJoin.Round };
+        var pen = new Pen(new SolidColorBrush(color), 1.8) { LineJoin = PenLineJoin.Round };
         dc.DrawGeometry(null, pen, lineGeo);
     }
 }

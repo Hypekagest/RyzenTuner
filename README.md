@@ -1,4 +1,4 @@
-# RyzenTuner v4.0.0 — by Hypekagest © 2026
+# RyzenTuner v4.0.1 — by Hypekagest © 2026
 
 > **Copyright © 2026 Hypekagest — Tutti i diritti riservati. È vietata la distribuzione, copia o modifica senza il consenso dell'autore.**
 
@@ -23,8 +23,9 @@ Ogni operazione su tensioni, frequenze, limiti PBO2 e Curve Optimizer viene filt
 
 ## Funzionalità principali
 
-- **Interfaccia scura stile Ryzen Master / Hydra**:
-  - Barra laterale con 6 viste (*Control Center*, *Auto-Tuner CO*, *Hybrid & Manual OC*, *Benchmark & Grafici*, *BIOS & Profili*, *PawnIO, Power & WHEA*).
+- **Interfaccia dark integrata (v4.0.1)**:
+  - Finestra scura continua senza barra titolo bianca classica (`WindowChrome` + DWM dark frame), tipografia pulita `Segoe UI Variable Text` con pesi calibrati e contrasto riposante.
+  - Barra laterale con viste (*Control Center*, *Auto-Tuner CO*, *Hybrid & Manual OC*, *Benchmark & Grafici*, *BIOS & Profili*, *PawnIO, Power & WHEA*, *RyzenPilot AI & Cloud*, *Hypekagest*).
   - **6 indicatori radiali live** sempre visibili: Clock Picco, Carico CPU, Temp Tctl, Vcore/VID, PPT Power, Eventi WHEA (14 gg).
   - **Card per singolo core** con barra di carico live, badge qualità e stepper rapidi `-` / `+` per Curve Optimizer.
 - **Frequenze CPU dinamiche live (Zero-WinRing0)**:

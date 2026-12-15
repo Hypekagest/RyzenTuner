@@ -31,7 +31,7 @@ public sealed class ArcGaugeControl : FrameworkElement
 
     public static readonly DependencyProperty AccentColorProperty =
         DependencyProperty.Register(nameof(AccentColor), typeof(Color), typeof(ArcGaugeControl),
-            new FrameworkPropertyMetadata(Color.FromRgb(0xFF, 0x6B, 0x1A), FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(Color.FromRgb(0xE8, 0x76, 0x35), FrameworkPropertyMetadataOptions.AffectsRender));
 
     public string Title { get => (string)GetValue(TitleProperty); set => SetValue(TitleProperty, value); }
     public double Value { get => (double)GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
@@ -47,8 +47,8 @@ public sealed class ArcGaugeControl : FrameworkElement
         if (w < 60 || h < 60) return;
 
         // Card container
-        var cardBg = new SolidColorBrush(Color.FromRgb(0x13, 0x19, 0x26));
-        var cardBorder = new Pen(new SolidColorBrush(Color.FromRgb(0x24, 0x2F, 0x45)), 1);
+        var cardBg = new SolidColorBrush(Color.FromRgb(0x1D, 0x20, 0x27));
+        var cardBorder = new Pen(new SolidColorBrush(Color.FromRgb(0x2E, 0x33, 0x40)), 1);
         dc.DrawRoundedRectangle(cardBg, cardBorder, new Rect(0, 0, w, h), 8, 8);
 
         double cx = w / 2.0;
@@ -60,7 +60,7 @@ public sealed class ArcGaugeControl : FrameworkElement
         const double sweepDeg = 240.0;
 
         // Track arc
-        var trackPen = new Pen(new SolidColorBrush(Color.FromRgb(0x25, 0x30, 0x47)), 6.5)
+        var trackPen = new Pen(new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x3D)), 5.5)
         {
             StartLineCap = PenLineCap.Round,
             EndLineCap = PenLineCap.Round
@@ -71,7 +71,7 @@ public sealed class ArcGaugeControl : FrameworkElement
         double frac = Maximum > 0 ? Math.Clamp(Value / Maximum, 0.0, 1.0) : 0.0;
         if (frac > 0.005)
         {
-            var accentPen = new Pen(new SolidColorBrush(AccentColor), 6.5)
+            var accentPen = new Pen(new SolidColorBrush(AccentColor), 5.5)
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round
@@ -80,24 +80,26 @@ public sealed class ArcGaugeControl : FrameworkElement
         }
 
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        var fontBold = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
-        var fontNormal = new Typeface("Segoe UI");
+        var uiFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        var fontTitle = new Typeface(uiFamily, FontStyles.Normal, FontWeights.Medium, FontStretches.Normal);
+        var fontValue = new Typeface(uiFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var fontSub = new Typeface(uiFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
 
         // Top Title
         var titleFt = new FormattedText(Title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            fontBold, 10.5, new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1)), dpi);
+            fontTitle, 10.0, new SolidColorBrush(Color.FromRgb(0x98, 0xA2, 0xB3)), dpi);
         dc.DrawText(titleFt, new Point(cx - titleFt.Width / 2.0, 5));
 
         // Center Value
         var valFt = new FormattedText(DisplayText ?? "0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            fontBold, 17.5, new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC)), dpi);
+            fontValue, 17.0, new SolidColorBrush(Color.FromRgb(0xE4, 0xE7, 0xEC)), dpi);
         dc.DrawText(valFt, new Point(cx - valFt.Width / 2.0, cy - valFt.Height / 2.0 - 2));
 
         // Bottom SubText
         if (!string.IsNullOrEmpty(SubText))
         {
             var subFt = new FormattedText(SubText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                fontBold, 10.5, new SolidColorBrush(AccentColor), dpi);
+                fontSub, 10.5, new SolidColorBrush(AccentColor), dpi);
             dc.DrawText(subFt, new Point(cx - subFt.Width / 2.0, h - subFt.Height - 4));
         }
     }

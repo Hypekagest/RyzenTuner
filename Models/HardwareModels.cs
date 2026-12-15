@@ -439,11 +439,11 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
 
     public string StateColorHex => DiagnosticState switch
     {
-        CoreDiagnosticState.Testing or CoreDiagnosticState.ProbingDeeper => "#22D3EE",
-        CoreDiagnosticState.StableConverged => "#22C55E",
-        CoreDiagnosticState.Unstable => "#F59E0B",
-        CoreDiagnosticState.WheaDetected => "#EF4444",
-        _ => "#64748B"
+        CoreDiagnosticState.Testing or CoreDiagnosticState.ProbingDeeper => "#56C2D6",
+        CoreDiagnosticState.StableConverged => "#43C481",
+        CoreDiagnosticState.Unstable => "#E5A93C",
+        CoreDiagnosticState.WheaDetected => "#E05D66",
+        _ => "#7B8494"
     };
 
     public bool HasConverged

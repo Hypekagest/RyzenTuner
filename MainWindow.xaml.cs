@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
 using Microsoft.Win32;
 using RyzenTuner.Models;
 using RyzenTuner.ViewModels;
@@ -12,9 +15,16 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
     public MainWindow()
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => ApplyDarkWindowFrame();
+        StateChanged += (_, _) => UpdateWindowChromeState();
+        UpdateWindowChromeState();
+
         _vm = new MainViewModel();
         DataContext = _vm;
 
@@ -40,6 +50,83 @@ public partial class MainWindow : Window
         };
 
         Closed += (_, _) => _vm.Dispose();
+    }
+
+    private void ApplyDarkWindowFrame()
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        try
+        {
+            int useDark = 1;
+            _ = DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, 19, ref useDark, sizeof(int));
+        }
+        catch { }
+
+        try
+        {
+            int round = 2; // DWMWCP_ROUND
+            _ = DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
+        }
+        catch { }
+
+        try
+        {
+            int borderColor = 0x0040332E; // BGR for #2E3340
+            _ = DwmSetWindowAttribute(hwnd, 34, ref borderColor, sizeof(int));
+        }
+        catch { }
+
+        try
+        {
+            int captionColor = 0x00191412; // BGR for #121419
+            _ = DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
+        }
+        catch { }
+    }
+
+    private void UpdateWindowChromeState()
+    {
+        if (RootWindowBorder == null || MaximizeIcon == null || MaximizeButton == null) return;
+
+        if (WindowState == WindowState.Maximized)
+        {
+            RootWindowBorder.Padding = new Thickness(7);
+            RootWindowBorder.BorderThickness = new Thickness(0);
+            MaximizeIcon.Data = Geometry.Parse("M 2.5,0.5 H 9.5 V 7.5 M 0.5,2.5 H 7.5 V 9.5 H 0.5 Z");
+            MaximizeButton.ToolTip = "Ripristina";
+        }
+        else
+        {
+            RootWindowBorder.Padding = new Thickness(0);
+            RootWindowBorder.BorderThickness = new Thickness(1);
+            MaximizeIcon.Data = Geometry.Parse("M 0.5,0.5 H 9.5 V 9.5 H 0.5 Z");
+            MaximizeButton.ToolTip = "Ingrandisci";
+        }
+    }
+
+    private void WindowMinimize_Click(object sender, RoutedEventArgs e)
+    {
+        SystemCommands.MinimizeWindow(this);
+    }
+
+    private void WindowMaximizeRestore_Click(object sender, RoutedEventArgs e)
+    {
+        if (WindowState == WindowState.Maximized)
+        {
+            SystemCommands.RestoreWindow(this);
+        }
+        else
+        {
+            SystemCommands.MaximizeWindow(this);
+        }
+    }
+
+    private void WindowClose_Click(object sender, RoutedEventArgs e)
+    {
+        SystemCommands.CloseWindow(this);
     }
 
     private void NavItem_Checked(object sender, RoutedEventArgs e)

@@ -17,7 +17,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly ProfileService _profileService = new();
     private readonly HardwareBackendDetector _backendDetector = new();
     private readonly PowerPlanService _powerPlanService = new();
-    private readonly BenchmarkService _benchmarkService = new();
+    private readonly BenchmarkService _benchmarkService;
     private readonly ModuleInstallerService _moduleInstaller = new();
     private readonly AppSettingsService _settingsService;
     private readonly StartupTaskService _startupTaskService = new();
@@ -156,6 +156,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string SmuStatusBadge => _smuBridge.LiveSmuWriteReady ? "SMU LIVE ATTIVO" : "SAFE / BIOS MODE";
     public string SmuStatusDetails => _smuBridge.StatusSummary;
     public string ModulesFolderPath => _smuBridge.ModulesDirectory;
+    public string ProfilesFolderPath => _profileService.ProfilesDirectory;
     public bool IsCurveShaperSupported => Safety.SupportsCurveShaper;
     public bool CanUseManualAllCoreOc => Safety.SupportsManualAllCoreOc;
     public bool HasX3DNote => !string.IsNullOrEmpty(Safety.X3DProtectionNote);
@@ -551,6 +552,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public MainViewModel()
     {
+        _benchmarkService = new BenchmarkService(profilesDirectory: _profileService.ProfilesDirectory);
         _settingsService = new AppSettingsService(_profileService.ProfilesDirectory);
         _appSettings = _settingsService.Load();
 
@@ -614,7 +616,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.1.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.1.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         RefreshWheaEvents();
@@ -1182,6 +1184,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             payload, CloudCollectorUrl, _profileService.ProfilesDirectory, allowLocalFallback: false);
         CloudStatusText = res.Message;
         AppendLog($"[Cloud Fleet Auto] ({triggerName}) {res.Message}");
+        if (res.Success)
+        {
+            int before = CloudFleetSamples;
+            await SyncCloudFleetAsync();
+            if (CloudFleetSamples <= before)
+            {
+                _mlEngine.RecordCloudUploadAccepted();
+                RefreshAiPredictions();
+            }
+        }
     }
 
     public async Task<(bool Success, string Message)> UploadToCloudFleetAsync()
@@ -1192,6 +1204,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         CloudStatusText = res.Message;
         LastSmuActionBanner = res.Message;
         AppendLog($"[Cloud Fleet] {res.Message}");
+        if (res.Success)
+        {
+            int before = CloudFleetSamples;
+            await SyncCloudFleetAsync();
+            if (CloudFleetSamples <= before)
+            {
+                _mlEngine.RecordCloudUploadAccepted();
+                RefreshAiPredictions();
+            }
+            string combinedMsg = $"{res.Message} ({CloudFleetSamples:N0} campioni nel Cloud Fleet)";
+            CloudStatusText = combinedMsg;
+            LastSmuActionBanner = combinedMsg;
+            return (true, combinedMsg);
+        }
         return res;
     }
 
@@ -1221,7 +1247,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.1.0",
+            AppVersion = "4.1.1",
             TimestampUtc = DateTime.UtcNow
         };
     }

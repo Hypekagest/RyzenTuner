@@ -25,7 +25,7 @@ public sealed class AnonymousFleetSubmission
     public int WheaCount { get; set; }
     public int BenchmarkSc { get; set; }
     public int BenchmarkMc { get; set; }
-    public string AppVersion { get; set; } = "4.1.0";
+    public string AppVersion { get; set; } = "4.1.1";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -81,36 +81,79 @@ public sealed class CloudFleetService
     {
         string? workerPriorsUrl = string.IsNullOrWhiteSpace(customPriorsUrl) ? null : customPriorsUrl.Trim();
 
-        if (workerPriorsUrl != null)
+        var workerTask = workerPriorsUrl != null ? TryFetchPriorsAsync(workerPriorsUrl) : Task.FromResult<FleetPriorsDocument?>(null);
+        var baselineTask = TryFetchPriorsAsync(DefaultPriorsUrl);
+        await Task.WhenAll(workerTask, baselineTask);
+
+        var workerDoc = workerTask.Result;
+        var baselineDoc = baselineTask.Result;
+
+        var combined = new Dictionary<string, CpuFleetPrior>(StringComparer.OrdinalIgnoreCase);
+
+        if (baselineDoc != null)
         {
-            var workerAttempt = await TryFetchPriorsAsync(workerPriorsUrl);
-            if (workerAttempt != null && workerAttempt.Models.Count > 0)
+            foreach (var m in baselineDoc.Models)
             {
-                mlEngine.MergeCloudPriors(workerAttempt.Models);
-                int totalSamples = workerAttempt.Models.Sum(m => m.SampleCount);
-                return (true, workerAttempt.Models.Count, totalSamples,
-                    $"Cloud Fleet sincronizzato! Uniti {workerAttempt.Models.Count} modelli Ryzen ({totalSamples:N0} campioni live).");
+                if (string.IsNullOrWhiteSpace(m.CpuKey) || m.SampleCount <= 0) continue;
+                combined[m.CpuKey] = new CpuFleetPrior
+                {
+                    CpuKey = m.CpuKey,
+                    SampleCount = m.SampleCount,
+                    MeanStableCo = m.MeanStableCo,
+                    StdDevCo = m.StdDevCo,
+                    MeanAllCoreMHz = m.MeanAllCoreMHz,
+                    MeanGamingPeakMHz = m.MeanGamingPeakMHz,
+                    MeanVoltageV = m.MeanVoltageV,
+                    MeanBenchSc = m.MeanBenchSc,
+                    MeanBenchMc = m.MeanBenchMc
+                };
             }
         }
 
-        try
+        int liveCommunitySamples = 0;
+        if (workerDoc != null)
         {
-            string json = await Http.GetStringAsync(DefaultPriorsUrl);
-            var doc = JsonSerializer.Deserialize<FleetPriorsDocument>(json, ReadOptions);
-            if (doc == null || doc.Models.Count == 0)
+            foreach (var live in workerDoc.Models)
             {
-                return (false, 0, 0, "I dati globali del Cloud Fleet risultano temporaneamente vuoti.");
-            }
+                if (string.IsNullOrWhiteSpace(live.CpuKey) || live.SampleCount <= 0) continue;
+                liveCommunitySamples += live.SampleCount;
 
-            mlEngine.MergeCloudPriors(doc.Models);
-            int totalSamples = doc.Models.Sum(m => m.SampleCount);
-            return (true, doc.Models.Count, totalSamples,
-                $"Cloud Fleet sincronizzato! Uniti {doc.Models.Count} modelli Ryzen ({totalSamples:N0} campioni globali) nel modello AI locale.");
+                if (combined.TryGetValue(live.CpuKey, out var basePrior))
+                {
+                    // Blend live community observations on top of baseline priors and sum sample counts
+                    double baseW = Math.Min(basePrior.SampleCount, 100);
+                    double liveW = live.SampleCount * 5.0;
+                    double sumW = Math.Max(1.0, baseW + liveW);
+
+                    basePrior.MeanStableCo = Math.Round((basePrior.MeanStableCo * baseW + live.MeanStableCo * liveW) / sumW, 2);
+                    if (live.MeanAllCoreMHz > 1000)
+                        basePrior.MeanAllCoreMHz = (int)Math.Round((basePrior.MeanAllCoreMHz * baseW + live.MeanAllCoreMHz * liveW) / sumW);
+                    if (live.MeanGamingPeakMHz > 1000)
+                        basePrior.MeanGamingPeakMHz = (int)Math.Round((basePrior.MeanGamingPeakMHz * baseW + live.MeanGamingPeakMHz * liveW) / sumW);
+                    if (live.MeanVoltageV >= 0.70 && live.MeanVoltageV <= 1.55)
+                        basePrior.MeanVoltageV = Math.Round((basePrior.MeanVoltageV * baseW + live.MeanVoltageV * liveW) / sumW, 3);
+                    if (live.MeanBenchSc > 0) basePrior.MeanBenchSc = live.MeanBenchSc;
+                    if (live.MeanBenchMc > 0) basePrior.MeanBenchMc = live.MeanBenchMc;
+                    basePrior.SampleCount += live.SampleCount;
+                }
+                else
+                {
+                    combined[live.CpuKey] = live;
+                }
+            }
         }
-        catch
+
+        if (combined.Count == 0)
         {
             return (false, 0, 0, "Sincronizzazione Cloud Fleet temporaneamente non disponibile. Il modello AI locale continua a imparare offline.");
         }
+
+        var mergedList = combined.Values.ToList();
+        mlEngine.MergeCloudPriors(mergedList);
+        int totalSamples = mergedList.Sum(m => m.SampleCount);
+        string liveText = liveCommunitySamples > 0 ? $" (di cui {liveCommunitySamples:N0} live community)" : "";
+        return (true, mergedList.Count, totalSamples,
+            $"Cloud Fleet sincronizzato! Uniti {mergedList.Count} modelli Ryzen ({totalSamples:N0} campioni totali{liveText}).");
     }
 
     private static async Task<FleetPriorsDocument?> TryFetchPriorsAsync(string url)

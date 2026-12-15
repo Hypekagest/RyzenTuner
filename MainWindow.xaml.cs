@@ -442,6 +442,16 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private void OpenProfilesFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(_vm.ProfilesFolderPath);
+            Process.Start(new ProcessStartInfo { FileName = _vm.ProfilesFolderPath, UseShellExecute = true });
+        }
+        catch { }
+    }
+
     private void LaunchRyzenMaster_Click(object sender, RoutedEventArgs e)
     {
         if (!_vm.TryLaunchRyzenMaster())

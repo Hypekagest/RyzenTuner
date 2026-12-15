@@ -17,6 +17,10 @@ public sealed class ProfileService
     public ProfileService(string? customDirectory = null)
     {
         ProfilesDirectory = ResolveWritableDirectory(customDirectory);
+        if (string.IsNullOrWhiteSpace(customDirectory))
+        {
+            MigrateLegacyPortableDataIfNeeded(ProfilesDirectory);
+        }
     }
 
     private static string ResolveWritableDirectory(string? customDirectory)
@@ -26,10 +30,24 @@ public sealed class ProfileService
         {
             candidates.Add(customDirectory);
         }
+        else
+        {
+            // Shared persistent folder across ALL RyzenTuner versions (never lost when updating!)
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(localAppData))
+            {
+                candidates.Add(Path.Combine(localAppData, "RyzenTuner", "Profiles"));
+            }
 
-        // Portable folder next to RyzenTuner.exe (preferred, avoids AppData / Controlled Folder Access blocks)
+            string commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            if (!string.IsNullOrWhiteSpace(commonAppData))
+            {
+                candidates.Add(Path.Combine(commonAppData, "RyzenTuner", "Profiles"));
+            }
+        }
+
+        // Portable fallback if OS AppData is blocked (e.g. sandbox / restricted environment)
         candidates.Add(Path.Combine(AppContext.BaseDirectory, "Profiles"));
-        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RyzenTuner", "Profiles"));
         candidates.Add(Path.Combine(Path.GetTempPath(), "RyzenTuner", "Profiles"));
 
         foreach (string dir in candidates)
@@ -49,6 +67,78 @@ public sealed class ProfileService
         }
 
         return Path.Combine(Path.GetTempPath(), "RyzenTuner_Profiles");
+    }
+
+    private void MigrateLegacyPortableDataIfNeeded(string targetDir)
+    {
+        try
+        {
+            string marker = Path.Combine(targetDir, ".migrated_shared_v411");
+            if (File.Exists(marker)) return;
+
+            var legacySources = new List<string>();
+            string localPortable = Path.Combine(AppContext.BaseDirectory, "Profiles");
+            if (!string.Equals(Path.GetFullPath(localPortable).TrimEnd('\\'), Path.GetFullPath(targetDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(localPortable))
+            {
+                legacySources.Add(localPortable);
+            }
+
+            // Also detect sibling Release_*\Profiles folders (e.g., upgrading from Release_v4.0.1 to Release_v4.1.1)
+            string? parentDir = Directory.GetParent(AppContext.BaseDirectory.TrimEnd('\\'))?.FullName;
+            if (!string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir))
+            {
+                var siblingDirs = Directory.GetDirectories(parentDir, "Release_*")
+                    .Select(d => Path.Combine(d, "Profiles"))
+                    .Where(Directory.Exists)
+                    .OrderByDescending(d => Directory.GetFiles(d, "*.json").Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(DateTime.MinValue).Max());
+                legacySources.AddRange(siblingDirs);
+            }
+
+            foreach (string src in legacySources.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                MigrateFromLegacyDirectory(src);
+            }
+
+            File.WriteAllText(marker, DateTime.UtcNow.ToString("O"));
+        }
+        catch
+        {
+            // Non-fatal: startup continues even if legacy folders are inaccessible
+        }
+    }
+
+    public int MigrateFromLegacyDirectory(string legacyProfilesDir)
+    {
+        if (string.IsNullOrWhiteSpace(legacyProfilesDir) || !Directory.Exists(legacyProfilesDir))
+            return 0;
+
+        if (string.Equals(Path.GetFullPath(legacyProfilesDir).TrimEnd('\\'), Path.GetFullPath(ProfilesDirectory).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            return 0;
+
+        int copied = 0;
+        foreach (string srcFile in Directory.GetFiles(legacyProfilesDir, "*.json"))
+        {
+            string fileName = Path.GetFileName(srcFile);
+            if (fileName.StartsWith("fleet_submission_", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string destFile = Path.Combine(ProfilesDirectory, fileName);
+            try
+            {
+                if (!File.Exists(destFile) || File.GetLastWriteTimeUtc(srcFile) > File.GetLastWriteTimeUtc(destFile))
+                {
+                    File.Copy(srcFile, destFile, overwrite: true);
+                    copied++;
+                }
+            }
+            catch
+            {
+                // Skip locked/unreadable file
+            }
+        }
+
+        return copied;
     }
 
     public List<TuningProfile> LoadAllProfiles(int physicalCoreCount, RyzenSafetyEnvelope? safety = null)
@@ -165,7 +255,7 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v4.1.0 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine("  RYZENTUNER v4.1.1 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
         sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");

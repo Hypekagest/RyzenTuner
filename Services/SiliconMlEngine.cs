@@ -236,6 +236,17 @@ public sealed class SiliconMlEngine
         Save();
     }
 
+    public void RecordCloudUploadAccepted()
+    {
+        if (State.CloudFleetSamples <= 0)
+        {
+            State.CloudFleetSamples = State.CpuPriors.Values.Sum(p => p.SampleCount);
+        }
+        State.CloudFleetSamples++;
+        State.LastCloudSyncUtc = DateTime.UtcNow;
+        Save();
+    }
+
     public (int Score0To100, string TierLabel) ComputeSiliconLotteryScore(
         CpuTopologyInfo topology,
         IReadOnlyList<CoreTelemetry> cores,

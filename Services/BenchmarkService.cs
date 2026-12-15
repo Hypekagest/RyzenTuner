@@ -30,9 +30,11 @@ public sealed class BenchmarkService
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly string _historyPath;
 
-    public BenchmarkService(string? customHistoryPath = null)
+    public BenchmarkService(string? customHistoryPath = null, string? profilesDirectory = null)
     {
-        string baseDir = Path.Combine(AppContext.BaseDirectory, "Profiles");
+        string baseDir = !string.IsNullOrWhiteSpace(profilesDirectory)
+            ? profilesDirectory
+            : Path.Combine(AppContext.BaseDirectory, "Profiles");
         try
         {
             Directory.CreateDirectory(baseDir);

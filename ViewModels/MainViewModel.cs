@@ -39,6 +39,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private TuningProfile? _selectedProfile;
     private ProfileTableRow? _selectedProfileRow;
     private CoreTelemetry? _selectedCore;
+    private bool _isApplyingProfile;
     private WindowsPowerPlan? _selectedPowerPlan;
     private BenchmarkResult? _selectedBenchmark;
 
@@ -620,7 +621,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.3.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.3.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -1256,7 +1257,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.3.0",
+            AppVersion = "4.3.1",
             TimestampUtc = DateTime.UtcNow
         };
     }
@@ -1741,14 +1742,23 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (SelectedProfile == null) return;
         int safeVal = Safety.ClampCo(BulkCoValue);
-        foreach (var core in Cores)
+        _isApplyingProfile = true;
+        try
         {
-            core.CurveOptimizerOffset = safeVal;
-            core.RecommendedCoOffset = safeVal;
-            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = safeVal;
+            foreach (var core in Cores)
+            {
+                core.CurveOptimizerOffset = safeVal;
+                core.RecommendedCoOffset = safeVal;
+                SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = safeVal;
+            }
         }
-        RefreshBiosGuidePreview();
-        AppendLog($"Impostato CO = {safeVal} su tutti i {Cores.Count} core.");
+        finally
+        {
+            _isApplyingProfile = false;
+        }
+        SaveCurrentProfile();
+        SyncActiveRowCoFromCores();
+        AppendLog($"Impostato e salvato CO = {safeVal} su tutti i {Cores.Count} core.");
     }
 
     public void SaveCurrentProfile()
@@ -1838,7 +1848,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public void RefreshBiosGuidePreview()
     {
         if (SelectedProfile == null) { BiosGuidePreview = string.Empty; return; }
-        foreach (var core in Cores) SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
         BiosGuidePreview = _profileService.GenerateBiosGuide(SelectedProfile, Topology);
     }
 
@@ -1877,22 +1886,48 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private void ApplySelectedProfileToCoreView()
     {
         if (SelectedProfile == null) return;
-        foreach (var core in Cores)
+        _isApplyingProfile = true;
+        try
         {
-            int offset = SelectedProfile.PerCoreCoOffsets.TryGetValue(core.CoreIndex, out int val) ? val : 0;
-            core.CurveOptimizerOffset = Safety.ClampCo(offset);
-            if (core.DiagnosticState == CoreDiagnosticState.Untested)
+            foreach (var core in Cores)
             {
-                core.RecommendedCoOffset = core.CurveOptimizerOffset;
+                int offset = SelectedProfile.PerCoreCoOffsets.TryGetValue(core.CoreIndex, out int val) ? val : 0;
+                core.CurveOptimizerOffset = Safety.ClampCo(offset);
+                if (SelectedProfile.PerCoreMaxFreqMHz.TryGetValue(core.CoreIndex, out int peak) && peak > 500)
+                {
+                    core.MeasuredMaxBoostMHz = peak;
+                }
+                if (core.DiagnosticState == CoreDiagnosticState.Untested)
+                {
+                    core.RecommendedCoOffset = core.CurveOptimizerOffset;
+                }
             }
         }
+        finally
+        {
+            _isApplyingProfile = false;
+        }
+    }
+
+    private void SyncActiveRowCoFromCores()
+    {
+        var activeRow = ProfilesTable.FirstOrDefault(r => r.IsActive);
+        if (activeRow == null) return;
+        var map = new Dictionary<int, int>();
+        foreach (var c in Cores) map[c.CoreIndex] = c.CurveOptimizerOffset;
+        activeRow.PerCoreCo = map;
+        activeRow.UpdatedAtUtc = DateTime.UtcNow;
+        _profileService.SaveProfilesTable(ProfilesTable);
     }
 
     private void OnCorePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_isApplyingProfile || IsDiagnosticRunning || IsPerCoreGamingOcRunning) return;
         if (e.PropertyName == nameof(CoreTelemetry.CurveOptimizerOffset) && sender is CoreTelemetry core && SelectedProfile != null)
         {
             SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+            _profileService.SaveProfile(SelectedProfile);
+            SyncActiveRowCoFromCores();
             RefreshBiosGuidePreview();
         }
     }

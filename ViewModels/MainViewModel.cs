@@ -22,16 +22,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly AppSettingsService _settingsService;
     private readonly StartupTaskService _startupTaskService = new();
     private readonly AppSettings _appSettings;
+    private readonly SiliconMlEngine _mlEngine;
+    private readonly CloudFleetService _cloudFleet = new();
     private readonly RyzenSmuBridge _smuBridge;
     private readonly HybridOcEngine _hybridOcEngine;
     private readonly PerCoreStressEngine _stressEngine;
     private readonly AllCoreOcAutoTuner _allCoreAutoTuner;
+    private readonly PerCoreOcAutoTuner _perCoreOcAutoTuner;
     private readonly DispatcherTimer _telemetryTimer;
     private readonly Dictionary<int, CoreCoSearchState> _coSearchStates = new();
 
     private CancellationTokenSource? _diagnosticCts;
     private CancellationTokenSource? _benchmarkCts;
     private CancellationTokenSource? _allCoreTuneCts;
+    private CancellationTokenSource? _perCoreOcCts;
     private TuningProfile? _selectedProfile;
     private CoreTelemetry? _selectedCore;
     private WindowsPowerPlan? _selectedPowerPlan;
@@ -92,6 +96,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _allCoreTuneStatus = "Scegli un profilo sicuro e avvia l'Auto-Tuner All-Core per trovare frequenza e tensione ottimali.";
     private AllCoreTuningPreset _selectedAllCorePreset = AllCoreTuningPreset.BalancedDaily;
     private int _allCoreSecondsPerStep = 15;
+
+    // Mode 2: Per-Core Gaming OC Auto-Tuner state
+    private bool _isPerCoreGamingOcRunning;
+    private double _perCoreGamingOcProgress;
+    private string _perCoreGamingOcStatus = "Pronto: testa il boost massimo di ogni core e crea automaticamente il profilo 'Gaming OC Auto'.";
+    private int _perCoreGamingSeconds = 15;
+
+    // RyzenPilot AI & Cloud Fleet state
+    private int _siliconScore = 70;
+    private string _siliconTierLabel = "In analisi...";
+    private double _averageAiWheaRisk;
+    private string _cloudStatusText = "Pronto per sincronizzare i dati globali del Cloud Fleet.";
+    private string _anonymousPayloadPreview = string.Empty;
 
     // Hybrid OC State
     private bool _hybridOcEnabled;
@@ -178,6 +195,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsBiosProfilesView));
                 OnPropertyChanged(nameof(IsSystemView));
                 OnPropertyChanged(nameof(IsAboutView));
+                OnPropertyChanged(nameof(IsAiCloudView));
             }
         }
     }
@@ -189,6 +207,44 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsBiosProfilesView => ActiveNavIndex == 4;
     public bool IsSystemView => ActiveNavIndex == 5;
     public bool IsAboutView => ActiveNavIndex == 6;
+    public bool IsAiCloudView => ActiveNavIndex == 7;
+
+    // AI & Cloud Fleet Bindings
+    public int SiliconScore { get => _siliconScore; set { _siliconScore = value; OnPropertyChanged(); } }
+    public string SiliconTierLabel { get => _siliconTierLabel; set { _siliconTierLabel = value; OnPropertyChanged(); } }
+    public double AverageAiWheaRisk { get => _averageAiWheaRisk; set { _averageAiWheaRisk = value; OnPropertyChanged(); } }
+    public int LocalMlSamples => _mlEngine.State.LocalTrainingSamples;
+    public int CloudFleetSamples => _mlEngine.State.CloudFleetSamples;
+    public string CloudStatusText { get => _cloudStatusText; set { _cloudStatusText = value; OnPropertyChanged(); } }
+    public string AnonymousPayloadPreview { get => _anonymousPayloadPreview; set { _anonymousPayloadPreview = value; OnPropertyChanged(); } }
+
+    public bool CloudFleetOptIn
+    {
+        get => _appSettings.CloudFleetOptIn;
+        set
+        {
+            if (_appSettings.CloudFleetOptIn != value)
+            {
+                _appSettings.CloudFleetOptIn = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public string CloudCollectorUrl
+    {
+        get => _appSettings.CloudCollectorUrl;
+        set
+        {
+            if (_appSettings.CloudCollectorUrl != value)
+            {
+                _appSettings.CloudCollectorUrl = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+            }
+        }
+    }
 
     // Operating Mode selector (Ryzen Master Mode Cards)
     public OperatingMode ActiveMode
@@ -253,7 +309,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public bool CanStartDiagnostic => !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning;
+    public bool CanStartDiagnostic => !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
     public double DiagnosticProgress { get => _diagnosticProgress; set { _diagnosticProgress = value; OnPropertyChanged(); } }
     public string DiagnosticStatus { get => _diagnosticStatus; set { _diagnosticStatus = value; OnPropertyChanged(); } }
 
@@ -267,13 +323,33 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(CanStartAllCoreTune));
             OnPropertyChanged(nameof(CanStartDiagnostic));
             OnPropertyChanged(nameof(CanStartBenchmark));
+            OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
         }
     }
 
-    public bool CanStartAllCoreTune => Safety.SupportsManualAllCoreOc && !IsAllCoreTuning && !IsDiagnosticRunning && !IsBenchmarkRunning;
+    public bool CanStartAllCoreTune => Safety.SupportsManualAllCoreOc && !IsAllCoreTuning && !IsDiagnosticRunning && !IsBenchmarkRunning && !IsPerCoreGamingOcRunning;
     public double AllCoreTuneProgress { get => _allCoreTuneProgress; set { _allCoreTuneProgress = value; OnPropertyChanged(); } }
     public string AllCoreTuneStatus { get => _allCoreTuneStatus; set { _allCoreTuneStatus = value; OnPropertyChanged(); } }
     public int AllCoreSecondsPerStep { get => _allCoreSecondsPerStep; set { _allCoreSecondsPerStep = Math.Clamp(value, 5, 120); OnPropertyChanged(); } }
+
+    public bool IsPerCoreGamingOcRunning
+    {
+        get => _isPerCoreGamingOcRunning;
+        private set
+        {
+            _isPerCoreGamingOcRunning = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
+            OnPropertyChanged(nameof(CanStartAllCoreTune));
+            OnPropertyChanged(nameof(CanStartDiagnostic));
+            OnPropertyChanged(nameof(CanStartBenchmark));
+        }
+    }
+
+    public bool CanStartPerCoreGamingOc => !IsPerCoreGamingOcRunning && !IsAllCoreTuning && !IsDiagnosticRunning && !IsBenchmarkRunning;
+    public double PerCoreGamingOcProgress { get => _perCoreGamingOcProgress; set { _perCoreGamingOcProgress = value; OnPropertyChanged(); } }
+    public string PerCoreGamingOcStatus { get => _perCoreGamingOcStatus; set { _perCoreGamingOcStatus = value; OnPropertyChanged(); } }
+    public int PerCoreGamingSeconds { get => _perCoreGamingSeconds; set { _perCoreGamingSeconds = Math.Clamp(value, 8, 90); OnPropertyChanged(); } }
 
     public AllCoreTuningPreset SelectedAllCorePreset
     {
@@ -305,10 +381,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(CanStartBenchmark));
             OnPropertyChanged(nameof(CanStartDiagnostic));
             OnPropertyChanged(nameof(CanStartAllCoreTune));
+            OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
         }
     }
 
-    public bool CanStartBenchmark => !IsBenchmarkRunning && !IsDiagnosticRunning && !IsAllCoreTuning;
+    public bool CanStartBenchmark => !IsBenchmarkRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
     public double BenchmarkProgress { get => _benchmarkProgress; set { _benchmarkProgress = value; OnPropertyChanged(); } }
     public string BenchmarkStatus { get => _benchmarkStatus; set { _benchmarkStatus = value; OnPropertyChanged(); } }
     public int BenchmarkDurationSeconds { get => _benchmarkDurationSeconds; set { _benchmarkDurationSeconds = Math.Clamp(value, 2, 30); OnPropertyChanged(); } }
@@ -472,10 +549,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
         Topology = _telemetryService.DetectTopology();
         BackendStatus = _backendDetector.Detect();
+        _mlEngine = new SiliconMlEngine(_profileService.ProfilesDirectory);
         _smuBridge = new RyzenSmuBridge(Topology);
         _hybridOcEngine = new HybridOcEngine(_smuBridge, Topology);
         _stressEngine = new PerCoreStressEngine(_wheaService);
         _allCoreAutoTuner = new AllCoreOcAutoTuner(_wheaService, _smuBridge);
+        _perCoreOcAutoTuner = new PerCoreOcAutoTuner(_telemetryService, _wheaService, _smuBridge, _mlEngine);
         _hybridThermalAbortC = Safety.DefaultThermalAbortC;
 
         foreach (var mapping in Topology.CoreMappings)
@@ -524,12 +603,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _stressEngine.LogMessage += (_, msg) => AppendLog(msg);
         _allCoreAutoTuner.ProgressChanged += OnAllCoreTuneProgress;
         _allCoreAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
+        _perCoreOcAutoTuner.ProgressChanged += OnPerCoreOcProgress;
+        _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v3.6.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.0.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         RefreshWheaEvents();
+        RefreshAiPredictions();
 
         _telemetryService.SamplePerLogicalProcessor();
         SampleTelemetry();
@@ -932,6 +1014,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 ActiveManualFreqMHz = res.RecommendedFreqMHz;
                 ActiveManualVoltageV = res.RecommendedVoltageV;
                 SaveCurrentProfile();
+                _mlEngine.ObserveAllCoreRun(Topology, res.RecommendedFreqMHz, res.RecommendedVoltageV);
+                RefreshAiPredictions();
                 AllCoreTuneStatus = res.Summary;
                 LastSmuActionBanner = res.Summary;
                 RefreshWheaEvents();
@@ -959,6 +1043,166 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             AllCoreTuneProgress = e.ProgressPercent;
             AllCoreTuneStatus = e.StatusText;
         });
+    }
+
+    public async Task StartPerCoreGamingOcAsync()
+    {
+        if (!CanStartPerCoreGamingOc) return;
+
+        IsPerCoreGamingOcRunning = true;
+        PerCoreGamingOcProgress = 0;
+        _perCoreOcCts = new CancellationTokenSource();
+
+        try
+        {
+            var res = await _perCoreOcAutoTuner.RunPerCoreGamingOcAsync(
+                Topology, Cores, PerCoreGamingSeconds, HybridThermalAbortC, _perCoreOcCts.Token);
+
+            if (res.Success)
+            {
+                var gp = res.GeneratedGamingProfile;
+                var existing = Profiles.FirstOrDefault(p => p.Name.Equals(gp.Name, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
+                {
+                    int idx = Profiles.IndexOf(existing);
+                    Profiles[idx] = gp;
+                }
+                else
+                {
+                    Profiles.Add(gp);
+                }
+
+                _profileService.SaveProfile(gp);
+                SelectedProfile = gp;
+                RefreshAiPredictions();
+                PerCoreGamingOcStatus = res.Summary;
+                LastSmuActionBanner = res.Summary;
+                RefreshWheaEvents();
+
+                if (CloudFleetOptIn)
+                {
+                    await UploadToCloudFleetAsync();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            PerCoreGamingOcStatus = "Test Per-Core Gaming OC interrotto.";
+            AppendLog("[Per-Core Gaming OC] Interrotto dall'utente.");
+        }
+        finally
+        {
+            IsPerCoreGamingOcRunning = false;
+            _perCoreOcCts?.Dispose();
+            _perCoreOcCts = null;
+        }
+    }
+
+    public void StopPerCoreGamingOc() => _perCoreOcCts?.Cancel();
+
+    private void OnPerCoreOcProgress(object? sender, PerCoreOcProgressEventArgs e)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            PerCoreGamingOcProgress = e.ProgressPercent;
+            PerCoreGamingOcStatus = e.StatusText;
+        });
+    }
+
+    public void RefreshAiPredictions()
+    {
+        foreach (var core in Cores)
+        {
+            core.AiPredictedCo = _mlEngine.PredictOptimalStartCo(Topology, core.CoreIndex);
+            core.AiWheaRiskPercent = _mlEngine.PredictWheaRiskPercent(
+                Topology, core.CoreIndex, core.CurveOptimizerOffset, ActiveManualFreqMHz, ActiveManualVoltageV);
+        }
+
+        AverageAiWheaRisk = Cores.Count > 0 ? Math.Round(Cores.Average(c => c.AiWheaRiskPercent), 1) : 0;
+        var (score, tier) = _mlEngine.ComputeSiliconLotteryScore(
+            Topology, Cores, LatestMultiCoreScore > 0 ? LatestMultiCoreScore : null);
+        SiliconScore = score;
+        SiliconTierLabel = tier;
+        OnPropertyChanged(nameof(LocalMlSamples));
+        OnPropertyChanged(nameof(CloudFleetSamples));
+
+        var previewPayload = BuildAnonymousSubmission();
+        AnonymousPayloadPreview = System.Text.Json.JsonSerializer.Serialize(previewPayload,
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+    }
+
+    public void ApplyAiPredictionsToProfile()
+    {
+        if (SelectedProfile == null) return;
+        foreach (var core in Cores)
+        {
+            core.CurveOptimizerOffset = Safety.ClampCo(core.AiPredictedCo);
+            core.RecommendedCoOffset = core.CurveOptimizerOffset;
+            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+        }
+
+        if (Safety.SupportsManualAllCoreOc)
+        {
+            ActiveManualFreqMHz = _mlEngine.PredictOptimalAllCoreFreqMHz(Topology);
+        }
+
+        SaveCurrentProfile();
+        RefreshAiPredictions();
+        LastSmuActionBanner = $"Predizioni RyzenPilot AI applicate e salvate in '{SelectedProfile.Name}'.";
+        AppendLog($"[RyzenPilot AI] {LastSmuActionBanner}");
+    }
+
+    public async Task<(bool Success, string Message)> SyncCloudFleetAsync()
+    {
+        CloudStatusText = "Connessione al Cloud Fleet in corso...";
+        var res = await _cloudFleet.DownloadAndMergeFleetPriorsAsync(_mlEngine);
+        CloudStatusText = res.Message;
+        RefreshAiPredictions();
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Cloud Fleet] {res.Message}");
+        return (res.Success, res.Message);
+    }
+
+    public async Task<(bool Success, string Message)> UploadToCloudFleetAsync()
+    {
+        var payload = BuildAnonymousSubmission();
+        var res = await _cloudFleet.UploadAnonymousSessionAsync(
+            payload, CloudCollectorUrl, _profileService.ProfilesDirectory);
+        CloudStatusText = res.Message;
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Cloud Fleet] {res.Message}");
+        return res;
+    }
+
+    private AnonymousFleetSubmission BuildAnonymousSubmission()
+    {
+        var coMap = new Dictionary<int, int>();
+        var peakMap = new Dictionary<int, int>();
+        foreach (var c in Cores)
+        {
+            coMap[c.CoreIndex] = c.CurveOptimizerOffset;
+            if (c.MeasuredMaxBoostMHz > 100)
+            {
+                peakMap[c.CoreIndex] = (int)Math.Round(c.MeasuredMaxBoostMHz);
+            }
+        }
+
+        return new AnonymousFleetSubmission
+        {
+            CpuModel = SiliconMlEngine.ExtractCpuModelKey(Topology.ProcessorName),
+            Generation = Safety.Codename,
+            IsX3D = Safety.IsX3D,
+            PhysicalCores = Topology.PhysicalCores,
+            StablePerCoreCo = coMap,
+            MeasuredPerCorePeakMHz = peakMap,
+            StableAllCoreMHz = ActiveManualFreqMHz,
+            StableVoltageV = ActiveManualVoltageV,
+            WheaCount = RecentWheaCount,
+            BenchmarkSc = LatestSingleCoreScore,
+            BenchmarkMc = LatestMultiCoreScore,
+            AppVersion = "4.0.0",
+            TimestampUtc = DateTime.UtcNow
+        };
     }
 
     public async Task StartBenchmarkAsync()
@@ -1286,6 +1530,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 core.DiagnosticState = CoreDiagnosticState.Unstable;
                 core.StatusNote = decision.Explanation;
             }
+
+            // Online ML training: observe every CO test outcome live!
+            _mlEngine.ObserveCoreTest(
+                Topology,
+                core.CoreIndex,
+                testedCo: core.CurveOptimizerOffset,
+                freqMHz: (int)Math.Round(core.CurrentClockMHz > 500 ? core.CurrentClockMHz : Safety.DefaultAllCoreFreqMHz),
+                voltV: ActiveManualVoltageV,
+                passed: result.Passed,
+                hadWhea: result.DetectedWheaEvents.Count > 0);
+            RefreshAiPredictions();
         });
     }
 
@@ -1340,6 +1595,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _benchmarkCts?.Dispose();
         _allCoreTuneCts?.Cancel();
         _allCoreTuneCts?.Dispose();
+        _perCoreOcCts?.Cancel();
+        _perCoreOcCts?.Dispose();
         _telemetryService.Dispose();
         _smuBridge.Dispose();
     }

@@ -11,6 +11,8 @@ public sealed class AppSettings
     public bool HybridOcAutoStart { get; set; }
     public bool PendingApplyGuard { get; set; }
     public DateTime? LastAutoApplyUtc { get; set; }
+    public bool CloudFleetOptIn { get; set; }
+    public string CloudCollectorUrl { get; set; } = string.Empty;
 }
 
 /// <summary>

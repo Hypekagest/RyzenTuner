@@ -120,6 +120,13 @@ public partial class MainWindow : Window
 
     private void StopAllCoreAutoTune_Click(object sender, RoutedEventArgs e) => _vm.StopAllCoreAutoTune();
 
+    private async void StartPerCoreGamingOc_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.StartPerCoreGamingOcAsync();
+    }
+
+    private void StopPerCoreGamingOc_Click(object sender, RoutedEventArgs e) => _vm.StopPerCoreGamingOc();
+
     private void ApplyRecommendedCo_Click(object sender, RoutedEventArgs e) => _vm.ApplyRecommendedCoToProfile();
 
     private void BrowseExternalTool_Click(object sender, RoutedEventArgs e)
@@ -269,6 +276,40 @@ public partial class MainWindow : Window
     {
         try { Process.Start(new ProcessStartInfo { FileName = "https://github.com/Hypekagest/RyzenTuner", UseShellExecute = true }); }
         catch { }
+    }
+
+    private void ApplyAiPredictions_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ApplyAiPredictionsToProfile();
+        MessageBox.Show("Predizioni RyzenPilot AI applicate e salvate nel profilo attivo.", "RyzenPilot AI", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private async void SyncCloudFleet_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn) btn.IsEnabled = false;
+        try
+        {
+            var (_, msg) = await _vm.SyncCloudFleetAsync();
+            MessageBox.Show(msg, "RyzenPilot Cloud Fleet", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally
+        {
+            if (sender is Button b) b.IsEnabled = true;
+        }
+    }
+
+    private async void UploadCloudFleet_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn) btn.IsEnabled = false;
+        try
+        {
+            var (_, msg) = await _vm.UploadToCloudFleetAsync();
+            MessageBox.Show(msg, "RyzenPilot Cloud Fleet", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally
+        {
+            if (sender is Button b) b.IsEnabled = true;
+        }
     }
 
     private void OpenModulesFolder_Click(object sender, RoutedEventArgs e)

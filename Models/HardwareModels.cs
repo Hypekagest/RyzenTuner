@@ -343,6 +343,9 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
     private string _qualityBadge = "Da analizzare";
     private int _wheaCount;
     private bool _hasConverged;
+    private double _measuredMaxBoostMHz;
+    private int _aiPredictedCo;
+    private double _aiWheaRiskPercent;
 
     public int CoreIndex { get; init; }
     public int CcdIndex { get; init; }
@@ -467,6 +470,30 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
         set { if (_wheaCount != value) { _wheaCount = value; OnPropertyChanged(); } }
     }
 
+    public double MeasuredMaxBoostMHz
+    {
+        get => _measuredMaxBoostMHz;
+        set { if (Math.Abs(_measuredMaxBoostMHz - value) > 0.5) { _measuredMaxBoostMHz = value; OnPropertyChanged(); OnPropertyChanged(nameof(MeasuredMaxBoostDisplay)); } }
+    }
+
+    public string MeasuredMaxBoostDisplay => MeasuredMaxBoostMHz > 100 ? $"{MeasuredMaxBoostMHz:F0} MHz" : "-";
+
+    public int AiPredictedCo
+    {
+        get => _aiPredictedCo;
+        set { if (_aiPredictedCo != value) { _aiPredictedCo = value; OnPropertyChanged(); OnPropertyChanged(nameof(AiPredictedCoDisplay)); } }
+    }
+
+    public string AiPredictedCoDisplay => AiPredictedCo == 0 ? "0" : (AiPredictedCo > 0 ? $"+{AiPredictedCo}" : AiPredictedCo.ToString());
+
+    public double AiWheaRiskPercent
+    {
+        get => _aiWheaRiskPercent;
+        set { if (Math.Abs(_aiWheaRiskPercent - value) > 0.1) { _aiWheaRiskPercent = value; OnPropertyChanged(); OnPropertyChanged(nameof(AiWheaRiskDisplay)); } }
+    }
+
+    public string AiWheaRiskDisplay => $"{AiWheaRiskPercent:F1}%";
+
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? name = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -515,6 +542,9 @@ public sealed class TuningProfile
 
     // Per-core Curve Optimizer offsets (indexed by physical core)
     public Dictionary<int, int> PerCoreCoOffsets { get; set; } = new();
+
+    // Per-core measured peak stable frequencies (MHz) from Per-Core Gaming OC Auto-Tuner
+    public Dictionary<int, int> PerCoreMaxFreqMHz { get; set; } = new();
 }
 
 public sealed class WheaEventEntry

@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v3.6.0 © Hypekagest — Zen 3 / Zen 4 / Zen 5 Control Center"
+        Title="RyzenTuner v4.0.0 © Hypekagest — RyzenPilot AI &amp; OC Control Center"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -33,7 +33,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v3.6.0 • Zen 2 / 3 / 4 / 5" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v4.0.0 • RyzenPilot AI" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#112C22" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -58,6 +58,7 @@
                     <RadioButton Content="📈  Benchmark &amp; Grafici" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="3" Checked="NavItem_Checked" />
                     <RadioButton Content="🛠  BIOS &amp; Profili" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="4" Checked="NavItem_Checked" />
                     <RadioButton Content="🛡  PawnIO, Power &amp; WHEA" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="5" Checked="NavItem_Checked" />
+                    <RadioButton Content="🧠  RyzenPilot AI &amp; Cloud" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="7" Checked="NavItem_Checked" />
                     <RadioButton Content="©   Hypekagest" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="6" Checked="NavItem_Checked" />
                 </StackPanel>
             </DockPanel>
@@ -470,8 +471,35 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Mode 2: Per-Core Max Clock & Auto Gaming Profile Builder (works on 7800X3D/5800X3D too!) -->
+                            <Border Background="#111622" BorderBrush="#22D3EE" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="2. MODALITÀ GAMING: MAX CLOCK PER-CORE &amp; PROFILO AUTO" FontSize="13" FontWeight="ExtraBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock Text="Testa ogni singolo core in GamingSim, misura il Max Boost reale, calibra il Curve Optimizer con l'AI e salva in automatico il profilo 'Gaming OC Auto' (attivo anche su 7800X3D / 5800X3D)."
+                                               TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="65" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Sec/Core:" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="13" />
+                                        <TextBox Grid.Column="1" Text="{Binding PerCoreGamingSeconds, UpdateSourceTrigger=PropertyChanged}" />
+                                        <Button Grid.Column="3" Content="🎮  CREA PROFILO GAMING OC AUTO" Style="{StaticResource PrimaryButton}" FontSize="13" FontWeight="Bold" IsEnabled="{Binding CanStartPerCoreGamingOc}" Click="StartPerCoreGamingOc_Click" />
+                                        <Button Grid.Column="5" Content="Stop" Style="{StaticResource DangerButton}" IsEnabled="{Binding IsPerCoreGamingOcRunning}" Click="StopPerCoreGamingOc_Click" />
+                                    </Grid>
+
+                                    <TextBlock Text="{Binding PerCoreGamingOcStatus}" FontSize="12" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" Margin="0,2,0,6" />
+                                    <ProgressBar Value="{Binding PerCoreGamingOcProgress}" Maximum="100" Height="10" Foreground="{StaticResource AccentCyan}" Background="#0B0F17" BorderBrush="{StaticResource BorderSubtle}" />
+                                </StackPanel>
+                            </Border>
+
                             <!-- Manual Fine-Tune Sliders (automatically filled by Auto-Tuner) -->
-                            <TextBlock Text="2. TARGET ALL-CORE ATTIVO (AGGIORNATO DALL'AUTO-TUNER)" FontSize="13" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,8" />
+                            <TextBlock Text="3. TARGET ALL-CORE ATTIVO (AGGIORNATO DALL'AUTO-TUNER)" FontSize="13" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,8" />
 
                             <DockPanel Margin="0,0,0,2">
                                 <TextBlock Text="Frequenza Target All-Core / P2" FontSize="13.5" />
@@ -760,7 +788,7 @@
                 <Border Style="{StaticResource CardBorder}" HorizontalAlignment="Center" VerticalAlignment="Center" Width="760" Padding="28">
                     <StackPanel HorizontalAlignment="Center">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="96" Height="96" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,0,14" />
-                        <TextBlock Text="RYZENTUNER v3.6.0" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
+                        <TextBlock Text="RYZENTUNER v4.0.0" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
                         <Border Background="#211D22" BorderBrush="{StaticResource AccentOrange}" BorderThickness="1.5" CornerRadius="16" Padding="18,6" HorizontalAlignment="Center" Margin="0,8,0,14">
                             <TextBlock Text="Creato e sviluppato da Hypekagest © 2026" FontSize="15" FontWeight="ExtraBold" Foreground="{StaticResource TextPrimary}" />
                         </Border>
@@ -780,6 +808,101 @@
                         </StackPanel>
                     </StackPanel>
                 </Border>
+            </Grid>
+
+            <!-- ========================================================= -->
+            <!-- VIEW 7: RYZENPILOT AI (ONLINE ML + CLOUD FLEET AUTOPILOT) -->
+            <!-- ========================================================= -->
+            <Grid Grid.Row="2" Visibility="{Binding IsAiCloudView, Converter={StaticResource BoolToVis}}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- AI KPI Strip -->
+                <UniformGrid Grid.Row="0" Columns="4" Margin="0,0,0,10">
+                    <Border Style="{StaticResource CardBorder}" Margin="0,0,6,0">
+                        <StackPanel>
+                            <TextBlock Text="SILICON QUALITY SCORE" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="{Binding SiliconScore, StringFormat={}{0} / 100}" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentOrange}" />
+                            <TextBlock Text="{Binding SiliconTierLabel}" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource AccentCyan}" />
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Margin="3,0,3,0">
+                        <StackPanel>
+                            <TextBlock Text="CAMPIONI ML LOCALI" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="{Binding LocalMlSamples}" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentGreen}" />
+                            <TextBlock Text="Appresi dai tuoi test" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Margin="3,0,3,0">
+                        <StackPanel>
+                            <TextBlock Text="CAMPIONI CLOUD FLEET" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="{Binding CloudFleetSamples, StringFormat={}{0:N0}}" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentCyan}" />
+                            <TextBlock Text="Dati Bayesiani globali" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Margin="6,0,0,0">
+                        <StackPanel>
+                            <TextBlock Text="RISCHIO WHEA STIMATO (AI)" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="{Binding AverageAiWheaRisk, StringFormat={}{0:F1}%}" FontSize="24" FontWeight="ExtraBold" Foreground="{StaticResource AccentAmber}" />
+                            <TextBlock Text="Regressione Logistica SGD" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                        </StackPanel>
+                    </Border>
+                </UniformGrid>
+
+                <!-- Cloud Fleet Controls -->
+                <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                            <TextBlock Text="RYZENPILOT AI &amp; CLOUD FLEET AUTOPILOT (100% ANONIMO)" FontSize="14" FontWeight="ExtraBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                            <TextBlock Text="{Binding CloudStatusText}" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                            <CheckBox Content="Condividi automaticamente risultati anonimi dopo ogni sessione (Opt-In)" IsChecked="{Binding CloudFleetOptIn}" Margin="0,0,0,6" />
+                            <DockPanel>
+                                <TextBlock Text="Cloud Collector URL (opzionale HTTPS):" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <TextBox Text="{Binding CloudCollectorUrl, UpdateSourceTrigger=PropertyChanged}" FontSize="12" ToolTip="Lascia vuoto per salvare il pacchetto anonimo localmente o inserisci l'URL del tuo Cloudflare Worker" />
+                            </DockPanel>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Width="255">
+                            <Button Content="🎯 Applica Predizioni AI al Profilo" Style="{StaticResource PrimaryButton}" Click="ApplyAiPredictions_Click" Margin="0,0,0,6" />
+                            <Button Content="☁ Scarica Priors Cloud Fleet" Style="{StaticResource SecondaryButton}" Click="SyncCloudFleet_Click" Margin="0,0,0,6" />
+                            <Button Content="⬆ Carica / Esporta Sessione Anonima" Style="{StaticResource SecondaryButton}" Click="UploadCloudFleet_Click" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Bottom Split: Core AI Predictions Table + Anonymized JSON Preview -->
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.25*" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource CardBorder}" Padding="0">
+                        <DataGrid ItemsSource="{Binding Cores}" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Core" Binding="{Binding CoreTitle}" Width="80" />
+                                <DataGridTextColumn Header="CO Predetto AI" Binding="{Binding AiPredictedCoDisplay}" Width="115" />
+                                <DataGridTextColumn Header="Max Boost Rilevato" Binding="{Binding MeasuredMaxBoostDisplay}" Width="135" />
+                                <DataGridTextColumn Header="Rischio WHEA" Binding="{Binding AiWheaRiskDisplay}" Width="110" />
+                                <DataGridTextColumn Header="Qualità" Binding="{Binding QualityBadge}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
+
+                    <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="ANTEPRIMA TELEMETRIA ANONIMA (ZERO DATI PERSONALI)" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
+                            <TextBox Text="{Binding AnonymousPayloadPreview, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" />
+                        </DockPanel>
+                    </Border>
+                </Grid>
             </Grid>
 
             <!-- BOTTOM STATUS BANNER -->

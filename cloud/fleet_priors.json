@@ -1,0 +1,20 @@
+{
+  "SchemaVersion": "1.0",
+  "UpdatedAtUtc": "2026-12-15T19:00:00Z",
+  "Models": [
+    { "CpuKey": "5600", "SampleCount": 180, "MeanStableCo": -20.0, "StdDevCo": 5.5, "MeanAllCoreMHz": 4450, "MeanGamingPeakMHz": 4650, "MeanVoltageV": 1.185, "MeanBenchSc": 98000, "MeanBenchMc": 1080000 },
+    { "CpuKey": "5600X", "SampleCount": 210, "MeanStableCo": -22.0, "StdDevCo": 5.5, "MeanAllCoreMHz": 4600, "MeanGamingPeakMHz": 4800, "MeanVoltageV": 1.200, "MeanBenchSc": 101000, "MeanBenchMc": 1120000 },
+    { "CpuKey": "5800X", "SampleCount": 160, "MeanStableCo": -18.0, "StdDevCo": 6.0, "MeanAllCoreMHz": 4550, "MeanGamingPeakMHz": 4850, "MeanVoltageV": 1.215, "MeanBenchSc": 103000, "MeanBenchMc": 1460000 },
+    { "CpuKey": "5800X3D", "SampleCount": 240, "MeanStableCo": -26.0, "StdDevCo": 4.5, "MeanAllCoreMHz": 4450, "MeanGamingPeakMHz": 4550, "MeanVoltageV": 1.140, "MeanBenchSc": 96000, "MeanBenchMc": 1390000 },
+    { "CpuKey": "5900X", "SampleCount": 110, "MeanStableCo": -17.0, "StdDevCo": 6.0, "MeanAllCoreMHz": 4500, "MeanGamingPeakMHz": 4900, "MeanVoltageV": 1.210, "MeanBenchSc": 104000, "MeanBenchMc": 2150000 },
+    { "CpuKey": "5950X", "SampleCount": 90, "MeanStableCo": -16.0, "StdDevCo": 6.0, "MeanAllCoreMHz": 4450, "MeanGamingPeakMHz": 4950, "MeanVoltageV": 1.205, "MeanBenchSc": 106000, "MeanBenchMc": 2820000 },
+    { "CpuKey": "7600X", "SampleCount": 130, "MeanStableCo": -22.0, "StdDevCo": 5.5, "MeanAllCoreMHz": 5150, "MeanGamingPeakMHz": 5450, "MeanVoltageV": 1.180, "MeanBenchSc": 134000, "MeanBenchMc": 1520000 },
+    { "CpuKey": "7700X", "SampleCount": 95, "MeanStableCo": -21.0, "StdDevCo": 5.5, "MeanAllCoreMHz": 5150, "MeanGamingPeakMHz": 5500, "MeanVoltageV": 1.185, "MeanBenchSc": 136000, "MeanBenchMc": 1980000 },
+    { "CpuKey": "7800X3D", "SampleCount": 320, "MeanStableCo": -24.0, "StdDevCo": 5.0, "MeanAllCoreMHz": 4850, "MeanGamingPeakMHz": 5050, "MeanVoltageV": 1.095, "MeanBenchSc": 124000, "MeanBenchMc": 1820000 },
+    { "CpuKey": "7950X", "SampleCount": 80, "MeanStableCo": -18.0, "StdDevCo": 6.0, "MeanAllCoreMHz": 5200, "MeanGamingPeakMHz": 5650, "MeanVoltageV": 1.190, "MeanBenchSc": 141000, "MeanBenchMc": 3950000 },
+    { "CpuKey": "9600X", "SampleCount": 75, "MeanStableCo": -24.0, "StdDevCo": 6.0, "MeanAllCoreMHz": 5250, "MeanGamingPeakMHz": 5500, "MeanVoltageV": 1.155, "MeanBenchSc": 152000, "MeanBenchMc": 1740000 },
+    { "CpuKey": "9700X", "SampleCount": 85, "MeanStableCo": -23.0, "StdDevCo": 6.0, "MeanAllCoreMHz": 5250, "MeanGamingPeakMHz": 5550, "MeanVoltageV": 1.160, "MeanBenchSc": 155000, "MeanBenchMc": 2320000 },
+    { "CpuKey": "9800X3D", "SampleCount": 260, "MeanStableCo": -25.0, "StdDevCo": 5.5, "MeanAllCoreMHz": 5150, "MeanGamingPeakMHz": 5325, "MeanVoltageV": 1.145, "MeanBenchSc": 149000, "MeanBenchMc": 2250000 },
+    { "CpuKey": "9950X", "SampleCount": 65, "MeanStableCo": -20.0, "StdDevCo": 6.0, "MeanAllCoreMHz": 5300, "MeanGamingPeakMHz": 5700, "MeanVoltageV": 1.175, "MeanBenchSc": 161000, "MeanBenchMc": 4620000 }
+  ]
+}

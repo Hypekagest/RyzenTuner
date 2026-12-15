@@ -11,8 +11,8 @@ public sealed class AppSettings
     public bool HybridOcAutoStart { get; set; }
     public bool PendingApplyGuard { get; set; }
     public DateTime? LastAutoApplyUtc { get; set; }
-    public bool CloudFleetOptIn { get; set; }
-    public string CloudCollectorUrl { get; set; } = string.Empty;
+    public bool CloudFleetOptIn { get; set; } = true;
+    public string CloudCollectorUrl { get; set; } = CloudFleetService.DefaultCollectorUrl;
 }
 
 /// <summary>
@@ -41,6 +41,10 @@ public sealed class AppSettingsService
                 var settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
                 if (settings != null)
                 {
+                    if (string.IsNullOrWhiteSpace(settings.CloudCollectorUrl))
+                    {
+                        settings.CloudCollectorUrl = CloudFleetService.DefaultCollectorUrl;
+                    }
                     return settings;
                 }
             }

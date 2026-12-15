@@ -25,7 +25,7 @@ public sealed class AnonymousFleetSubmission
     public int WheaCount { get; set; }
     public int BenchmarkSc { get; set; }
     public int BenchmarkMc { get; set; }
-    public string AppVersion { get; set; } = "4.0.2";
+    public string AppVersion { get; set; } = "4.0.3";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -36,6 +36,9 @@ public sealed class AnonymousFleetSubmission
 /// </summary>
 public sealed class CloudFleetService
 {
+    public const string DefaultCollectorUrl =
+        "https://bold-lake-684b.andrea-sponchiado95.workers.dev";
+
     public const string DefaultPriorsUrl =
         "https://raw.githubusercontent.com/Hypekagest/RyzenTuner/main/cloud/fleet_priors.json";
 

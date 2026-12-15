@@ -255,7 +255,7 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v4.1.1 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine("  RYZENTUNER v4.2.0 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
         sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");
@@ -427,6 +427,85 @@ public sealed class ProfileService
         string trimmed = name.Trim();
         return trimmed.StartsWith("Auto-Tuner Profile", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("Gaming OC Auto", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public List<ProfileTableRow> LoadProfilesTable(int physicalCoreCount, RyzenSafetyEnvelope safety)
+    {
+        string path = Path.Combine(ProfilesDirectory, "_profiles_table.json");
+        try
+        {
+            if (File.Exists(path))
+            {
+                string json = File.ReadAllText(path);
+                var loaded = JsonSerializer.Deserialize<List<ProfileTableRow>>(json, JsonOptions);
+                if (loaded != null && loaded.Count > 0)
+                {
+                    foreach (var row in loaded)
+                    {
+                        for (int i = 0; i < Math.Max(1, physicalCoreCount); i++)
+                        {
+                            if (!row.PerCoreCo.ContainsKey(i)) row.PerCoreCo[i] = 0;
+                        }
+                        if (row.IsManualOcRow && !safety.SupportsManualAllCoreOc)
+                        {
+                            row.Enabled = false;
+                        }
+                    }
+                    return loaded;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to clean defaults
+        }
+
+        var defaults = CreateDefaultProfilesTable(physicalCoreCount, safety);
+        SaveProfilesTable(defaults);
+        return defaults;
+    }
+
+    public void SaveProfilesTable(IEnumerable<ProfileTableRow> rows)
+    {
+        try
+        {
+            Directory.CreateDirectory(ProfilesDirectory);
+            string path = Path.Combine(ProfilesDirectory, "_profiles_table.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(rows.ToList(), JsonOptions));
+        }
+        catch
+        {
+            // Ignore transient disk write failures
+        }
+    }
+
+    public static List<ProfileTableRow> CreateDefaultProfilesTable(int physicalCoreCount, RyzenSafetyEnvelope env)
+    {
+        Dictionary<int, int> UniformCo(int val)
+        {
+            int clamped = env.ClampCo(val);
+            var d = new Dictionary<int, int>();
+            for (int i = 0; i < Math.Max(1, physicalCoreCount); i++) d[i] = clamped;
+            return d;
+        }
+
+        int baseMv = (int)Math.Round(env.DefaultAllCoreVoltageV * 1000.0);
+        int peakFreq = env.ClampFrequencyMHz(env.DefaultAllCoreFreqMHz + 200);
+        int midFreq = env.ClampFrequencyMHz(env.DefaultAllCoreFreqMHz + 100);
+        int avxFreq = env.ClampFrequencyMHz(env.DefaultAllCoreFreqMHz - 100);
+        int thm = Math.Min(85, env.DefaultThermalAbortC);
+
+        return new List<ProfileTableRow>
+        {
+            new() { Name = "1T-4T", Enabled = true, VidMv = Math.Min(1325, baseMv + 95), TargetFreqMHz = peakFreq, Dynamic = true, ThermalLimitC = thm, PptWatts = env.DefaultPptW, TdcAmps = env.DefaultTdcA, EdcAmps = env.DefaultEdcA, PerCoreCo = UniformCo(-15) },
+            new() { Name = "5T-8T", Enabled = true, VidMv = Math.Min(1275, baseMv + 50), TargetFreqMHz = midFreq, Dynamic = true, ThermalLimitC = thm, PptWatts = env.DefaultPptW, TdcAmps = env.DefaultTdcA, EdcAmps = env.DefaultEdcA, PerCoreCo = UniformCo(-18) },
+            new() { Name = "9T-16T", Enabled = true, VidMv = baseMv + 15, TargetFreqMHz = env.DefaultAllCoreFreqMHz, Dynamic = true, ThermalLimitC = thm, PptWatts = env.ClampPpt((int)Math.Round(env.DefaultPptW * 1.15)), TdcAmps = env.ClampTdc((int)Math.Round(env.DefaultTdcA * 1.10)), EdcAmps = env.ClampEdc((int)Math.Round(env.DefaultEdcA * 1.15)), PerCoreCo = UniformCo(-20) },
+            new() { Name = "ALL (GAME)", Enabled = true, VidMv = baseMv + 40, TargetFreqMHz = midFreq, Dynamic = true, ThermalLimitC = thm, PptWatts = env.ClampPpt((int)Math.Round(env.DefaultPptW * 1.15)), TdcAmps = env.ClampTdc((int)Math.Round(env.DefaultTdcA * 1.10)), EdcAmps = env.ClampEdc((int)Math.Round(env.DefaultEdcA * 1.15)), PerCoreCo = UniformCo(-20) },
+            new() { Name = "ALL (AVX2)", Enabled = true, VidMv = Math.Max(1000, baseMv - 80), TargetFreqMHz = avxFreq, Dynamic = true, ThermalLimitC = Math.Max(75, thm - 5), PptWatts = env.DefaultPptW, TdcAmps = env.DefaultTdcA, EdcAmps = env.DefaultEdcA, PerCoreCo = UniformCo(-15) },
+            new() { Name = "CUSTOM #1", Enabled = true, VidMv = Math.Max(1050, baseMv - 40), TargetFreqMHz = env.DefaultAllCoreFreqMHz, Dynamic = true, ThermalLimitC = thm, PptWatts = env.DefaultPptW, TdcAmps = env.DefaultTdcA, EdcAmps = env.DefaultEdcA, PerCoreCo = UniformCo(-15) },
+            new() { Name = "CUSTOM #2", Enabled = true, VidMv = Math.Max(1050, baseMv - 40), TargetFreqMHz = env.DefaultAllCoreFreqMHz, Dynamic = true, ThermalLimitC = thm, PptWatts = env.DefaultPptW, TdcAmps = env.DefaultTdcA, EdcAmps = env.DefaultEdcA, PerCoreCo = UniformCo(-10) },
+            new() { Name = "MANUAL OC", Enabled = false, VidMv = baseMv, TargetFreqMHz = env.DefaultAllCoreFreqMHz, Dynamic = false, ThermalLimitC = env.DefaultThermalAbortC, PptWatts = env.DefaultPptW, TdcAmps = env.DefaultTdcA, EdcAmps = env.DefaultEdcA, IsManualOcRow = true, PerCoreCo = UniformCo(0) }
+        };
     }
 
     private static string SanitizeFileName(string name)

@@ -561,6 +561,81 @@ public sealed class AutoTunerProfileCardItem
     public string ActionButtonText => IsActive ? "✓ Attivo" : "⚡ Attiva";
 }
 
+/// <summary>
+/// Dynamic workload/custom profile row displayed in the Control Center Profiles Table
+/// (1T-4T, 5T-8T, 9T-16T, ALL (GAME), ALL (AVX2), AUTO-TUNER, CUSTOM #1/#2, MANUAL OC).
+/// Persisted automatically in %LocalAppData%\RyzenTuner\Profiles\_profiles_table.json.
+/// </summary>
+public sealed class ProfileTableRow : INotifyPropertyChanged
+{
+    private string _name = string.Empty;
+    private bool _enabled = true;
+    private int _vidMv = 1180;
+    private int _targetFreqMHz = 4450;
+    private bool _dynamic = true;
+    private int _thermalLimitC = 85;
+    private int _pptWatts = 142;
+    private int _tdcAmps = 95;
+    private int _edcAmps = 140;
+    private int _pboScalar = 1;
+    private bool _isActive;
+    private bool _isManualOcRow;
+    private Dictionary<int, int> _perCoreCo = new();
+    private DateTime _updatedAtUtc = DateTime.UtcNow;
+
+    public string Name { get => _name; set { if (_name != value) { _name = value; OnPropertyChanged(); } } }
+    public bool Enabled { get => _enabled; set { if (_enabled != value) { _enabled = value; OnPropertyChanged(); } } }
+    public int VidMv { get => _vidMv; set { if (_vidMv != value) { _vidMv = Math.Clamp(value, 850, 1400); OnPropertyChanged(); OnPropertyChanged(nameof(VidColorHex)); } } }
+    public int TargetFreqMHz { get => _targetFreqMHz; set { if (_targetFreqMHz != value) { _targetFreqMHz = Math.Clamp(value, 2500, 6200); OnPropertyChanged(); } } }
+    public bool Dynamic { get => _dynamic; set { if (_dynamic != value) { _dynamic = value; OnPropertyChanged(); } } }
+    public int ThermalLimitC { get => _thermalLimitC; set { if (_thermalLimitC != value) { _thermalLimitC = Math.Clamp(value, 60, 95); OnPropertyChanged(); } } }
+    public int PptWatts { get => _pptWatts; set { if (_pptWatts != value) { _pptWatts = value; OnPropertyChanged(); } } }
+    public int TdcAmps { get => _tdcAmps; set { if (_tdcAmps != value) { _tdcAmps = value; OnPropertyChanged(); } } }
+    public int EdcAmps { get => _edcAmps; set { if (_edcAmps != value) { _edcAmps = value; OnPropertyChanged(); } } }
+    public int PboScalar { get => _pboScalar; set { if (_pboScalar != value) { _pboScalar = Math.Clamp(value, 1, 10); OnPropertyChanged(); } } }
+    public bool IsManualOcRow { get => _isManualOcRow; set { if (_isManualOcRow != value) { _isManualOcRow = value; OnPropertyChanged(); } } }
+    public DateTime UpdatedAtUtc { get => _updatedAtUtc; set { _updatedAtUtc = value; OnPropertyChanged(); } }
+
+    public Dictionary<int, int> PerCoreCo
+    {
+        get => _perCoreCo;
+        set { _perCoreCo = value ?? new(); OnPropertyChanged(); OnPropertyChanged(nameof(CoAvgDisplay)); }
+    }
+
+    public bool IsActive
+    {
+        get => _isActive;
+        set
+        {
+            if (_isActive != value)
+            {
+                _isActive = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(ActionButtonText));
+                OnPropertyChanged(nameof(NameColorHex));
+            }
+        }
+    }
+
+    public string CoAvgDisplay => _perCoreCo.Count > 0
+        ? $"{_perCoreCo.Values.Average():+0.#;-0.#;0}"
+        : "0";
+
+    public string VidColorHex => _vidMv switch
+    {
+        <= 1150 => "#43C481",
+        <= 1240 => "#E5A93C",
+        _ => "#E05D66"
+    };
+
+    public string NameColorHex => _isActive ? "#43C481" : "#E4E7EC";
+    public string ActionButtonText => _isActive ? "✓" : "⚡";
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? prop = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
+}
+
 public sealed class WheaEventEntry
 {
     public DateTime Timestamp { get; init; }

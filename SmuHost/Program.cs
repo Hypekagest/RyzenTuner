@@ -192,12 +192,22 @@ namespace RyzenTuner.SmuHost
             uint pptW = uint.Parse(parts[1], CultureInfo.InvariantCulture);
             uint tdcA = uint.Parse(parts[2], CultureInfo.InvariantCulture);
             uint edcA = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint tctlMaxC = parts.Length >= 5 ? uint.Parse(parts[4], CultureInfo.InvariantCulture) : 0u;
+            uint pboScalar = parts.Length >= 6 ? uint.Parse(parts[5], CultureInfo.InvariantCulture) : 0u;
+            uint fmaxMHz = parts.Length >= 7 ? uint.Parse(parts[6], CultureInfo.InvariantCulture) : 0u;
+
+            // Exit any manual/Ryzen Master fixed OC mode first so PBO2 limits take full control
+            InvokeOptional("DisableOcMode");
 
             bool okPpt = InvokeSmuStatusUint("SetPPTLimit", pptW * 1000u);
             bool okTdc = InvokeSmuStatusUint("SetTDCVDDLimit", tdcA * 1000u);
             bool okEdc = InvokeSmuStatusUint("SetEDCVDDLimit", edcA * 1000u);
+            bool okThm = tctlMaxC >= 60u && tctlMaxC <= 95u && InvokeSmuStatusUint("SetTctlMax", tctlMaxC);
+            bool okScalar = pboScalar >= 1u && pboScalar <= 10u && InvokeSmuStatusUint("SetPBOScalar", pboScalar * 100u);
+            bool okFmax = fmaxMHz >= 2500u && fmaxMHz <= 6200u && InvokeBoolUint("SetFMax", fmaxMHz);
 
-            WriteLine("OK|" + (okPpt ? "1" : "0") + "|" + (okTdc ? "1" : "0") + "|" + (okEdc ? "1" : "0"));
+            WriteLine("OK|" + (okPpt ? "1" : "0") + "|" + (okTdc ? "1" : "0") + "|" + (okEdc ? "1" : "0") +
+                      "|" + (okThm ? "1" : "0") + "|" + (okScalar ? "1" : "0") + "|" + (okFmax ? "1" : "0"));
         }
 
         private static void HandleCo(string[] parts)

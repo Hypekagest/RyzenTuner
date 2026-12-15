@@ -141,14 +141,24 @@ public sealed class RyzenSmuBridge : IDisposable
     }
 
     /// <summary>
-    /// Safely applies PBO2 limits clamped strictly within RyzenSafetyEnvelope.
+    /// Safely applies full PBO2 override (DisableOcMode + PPT/TDC/EDC + Tctl Thermal Limit + PBO Scalar + optional FMax)
+    /// clamped strictly within RyzenSafetyEnvelope, overriding prior BIOS or Ryzen Master runtime limits.
     /// </summary>
-    public SmuApplyResult ApplyPboLimits(int pptW, int tdcA, int edcA)
+    public SmuApplyResult ApplyPboLimits(
+        int pptW,
+        int tdcA,
+        int edcA,
+        int thermalLimitC = 0,
+        int pboScalar = 1,
+        int targetFmaxMHz = 0)
     {
         var env = _topology.SafetyEnvelope;
         int safePpt = env.ClampPpt(pptW);
         int safeTdc = env.ClampTdc(tdcA);
         int safeEdc = env.ClampEdc(edcA);
+        int safeThm = thermalLimitC > 0 ? Math.Clamp(thermalLimitC, 60, env.HardMaxThermalC) : 0;
+        int safeScalar = Math.Clamp(pboScalar, 1, 10);
+        int safeFmax = targetFmaxMHz > 0 ? Math.Clamp(targetFmaxMHz, env.MinManualFreqMHz, env.HardMaxManualFreqMHz + 200) : 0;
 
         if (!LiveSmuWriteReady)
         {
@@ -156,23 +166,31 @@ public sealed class RyzenSmuBridge : IDisposable
             {
                 Success = true,
                 SimulatedOnly = true,
-                Message = $"Profilo PBO2 validato (PPT {safePpt}W, TDC {safeTdc}A, EDC {safeEdc}A). {StatusSummary}"
+                Message = $"Profilo PBO2 validato (PPT {safePpt}W, TDC {safeTdc}A, EDC {safeEdc}A{(safeThm > 0 ? $", THM {safeThm}°C" : "")}). {StatusSummary}"
             };
         }
 
-        string? resp = SendCommand($"PBO|{safePpt}|{safeTdc}|{safeEdc}");
+        string? resp = SendCommand($"PBO|{safePpt}|{safeTdc}|{safeEdc}|{safeThm}|{safeScalar}|{safeFmax}");
         if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
         {
             string[] parts = resp.Split('|');
             bool okPpt = parts.Length > 1 && parts[1] == "1";
             bool okTdc = parts.Length > 2 && parts[2] == "1";
             bool okEdc = parts.Length > 3 && parts[3] == "1";
+            bool okThm = parts.Length > 4 && parts[4] == "1";
+            bool okScalar = parts.Length > 5 && parts[5] == "1";
+            bool okFmax = parts.Length > 6 && parts[6] == "1";
+
+            string extras = string.Empty;
+            if (okThm) extras += $", THM={safeThm}°C";
+            if (okScalar) extras += $", Scalar={safeScalar}x";
+            if (okFmax) extras += $", FMax={safeFmax}MHz";
 
             return new SmuApplyResult
             {
-                Success = okPpt || okTdc || okEdc,
+                Success = okPpt || okTdc || okEdc || okThm || okScalar || okFmax,
                 SimulatedOnly = false,
-                Message = $"SMU Live applicato: PPT={safePpt}W ({(okPpt ? "OK" : "N/A")}), TDC={safeTdc}A ({(okTdc ? "OK" : "N/A")}), EDC={safeEdc}A ({(okEdc ? "OK" : "N/A")})."
+                Message = $"SMU Live override PBO2 applicato: PPT={safePpt}W ({(okPpt ? "OK" : "N/A")}), TDC={safeTdc}A ({(okTdc ? "OK" : "N/A")}), EDC={safeEdc}A ({(okEdc ? "OK" : "N/A")}){extras}."
             };
         }
 

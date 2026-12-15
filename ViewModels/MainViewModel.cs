@@ -37,6 +37,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private CancellationTokenSource? _allCoreTuneCts;
     private CancellationTokenSource? _perCoreOcCts;
     private TuningProfile? _selectedProfile;
+    private ProfileTableRow? _selectedProfileRow;
     private CoreTelemetry? _selectedCore;
     private WindowsPowerPlan? _selectedPowerPlan;
     private BenchmarkResult? _selectedBenchmark;
@@ -128,6 +129,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public ObservableCollection<CoreTelemetry> Cores { get; } = new();
     public ObservableCollection<TuningProfile> Profiles { get; } = new();
+    public ObservableCollection<ProfileTableRow> ProfilesTable { get; } = new();
     public ObservableCollection<AutoTunerProfileCardItem> AutoTunerProfiles { get; } = new();
     public ObservableCollection<WheaEventEntry> WheaEvents { get; } = new();
     public ObservableCollection<WindowsPowerPlan> PowerPlans { get; } = new();
@@ -296,11 +298,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 RefreshBiosGuidePreview();
                 RaiseProfilePropertyChanges();
                 RefreshAutoTunerProfileCards();
+                SyncActiveRowHighlight();
             }
         }
     }
 
     public CoreTelemetry? SelectedCore { get => _selectedCore; set { _selectedCore = value; OnPropertyChanged(); } }
+    public ProfileTableRow? SelectedProfileRow { get => _selectedProfileRow; set { _selectedProfileRow = value; OnPropertyChanged(); } }
     public WindowsPowerPlan? SelectedPowerPlan { get => _selectedPowerPlan; set { _selectedPowerPlan = value; OnPropertyChanged(); } }
     public BenchmarkResult? SelectedBenchmark { get => _selectedBenchmark; set { _selectedBenchmark = value; OnPropertyChanged(); } }
 
@@ -616,9 +620,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.1.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.2.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
+        InitializeProfilesTable();
         RefreshWheaEvents();
         RefreshAiPredictions();
         RefreshAutoTunerProfileCards();
@@ -735,27 +740,29 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         switch (ActiveMode)
         {
             case OperatingMode.StockEco:
-                res = _smuBridge.ApplyPboLimits(Math.Min(ActivePpt, 88), Math.Min(ActiveTdc, 60), Math.Min(ActiveEdc, 90));
+                res = _smuBridge.ApplyPboLimits(Math.Min(ActivePpt, 88), Math.Min(ActiveTdc, 60), Math.Min(ActiveEdc, 90), ActiveThermalLimit, 1);
                 break;
 
             case OperatingMode.Pbo2CurveOptimizer:
-                var pbo = _smuBridge.ApplyPboLimits(ActivePpt, ActiveTdc, ActiveEdc);
+                var pbo = _smuBridge.ApplyPboLimits(ActivePpt, ActiveTdc, ActiveEdc, ActiveThermalLimit, ActivePboScalar);
                 var co = _smuBridge.ApplyPerCoreCurveOptimizer(SelectedProfile.PerCoreCoOffsets);
                 res = new SmuApplyResult
                 {
-                    Success = pbo.Success && co.Success,
+                    Success = pbo.Success || co.Success,
                     SimulatedOnly = pbo.SimulatedOnly,
                     Message = $"{pbo.Message} | {co.Message}"
                 };
                 break;
 
             case OperatingMode.HybridOcDynamic:
+                var pboHyb = _smuBridge.ApplyPboLimits(ActivePpt, ActiveTdc, ActiveEdc, ActiveThermalLimit, ActivePboScalar);
+                var coHyb = _smuBridge.ApplyPerCoreCurveOptimizer(SelectedProfile.PerCoreCoOffsets);
                 HybridOcEnabled = true;
                 res = new SmuApplyResult
                 {
                     Success = true,
                     SimulatedOnly = !_smuBridge.LiveSmuWriteReady,
-                    Message = $"Hybrid OC Dinamico attivato (P1 PBO2/CO ↔ P2 {ActiveManualFreqMHz} MHz @ {ActiveManualVoltageV:F3}V, Watchdog {HybridThermalAbortC}°C)."
+                    Message = $"Hybrid OC Dinamico attivo (P1 PBO2/CO ↔ P2 {ActiveManualFreqMHz} MHz @ {ActiveManualVoltageV:F3}V, Watchdog {HybridThermalAbortC}°C) | {pboHyb.Message} | {coHyb.Message}"
                 };
                 break;
 
@@ -1087,6 +1094,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
                 _profileService.SaveProfile(gp);
                 SelectedProfile = gp;
+                UpdateProfilesTableFromGamingOc(res);
                 RefreshAutoTunerProfileCards();
                 RefreshAiPredictions();
                 PerCoreGamingOcStatus = res.Summary;
@@ -1247,7 +1255,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.1.1",
+            AppVersion = "4.2.0",
             TimestampUtc = DateTime.UtcNow
         };
     }
@@ -1369,6 +1377,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _profileService.SaveProfile(newProfile);
         Profiles.Add(newProfile);
         SelectedProfile = newProfile;
+        UpsertAutoTunerRowInProfilesTable(newProfile);
         RefreshAutoTunerProfileCards();
 
         if (_smuBridge.LiveSmuWriteReady)
@@ -1378,6 +1387,206 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
 
         return newProfile;
+    }
+
+    private void InitializeProfilesTable()
+    {
+        ProfilesTable.Clear();
+        var rows = _profileService.LoadProfilesTable(Topology.PhysicalCores, Safety);
+        foreach (var row in rows)
+        {
+            AttachProfileRowEvents(row);
+            ProfilesTable.Add(row);
+        }
+
+        // Ensure any saved Auto-Tuner Profile files also appear in the Profiles Table
+        foreach (var p in Profiles.Where(p => p.Name.StartsWith("Auto-Tuner Profile", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!ProfilesTable.Any(r => r.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                var row = BuildRowFromTuningProfile(p);
+                AttachProfileRowEvents(row);
+                int insertIdx = Math.Max(0, ProfilesTable.Count - 3);
+                ProfilesTable.Insert(insertIdx, row);
+            }
+        }
+
+        SyncActiveRowHighlight();
+        SelectedProfileRow = ProfilesTable.FirstOrDefault(r => r.IsActive) ?? ProfilesTable.FirstOrDefault();
+    }
+
+    private void AttachProfileRowEvents(ProfileTableRow row)
+    {
+        row.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(ProfileTableRow.Enabled) or nameof(ProfileTableRow.VidMv)
+                or nameof(ProfileTableRow.TargetFreqMHz) or nameof(ProfileTableRow.Dynamic)
+                or nameof(ProfileTableRow.ThermalLimitC))
+            {
+                _profileService.SaveProfilesTable(ProfilesTable);
+            }
+        };
+    }
+
+    private ProfileTableRow BuildRowFromTuningProfile(TuningProfile p)
+    {
+        int targetMHz = p.PerCoreMaxFreqMHz.Count > 0
+            ? (int)Math.Round(p.PerCoreMaxFreqMHz.Values.Average())
+            : (p.ManualAllCoreFreqMHz > 0 ? p.ManualAllCoreFreqMHz : Safety.DefaultAllCoreFreqMHz);
+        int vidMv = (int)Math.Round(Safety.ClampVoltage(p.ManualVoltageV > 0.5 ? p.ManualVoltageV : Safety.DefaultAllCoreVoltageV) * 1000.0);
+
+        return new ProfileTableRow
+        {
+            Name = p.Name,
+            Enabled = true,
+            VidMv = vidMv,
+            TargetFreqMHz = targetMHz,
+            Dynamic = p.Mode != OperatingMode.ManualAllCoreOc,
+            ThermalLimitC = Math.Clamp(p.ThermalThrottleLimitC, 60, Safety.HardMaxThermalC),
+            PptWatts = p.PptWatts,
+            TdcAmps = p.TdcAmps,
+            EdcAmps = p.EdcAmps,
+            PboScalar = p.PboScalar,
+            IsManualOcRow = p.Mode == OperatingMode.ManualAllCoreOc,
+            PerCoreCo = new Dictionary<int, int>(p.PerCoreCoOffsets),
+            UpdatedAtUtc = p.UpdatedAtUtc
+        };
+    }
+
+    private void UpsertAutoTunerRowInProfilesTable(TuningProfile profile)
+    {
+        var existing = ProfilesTable.FirstOrDefault(r => r.Name.Equals(profile.Name, StringComparison.OrdinalIgnoreCase));
+        var row = BuildRowFromTuningProfile(profile);
+        if (existing != null)
+        {
+            int idx = ProfilesTable.IndexOf(existing);
+            AttachProfileRowEvents(row);
+            ProfilesTable[idx] = row;
+        }
+        else
+        {
+            AttachProfileRowEvents(row);
+            int insertIdx = ProfilesTable.ToList().FindIndex(r => r.Name.StartsWith("CUSTOM", StringComparison.OrdinalIgnoreCase));
+            if (insertIdx < 0) insertIdx = ProfilesTable.Count;
+            ProfilesTable.Insert(insertIdx, row);
+        }
+
+        foreach (var r in ProfilesTable) r.IsActive = ReferenceEquals(r, row);
+        SelectedProfileRow = row;
+        _profileService.SaveProfilesTable(ProfilesTable);
+    }
+
+    private void UpdateProfilesTableFromGamingOc(PerCoreOcResult res)
+    {
+        int peak1T = res.MeasuredPeakMHzPerCore.Count > 0 ? res.MeasuredPeakMHzPerCore.Values.Max() : Safety.DefaultAllCoreFreqMHz;
+        int allGameMHz = res.MeasuredAllGameMHz > 500 ? res.MeasuredAllGameMHz : peak1T;
+        var gp = res.GeneratedGamingProfile;
+
+        var allGameRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase));
+        if (allGameRow != null)
+        {
+            allGameRow.Enabled = true;
+            allGameRow.Dynamic = true;
+            allGameRow.TargetFreqMHz = allGameMHz;
+            allGameRow.PptWatts = gp.PptWatts;
+            allGameRow.TdcAmps = gp.TdcAmps;
+            allGameRow.EdcAmps = gp.EdcAmps;
+            allGameRow.ThermalLimitC = gp.ThermalThrottleLimitC;
+            allGameRow.PerCoreCo = new Dictionary<int, int>(res.OptimalCoPerCore);
+            allGameRow.UpdatedAtUtc = DateTime.UtcNow;
+            foreach (var r in ProfilesTable) r.IsActive = ReferenceEquals(r, allGameRow);
+            SelectedProfileRow = allGameRow;
+        }
+
+        var row1T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase));
+        if (row1T != null)
+        {
+            row1T.TargetFreqMHz = peak1T;
+            row1T.PerCoreCo = new Dictionary<int, int>(res.OptimalCoPerCore);
+            row1T.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        _profileService.SaveProfilesTable(ProfilesTable);
+    }
+
+    private void SyncActiveRowHighlight()
+    {
+        if (SelectedProfile == null) return;
+        foreach (var r in ProfilesTable)
+        {
+            r.IsActive = r.Name.Equals(SelectedProfile.Name, StringComparison.OrdinalIgnoreCase) ||
+                         (r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase) &&
+                          SelectedProfile.Name.Equals("Gaming OC Auto", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    public SmuApplyResult ActivateProfileTableRow(ProfileTableRow row)
+    {
+        if (row.IsManualOcRow && !Safety.SupportsManualAllCoreOc)
+        {
+            LastSmuActionBanner = Safety.X3DProtectionNote;
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = Safety.X3DProtectionNote };
+        }
+
+        row.Enabled = true;
+        foreach (var r in ProfilesTable) r.IsActive = ReferenceEquals(r, row);
+        SelectedProfileRow = row;
+
+        // Sync row values into a matching persistent TuningProfile
+        var profile = Profiles.FirstOrDefault(p => p.Name.Equals(row.Name, StringComparison.OrdinalIgnoreCase));
+        if (profile == null)
+        {
+            profile = new TuningProfile { Name = row.Name, Description = $"Profilo tabella '{row.Name}' ({Safety.Codename})" };
+            Profiles.Add(profile);
+        }
+
+        profile.Mode = (row.IsManualOcRow || !row.Dynamic) && Safety.SupportsManualAllCoreOc
+            ? OperatingMode.ManualAllCoreOc
+            : OperatingMode.Pbo2CurveOptimizer;
+        profile.PptWatts = Safety.ClampPpt(row.PptWatts);
+        profile.TdcAmps = Safety.ClampTdc(row.TdcAmps);
+        profile.EdcAmps = Safety.ClampEdc(row.EdcAmps);
+        profile.PboScalar = Math.Clamp(row.PboScalar, 1, 10);
+        profile.ThermalThrottleLimitC = Math.Clamp(row.ThermalLimitC, 60, Safety.HardMaxThermalC);
+        profile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(row.TargetFreqMHz);
+        profile.ManualVoltageV = Math.Round(Safety.ClampVoltage(row.VidMv / 1000.0), 3);
+
+        if (row.PerCoreCo.Count > 0)
+        {
+            profile.PerCoreCoOffsets = new Dictionary<int, int>(row.PerCoreCo);
+        }
+
+        SelectedProfile = profile;
+        _profileService.SaveProfile(profile);
+        _profileService.SaveProfilesTable(ProfilesTable);
+        RefreshAutoTunerProfileCards();
+
+        var res = ApplyActiveModeToSmu();
+        LastSmuActionBanner = $"Profilo '{row.Name}' attivato — {res.Message}";
+        AppendLog($"[Profiles Table] '{row.Name}' applicato: {res.Message}");
+        return res;
+    }
+
+    public void SaveCurrentCoreCoIntoSelectedRow()
+    {
+        var row = SelectedProfileRow ?? ProfilesTable.FirstOrDefault(r => r.IsActive);
+        if (row != null)
+        {
+            var map = new Dictionary<int, int>();
+            foreach (var c in Cores) map[c.CoreIndex] = c.CurveOptimizerOffset;
+            row.PerCoreCo = map;
+            row.PptWatts = ActivePpt;
+            row.TdcAmps = ActiveTdc;
+            row.EdcAmps = ActiveEdc;
+            row.ThermalLimitC = ActiveThermalLimit;
+            row.UpdatedAtUtc = DateTime.UtcNow;
+        }
+        SaveCurrentProfile();
+        _profileService.SaveProfilesTable(ProfilesTable);
+        LastSmuActionBanner = row != null
+            ? $"Tabella profili e valori CO salvati in '{row.Name}' (cartella condivisa tra versioni)."
+            : "Tabella profili salvata nella cartella condivisa.";
+        AppendLog($"[Profiles Table] {LastSmuActionBanner}");
     }
 
     public SmuApplyResult ActivateAutoTunerProfile(TuningProfile profile)

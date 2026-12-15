@@ -160,6 +160,35 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ActivateProfileRow_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is ProfileTableRow row)
+        {
+            var res = _vm.ActivateProfileTableRow(row);
+            if (!res.Success)
+            {
+                MessageBox.Show(res.Message, $"RyzenTuner — {row.Name}", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+    }
+
+    private void ActivateSelectedProfileRow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedProfileRow != null)
+        {
+            var res = _vm.ActivateProfileTableRow(_vm.SelectedProfileRow);
+            if (!res.Success)
+            {
+                MessageBox.Show(res.Message, $"RyzenTuner — {_vm.SelectedProfileRow.Name}", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+    }
+
+    private void SaveProfilesTable_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.SaveCurrentCoreCoIntoSelectedRow();
+    }
+
     private void DeleteAutoTunerProfile_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button btn && btn.Tag is AutoTunerProfileCardItem item)

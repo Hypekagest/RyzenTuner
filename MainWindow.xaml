@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v4.3.1 © Hypekagest — RyzenPilot AI &amp; OC Control Center"
+        Title="RyzenTuner v4.4.0 © Hypekagest — RyzenPilot AI &amp; OC Control Center"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v4.3.1 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v4.4.0 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource CaptionButton}" Click="WindowMinimize_Click" ToolTip="Riduci a icona">
@@ -75,7 +75,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v4.3.1 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v4.4.0 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -607,16 +607,21 @@
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="70" />
-                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="52" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="78" />
+                                            <ColumnDefinition Width="8" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="8" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="Sec/Step:" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBlock Grid.Column="0" Text="Sec:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" Foreground="{StaticResource TextSecondary}" />
                                         <TextBox Grid.Column="1" Text="{Binding AllCoreSecondsPerStep, UpdateSourceTrigger=PropertyChanged}" />
-                                        <Button Grid.Column="3" Content="▶  AVVIA AUTO-TUNER ALL-CORE OC" Style="{StaticResource PrimaryButton}" FontSize="13" IsEnabled="{Binding CanStartAllCoreTune}" Click="StartAllCoreAutoTune_Click" />
-                                        <Button Grid.Column="5" Content="Stop" Style="{StaticResource DangerButton}" IsEnabled="{Binding IsAllCoreTuning}" Click="StopAllCoreAutoTune_Click" />
+                                        <TextBlock Grid.Column="3" Text="Step:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                                        <ComboBox Grid.Column="4" ItemsSource="{Binding AvailableFreqSteps}" SelectedItem="{Binding AllCoreStepMHz}" ItemStringFormat="{}{0} MHz" ToolTip="Step di incremento frequenza (+25 o +50 MHz). Su instabilità torna indietro -25 MHz con doppia conferma 2/2." />
+                                        <Button Grid.Column="6" Content="▶  AVVIA ALL-CORE OC" Style="{StaticResource PrimaryButton}" FontSize="12.5" IsEnabled="{Binding CanStartAllCoreTune}" Click="StartAllCoreAutoTune_Click" />
+                                        <Button Grid.Column="8" Content="Stop" Style="{StaticResource DangerButton}" IsEnabled="{Binding IsAllCoreTuning}" Click="StopAllCoreAutoTune_Click" />
                                     </Grid>
 
                                     <TextBlock Text="{Binding AllCoreTuneStatus}" FontSize="12.5" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" Margin="0,2,0,6" />
@@ -627,23 +632,28 @@
                             <!-- Mode 2: Per-Core Max Clock & Auto Gaming Profile Builder (works on 7800X3D/5800X3D too!) -->
                             <Border Background="{StaticResource BgInput}" BorderBrush="#395C6B" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,14">
                                 <StackPanel>
-                                    <TextBlock Text="2. MODALITÀ GAMING: TEST APPROFONDITO + OVERCLOCK ATTIVO ALL (GAME)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
-                                    <TextBlock Text="Preserva i CO già certificati dall'Auto-Tuner (non li resetta!), verifica ogni core in SMT (GamingSim + TransientBurst + AVX2), poi esegue uno sweep ATTIVO di frequenza +50 MHz via SMU oltre il PBO stock e salva il risultato in 'ALL (GAME)' (su 7800X3D/5800X3D lavora in sicurezza PBO2 + CO)."
+                                    <TextBlock Text="2. MODALITÀ GAMING: OVERCLOCK ATTIVO ALL (GAME) CON DOPPIA VERIFICA 2/2" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock Text="Preserva i CO certificati dall'Auto-Tuner, verifica i core in SMT (GamingSim + TransientBurst + AVX2), poi sale a step di 25/50 MHz fino a instabilità, torna indietro di -25 MHz, supera 2 conferme consecutive e aggiorna ALL (GAME), 1T-4T, 5T-8T e 9T-16T."
                                                TextWrapping="Wrap" FontSize="12" LineHeight="18" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
 
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="65" />
-                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="52" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="78" />
+                                            <ColumnDefinition Width="8" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="8" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="Sec/Core:" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBlock Grid.Column="0" Text="Sec:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" Foreground="{StaticResource TextSecondary}" />
                                         <TextBox Grid.Column="1" Text="{Binding PerCoreGamingSeconds, UpdateSourceTrigger=PropertyChanged}" />
-                                        <Button Grid.Column="3" Content="🎮  CREA PROFILO GAMING OC AUTO" Style="{StaticResource PrimaryButton}" FontSize="13" IsEnabled="{Binding CanStartPerCoreGamingOc}" Click="StartPerCoreGamingOc_Click" />
-                                        <Button Grid.Column="5" Content="Stop" Style="{StaticResource DangerButton}" IsEnabled="{Binding IsPerCoreGamingOcRunning}" Click="StopPerCoreGamingOc_Click" />
+                                        <TextBlock Grid.Column="3" Text="Step:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                                        <ComboBox Grid.Column="4" ItemsSource="{Binding AvailableFreqSteps}" SelectedItem="{Binding GamingOcStepMHz}" ItemStringFormat="{}{0} MHz" ToolTip="Step di incremento frequenza Gaming OC (+25 o +50 MHz). Su instabilità torna indietro -25 MHz con doppia conferma 2/2." />
+                                        <Button Grid.Column="6" Content="🎮  AVVIA GAMING OC AUTO" Style="{StaticResource PrimaryButton}" FontSize="12.5" IsEnabled="{Binding CanStartPerCoreGamingOc}" Click="StartPerCoreGamingOc_Click" />
+                                        <Button Grid.Column="8" Content="Stop" Style="{StaticResource DangerButton}" IsEnabled="{Binding IsPerCoreGamingOcRunning}" Click="StopPerCoreGamingOc_Click" />
                                     </Grid>
 
                                     <TextBlock Text="{Binding PerCoreGamingOcStatus}" FontSize="12" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" Margin="0,2,0,6" />
@@ -943,7 +953,7 @@
                 <Border Style="{StaticResource CardBorder}" HorizontalAlignment="Center" VerticalAlignment="Center" Width="760" Padding="28">
                     <StackPanel HorizontalAlignment="Center">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="96" Height="96" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,0,14" />
-                        <TextBlock Text="RYZENTUNER v4.3.1" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
+                        <TextBlock Text="RYZENTUNER v4.4.0" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Center" />
                         <Border Background="#252220" BorderBrush="{StaticResource AccentOrange}" BorderThickness="1" CornerRadius="16" Padding="18,6" HorizontalAlignment="Center" Margin="0,8,0,14">
                             <TextBlock Text="Creato e sviluppato da Hypekagest © 2026" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
                         </Border>

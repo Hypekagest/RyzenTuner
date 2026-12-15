@@ -98,12 +98,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _allCoreTuneStatus = "Scegli un profilo sicuro e avvia l'Auto-Tuner All-Core per trovare frequenza e tensione ottimali.";
     private AllCoreTuningPreset _selectedAllCorePreset = AllCoreTuningPreset.BalancedDaily;
     private int _allCoreSecondsPerStep = 15;
+    private int _allCoreStepMHz = 50;
 
     // Mode 2: Per-Core Gaming OC Auto-Tuner state
     private bool _isPerCoreGamingOcRunning;
     private double _perCoreGamingOcProgress;
-    private string _perCoreGamingOcStatus = "Pronto: testa il boost massimo di ogni core e crea automaticamente il profilo 'Gaming OC Auto'.";
-    private int _perCoreGamingSeconds = 15;
+    private string _perCoreGamingOcStatus = "Pronto: preserva i CO certificati, overclocca attivamente a step 25/50 MHz con doppia verifica 2/2 e aggiorna ALL (GAME), 1T-4T, 5T-8T.";
+    private int _perCoreGamingSeconds = 12;
+    private int _gamingOcStepMHz = 25;
 
     // RyzenPilot AI & Cloud Fleet state
     private int _siliconScore = 70;
@@ -344,6 +346,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public double AllCoreTuneProgress { get => _allCoreTuneProgress; set { _allCoreTuneProgress = value; OnPropertyChanged(); } }
     public string AllCoreTuneStatus { get => _allCoreTuneStatus; set { _allCoreTuneStatus = value; OnPropertyChanged(); } }
     public int AllCoreSecondsPerStep { get => _allCoreSecondsPerStep; set { _allCoreSecondsPerStep = Math.Clamp(value, 5, 120); OnPropertyChanged(); } }
+    public IReadOnlyList<int> AvailableFreqSteps { get; } = new[] { 25, 50 };
+    public int AllCoreStepMHz { get => _allCoreStepMHz; set { _allCoreStepMHz = AllCoreOcAutoTuner.NormalizeStepMHz(value); OnPropertyChanged(); } }
 
     public bool IsPerCoreGamingOcRunning
     {
@@ -363,6 +367,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public double PerCoreGamingOcProgress { get => _perCoreGamingOcProgress; set { _perCoreGamingOcProgress = value; OnPropertyChanged(); } }
     public string PerCoreGamingOcStatus { get => _perCoreGamingOcStatus; set { _perCoreGamingOcStatus = value; OnPropertyChanged(); } }
     public int PerCoreGamingSeconds { get => _perCoreGamingSeconds; set { _perCoreGamingSeconds = Math.Clamp(value, 8, 90); OnPropertyChanged(); } }
+    public int GamingOcStepMHz { get => _gamingOcStepMHz; set { _gamingOcStepMHz = AllCoreOcAutoTuner.NormalizeStepMHz(value); OnPropertyChanged(); } }
 
     public AllCoreTuningPreset SelectedAllCorePreset
     {
@@ -621,7 +626,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.3.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.4.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -1027,7 +1032,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 SelectedAllCorePreset,
                 AllCoreSecondsPerStep,
                 HybridThermalAbortC,
-                _allCoreTuneCts.Token);
+                _allCoreTuneCts.Token,
+                stepMHz: AllCoreStepMHz);
 
             if (res.Success)
             {
@@ -1037,6 +1043,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 UpdateProfilesTableFromAllCoreOc(res);
                 _mlEngine.ObserveAllCoreRun(Topology, res.RecommendedFreqMHz, res.RecommendedVoltageV);
                 RefreshAiPredictions();
+                AllCoreTuneProgress = 100;
                 AllCoreTuneStatus = res.Summary;
                 LastSmuActionBanner = res.Summary;
                 RefreshWheaEvents();
@@ -1078,7 +1085,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             var res = await _perCoreOcAutoTuner.RunPerCoreGamingOcAsync(
-                Topology, Cores, PerCoreGamingSeconds, HybridThermalAbortC, _perCoreOcCts.Token);
+                Topology, Cores, PerCoreGamingSeconds, HybridThermalAbortC, _perCoreOcCts.Token, stepMHz: GamingOcStepMHz);
 
             if (res.Success)
             {
@@ -1094,11 +1101,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                     Profiles.Add(gp);
                 }
 
+                if (res.UsedActiveFreqOverclock)
+                {
+                    ActiveManualFreqMHz = res.MeasuredAllGameMHz;
+                    ActiveManualVoltageV = res.ValidatedGamingVoltageV;
+                }
+
                 _profileService.SaveProfile(gp);
                 SelectedProfile = gp;
                 UpdateProfilesTableFromGamingOc(res);
                 RefreshAutoTunerProfileCards();
                 RefreshAiPredictions();
+                PerCoreGamingOcProgress = 100;
                 PerCoreGamingOcStatus = res.Summary;
                 LastSmuActionBanner = res.Summary;
                 RefreshWheaEvents();
@@ -1257,7 +1271,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.3.1",
+            AppVersion = "4.4.0",
             TimestampUtc = DateTime.UtcNow
         };
     }
@@ -1509,8 +1523,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (avxRow != null)
         {
             avxRow.Enabled = true;
-            avxRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz - 50);
-            avxRow.VidMv = Math.Max(950, vidMv - 20);
+            avxRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz - 25);
+            avxRow.VidMv = Math.Max(950, vidMv - 15);
             avxRow.UpdatedAtUtc = DateTime.UtcNow;
         }
 
@@ -1522,14 +1536,38 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             midMultiRow.UpdatedAtUtc = DateTime.UtcNow;
         }
 
+        var row5T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("5T-8T", StringComparison.OrdinalIgnoreCase));
+        if (row5T != null)
+        {
+            row5T.TargetFreqMHz = Safety.ClampFrequencyMHz(Math.Max(row5T.TargetFreqMHz, res.RecommendedFreqMHz + 50));
+            row5T.VidMv = Math.Min(1325, vidMv + 25);
+            row5T.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        var row1T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase));
+        if (row1T != null)
+        {
+            row1T.TargetFreqMHz = Safety.ClampFrequencyMHz(Math.Max(row1T.TargetFreqMHz, res.RecommendedFreqMHz + 100));
+            row1T.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        var allGameRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase));
+        if (allGameRow != null && allGameRow.TargetFreqMHz < res.RecommendedFreqMHz)
+        {
+            allGameRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 25);
+            allGameRow.VidMv = vidMv;
+            allGameRow.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
         _profileService.SaveProfilesTable(ProfilesTable);
-        AppendLog($"[Profiles Table] Aggiornati MANUAL OC ({res.RecommendedFreqMHz} MHz), ALL (AVX2) e 9T-16T dai risultati reali All-Core OC.");
+        AppendLog($"[Profiles Table] Aggiornati MANUAL OC ({res.RecommendedFreqMHz} MHz), ALL (AVX2), 9T-16T, 5T-8T, 1T-4T e ALL (GAME) dai risultati All-Core OC.");
     }
 
     private void UpdateProfilesTableFromGamingOc(PerCoreOcResult res)
     {
         int peak1T = res.MeasuredPeakMHzPerCore.Count > 0 ? res.MeasuredPeakMHzPerCore.Values.Max() : Safety.DefaultAllCoreFreqMHz;
         int allGameMHz = res.MeasuredAllGameMHz > 500 ? res.MeasuredAllGameMHz : peak1T;
+        int top1T = Safety.ClampFrequencyMHz(Math.Max(peak1T, allGameMHz + 50));
         int gamingVidMv = (int)Math.Round(Safety.ClampVoltage(res.ValidatedGamingVoltageV > 0.5 ? res.ValidatedGamingVoltageV : Safety.DefaultAllCoreVoltageV) * 1000.0);
         var gp = res.GeneratedGamingProfile;
 
@@ -1553,7 +1591,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var row1T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase));
         if (row1T != null)
         {
-            row1T.TargetFreqMHz = Math.Max(peak1T, allGameMHz);
+            row1T.TargetFreqMHz = top1T;
+            row1T.VidMv = Math.Min(1325, gamingVidMv + 35);
             row1T.PerCoreCo = new Dictionary<int, int>(res.OptimalCoPerCore);
             row1T.UpdatedAtUtc = DateTime.UtcNow;
         }
@@ -1561,12 +1600,23 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var row5T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("5T-8T", StringComparison.OrdinalIgnoreCase));
         if (row5T != null)
         {
-            row5T.TargetFreqMHz = (Math.Max(peak1T, allGameMHz) + allGameMHz) / 2;
+            row5T.TargetFreqMHz = Safety.ClampFrequencyMHz(((top1T + allGameMHz) / 50) * 25);
+            row5T.VidMv = gamingVidMv;
             row5T.PerCoreCo = new Dictionary<int, int>(res.OptimalCoPerCore);
             row5T.UpdatedAtUtc = DateTime.UtcNow;
         }
 
+        var row9T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("9T-16T", StringComparison.OrdinalIgnoreCase));
+        if (row9T != null)
+        {
+            row9T.TargetFreqMHz = Safety.ClampFrequencyMHz(allGameMHz - 50);
+            row9T.VidMv = Math.Max(950, gamingVidMv - 15);
+            row9T.PerCoreCo = new Dictionary<int, int>(res.OptimalCoPerCore);
+            row9T.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
         _profileService.SaveProfilesTable(ProfilesTable);
+        AppendLog($"[Profiles Table] Aggiornati ALL (GAME) ({allGameMHz} MHz), 1T-4T ({top1T} MHz), 5T-8T e 9T-16T.");
     }
 
     private void SyncActiveRowHighlight()

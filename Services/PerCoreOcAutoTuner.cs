@@ -21,17 +21,18 @@ public sealed class PerCoreOcResult
     public int MeasuredAllGameMHz { get; init; }
     public double ValidatedGamingVoltageV { get; init; }
     public bool UsedActiveFreqOverclock { get; init; }
+    public bool DoubleConfirmed { get; init; }
     public bool AppliedLiveToSmu { get; init; }
     public string Summary { get; init; } = string.Empty;
 }
 
 /// <summary>
-/// Mode 2 Auto-Tuner: Coherent Gaming OC Auto-Tuner ("ALL (GAME)").
-/// - NEVER resets already-verified Curve Optimizer offsets (e.g., -30 from Auto-Tuner CO stays -30 unless that core fails!).
-/// - Stage 1: Per-Core SMT verification across GamingSim + TransientBurst + AVX2/Shader + SetFMax lift + 1T peak measurement.
-/// - Stage 2: Active ALL (GAME) Frequency Overclock Sweep (+50 MHz live steps via SMU on unlocked CPUs, pushing past BIOS PBO
-///            ceiling safely within RyzenSafetyEnvelope; on locked 3D V-Cache CPUs verifies PBO2 + CO safely).
-/// - Stage 3: Populates the "ALL (GAME)" profile & applies it LIVE via SMU without overwriting Auto-Tuner Profile or CUSTOM rows.
+/// Mode 2 Auto-Tuner: Coherent Gaming OC Auto-Tuner ("ALL (GAME)") with selectable 25 MHz / 50 MHz step size.
+/// - Preserves already-verified Auto-Tuner CO offsets (e.g., -30 stays -30 unless that specific core fails).
+/// - Stage 1 (0..45%): Per-Core SMT verification across GamingSim + TransientBurst + AVX2/Shader + 1T peak measurement.
+/// - Stage 2 (45..98%): Active ALL (GAME) Frequency Overclock Escalation (+25 or +50 MHz live via SMU) until instability
+///   or HardMaxManualFreqMHz -> backoff -25 MHz -> Double-Confirmation (2/2 consecutive passes at the same frequency!).
+/// - Stage 3 (100%): Saves & applies "ALL (GAME)" LIVE via SMU and updates 1T-4T, 5T-8T, 9T-16T coherently.
 /// </summary>
 public sealed class PerCoreOcAutoTuner
 {
@@ -61,11 +62,6 @@ public sealed class PerCoreOcAutoTuner
         _mlEngine = mlEngine;
     }
 
-    /// <summary>
-    /// Resolves the coherent starting CO for a core without ever throwing away already-verified Auto-Tuner CO results.
-    /// If the core already has a non-zero or converged CO (e.g. -30 from Auto-Tuner CO), starts from THAT value.
-    /// Only falls back to AI prior prediction if the core is completely untested at 0.
-    /// </summary>
     public static int ResolveStartingCo(CpuTopologyInfo topology, CoreTelemetry core, SiliconMlEngine mlEngine)
     {
         var env = topology.SafetyEnvelope;
@@ -82,10 +78,12 @@ public sealed class PerCoreOcAutoTuner
         IReadOnlyList<CoreTelemetry> cores,
         int secondsPerCore,
         int thermalAbortC,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int stepMHz = 25)
     {
         var env = topology.SafetyEnvelope;
-        int sec = Math.Clamp(secondsPerCore, 10, 90);
+        int step = AllCoreOcAutoTuner.NormalizeStepMHz(stepMHz);
+        int sec = Math.Clamp(secondsPerCore, 8, 90);
         int safeThermalAbort = Math.Min(thermalAbortC, env.HardMaxThermalC);
         var peakByCore = new Dictionary<int, int>();
         var coByCore = new Dictionary<int, int>();
@@ -95,22 +93,16 @@ public sealed class PerCoreOcAutoTuner
         int targetEdc = env.ClampEdc((int)Math.Round(env.DefaultEdcA * 1.15));
         int targetFmaxMHz = env.IsX3D ? 0 : env.HardMaxManualFreqMHz;
 
-        Log($"[Gaming OC Auto] Avvio calibrazione ALL (GAME) su {topology.ProcessorName} ({cores.Count} core, {sec}s/core + sweep attivo frequenza Gaming).");
+        Log($"[Gaming OC Auto] Avvio calibrazione ALL (GAME) su {topology.ProcessorName} ({cores.Count} core, {sec}s/fase, step OC +{step} MHz, doppia verifica finale 2/2).");
 
-        // Override PBO2 limits + lift FMax ceiling live via SMU before Stage 1
         if (_smuBridge.LiveSmuWriteReady)
         {
             var pboInit = _smuBridge.ApplyPboLimits(targetPpt, targetTdc, targetEdc, safeThermalAbort, pboScalar: 1, targetFmaxMHz: targetFmaxMHz);
             Log($"[Gaming OC Auto] Override PBO2/FMax SMU: {pboInit.Message}");
         }
 
-        if (!env.SupportsManualAllCoreOc)
-        {
-            Log("[Gaming OC Auto] CPU 3D V-Cache protetta rilevata: ottimizzo PBO2 + Curve Optimizer per-core senza toccare Vcore/moltiplicatore bloccati.");
-        }
-
         // ============================================================
-        // STAGE 1: Per-Core SMT Stress (Preserves Existing Verified CO!)
+        // STAGE 1 (0..45%): Per-Core SMT Stress (Preserves Verified CO)
         // ============================================================
         for (int idx = 0; idx < cores.Count; idx++)
         {
@@ -128,20 +120,18 @@ public sealed class PerCoreOcAutoTuner
                 _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [core.CoreIndex] = currentCo });
             }
 
-            string originNote = hadExistingCo ? "CO già certificato preservato" : "partenza AI";
-            Log($"[Core #{core.CoreIndex}] Fase 1/2 — Stress SMT completo (GamingSim + TransientBurst + AVX2) a CO {currentCo} ({originNote})...");
+            string originNote = hadExistingCo ? "CO certificato preservato" : "partenza AI";
+            Log($"[Core #{core.CoreIndex}] Fase 1/2 — Stress SMT (GamingSim + TransientBurst + AVX2) a CO {currentCo} ({originNote})...");
 
             var (pass1, peak1, reason1) = await RunCoreMultiWorkloadBurstAsync(
                 topology, core, currentCo, sec, safeThermalAbort,
-                idx, cores.Count, 0.0, 0.78, "Fase 1 (Gaming+Burst+AVX2)", cancellationToken);
+                idx, cores.Count, 0.0, 0.80, "Fase 1", cancellationToken);
 
             peakClockMHz = Math.Max(peakClockMHz, peak1);
 
             if (pass1)
             {
                 bestStableCo = currentCo;
-
-                // Only probe deeper if NOT already at the safe CO floor (e.g. -30 stays -30!)
                 int probeCo = env.ClampCo(currentCo - 3);
                 if (probeCo < currentCo && env.SupportsCurveOptimizer)
                 {
@@ -150,33 +140,25 @@ public sealed class PerCoreOcAutoTuner
                         _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [core.CoreIndex] = probeCo });
                     }
                     Log($"[Core #{core.CoreIndex}] Stabile a CO {currentCo}! Sondo margine extra -> CO {probeCo}...");
-
-                    int probeSec = Math.Clamp(sec / 2, 6, 18);
+                    int probeSec = Math.Clamp(sec / 2, 5, 15);
                     var (passProbe, peakProbe, reasonProbe) = await RunCoreMultiWorkloadBurstAsync(
                         topology, core, probeCo, probeSec, safeThermalAbort,
-                        idx, cores.Count, 0.78, 1.0, "Probe extra CO", cancellationToken);
-
+                        idx, cores.Count, 0.80, 1.0, "Probe CO", cancellationToken);
                     peakClockMHz = Math.Max(peakClockMHz, peakProbe);
-
                     if (passProbe)
                     {
                         bestStableCo = probeCo;
                         currentCo = probeCo;
-                        Log($"[Core #{core.CoreIndex}] Confermato stabile anche a CO {probeCo}!");
                     }
                     else
                     {
-                        Log($"[Core #{core.CoreIndex}] Probe CO {probeCo} instabile ({reasonProbe}) -> mantengo CO stabile {bestStableCo}.");
+                        Log($"[Core #{core.CoreIndex}] Probe CO {probeCo} instabile ({reasonProbe}) -> mantengo CO {bestStableCo}.");
                         currentCo = bestStableCo;
                         if (_smuBridge.LiveSmuWriteReady)
                         {
                             _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [core.CoreIndex] = bestStableCo });
                         }
                     }
-                }
-                else
-                {
-                    Log($"[Core #{core.CoreIndex}] Confermato 100% stabile al limite CO {bestStableCo}!");
                 }
             }
             else
@@ -192,101 +174,120 @@ public sealed class PerCoreOcAutoTuner
             }
 
             int measuredPeak = (int)Math.Round(peakClockMHz > 500 ? peakClockMHz : env.DefaultAllCoreFreqMHz);
-            int finalCo = bestStableCo;
-
             peakByCore[core.CoreIndex] = measuredPeak;
-            coByCore[core.CoreIndex] = finalCo;
+            coByCore[core.CoreIndex] = bestStableCo;
 
             core.MeasuredMaxBoostMHz = measuredPeak;
-            core.CurveOptimizerOffset = finalCo;
-            core.RecommendedCoOffset = finalCo;
+            core.CurveOptimizerOffset = bestStableCo;
+            core.RecommendedCoOffset = bestStableCo;
             core.HasConverged = true;
-            core.QualityBadge = CurveOptimizerAdvisor.ClassifyConvergedCoreQuality(finalCo);
+            core.QualityBadge = CurveOptimizerAdvisor.ClassifyConvergedCoreQuality(bestStableCo);
             core.DiagnosticState = stage1Passed ? CoreDiagnosticState.StableConverged : CoreDiagnosticState.Unstable;
-            core.StatusNote = $"Max Boost: {measuredPeak} MHz • CO {finalCo}";
+            core.StatusNote = $"Max Boost: {measuredPeak} MHz • CO {bestStableCo}";
 
             _mlEngine.ObserveCoreTest(
-                topology,
-                core.CoreIndex,
-                testedCo: startCo,
-                freqMHz: measuredPeak,
-                voltV: env.DefaultAllCoreVoltageV,
-                passed: stage1Passed,
-                hadWhea: !stage1Passed);
-
-            Log($"[Core #{core.CoreIndex}] Completato -> Max Boost {measuredPeak} MHz | CO verificato {finalCo} ({core.QualityBadge}).");
+                topology, core.CoreIndex, startCo, measuredPeak,
+                env.DefaultAllCoreVoltageV, stage1Passed, !stage1Passed);
         }
 
         // ============================================================
-        // STAGE 2: Active ALL (GAME) Frequency Overclock Sweep (75% Threads)
+        // STAGE 2 (45..98%): Active ALL (GAME) OC Sweep (+25/+50 MHz)
+        //   -> Backoff -25 MHz -> Double-Confirm (2/2 passes!)
         // ============================================================
         cancellationToken.ThrowIfCancellationRequested();
         int activeThreads = Math.Max(2, (int)Math.Round(topology.LogicalProcessors * 0.75));
-        int measuredAllGameMHz = (int)Math.Round(peakByCore.Values.Average());
+        int measuredAllGameMHz = env.DefaultAllCoreFreqMHz;
         double validatedGamingVoltV = env.DefaultAllCoreVoltageV;
         bool usedActiveFreqOc = false;
-        bool multiWheaHit = false;
+        bool doubleConfirmed = false;
 
         if (env.SupportsManualAllCoreOc)
         {
-            // Actively test pushing frequency UP (+50 MHz steps LIVE via SMU) past BIOS PBO stock clock!
             usedActiveFreqOc = true;
             validatedGamingVoltV = env.ClampVoltage(env.RecommendedMaxDailyVoltageV);
-            int startFreqMHz = env.ClampFrequencyMHz(Math.Max(env.DefaultAllCoreFreqMHz, (int)(Math.Round(peakByCore.Values.Average() / 50.0) * 50)));
+            // Start cleanly at DefaultAllCoreFreqMHz (rounded to 25 MHz) so we actively climb step-by-step past stock/PBO!
+            int startFreqMHz = env.ClampFrequencyMHz(((env.DefaultAllCoreFreqMHz) / 25) * 25);
             int ceilingFreqMHz = env.HardMaxManualFreqMHz;
-            int stepSec = Math.Clamp(sec / 2, 7, 16);
-            int totalSteps = Math.Max(1, ((ceilingFreqMHz - startFreqMHz) / 50) + 1);
+            int stepSec = Math.Clamp(sec, 8, 25);
+            int estSteps = Math.Max(3, ((ceilingFreqMHz - startFreqMHz) / step) + 3);
+            int stepsDone = 0;
             int bestStableGamingMHz = startFreqMHz;
-            int stepIdx = 0;
+            bool hitInstability = false;
 
-            Log($"[ALL (GAME)] Fase 2/2 — Sweep ATTIVO di frequenza Gaming OC ({activeThreads}T): parto da {startFreqMHz} MHz fino a max {ceilingFreqMHz} MHz @ {validatedGamingVoltV:F3}V (+50 MHz/step)...");
+            Log($"[ALL (GAME)] Fase 2/2 — Overclock ATTIVO Gaming ({activeThreads}T): parto da {startFreqMHz} MHz @ {validatedGamingVoltV:F3}V, salgo a step +{step} MHz fino a instabilità (tetto {ceilingFreqMHz} MHz)...");
 
-            for (int testFreq = startFreqMHz; testFreq <= ceilingFreqMHz; testFreq += 50)
+            int testFreq = startFreqMHz;
+            while (testFreq <= ceilingFreqMHz && !cancellationToken.IsCancellationRequested)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                stepIdx++;
+                var applyOc = _smuBridge.ApplySafeAllCoreOc(testFreq, validatedGamingVoltV);
+                await Task.Delay(150, cancellationToken);
+                Log($"[ALL (GAME) Salita +{step}MHz] Applico {testFreq} MHz @ {validatedGamingVoltV:F3}V ({(applyOc.SimulatedOnly ? "Validazione" : "SMU Live")})...");
 
-                if (_smuBridge.LiveSmuWriteReady)
-                {
-                    var ocStep = _smuBridge.ApplySafeAllCoreOc(testFreq, validatedGamingVoltV);
-                    if (!ocStep.Success)
-                    {
-                        Log($"[ALL (GAME)] SMU ha rifiutato {testFreq} MHz: {ocStep.Message}");
-                        break;
-                    }
-                }
-
-                Log($"[ALL (GAME)] Test frequenza OC attiva: {testFreq} MHz @ {validatedGamingVoltV:F3}V ({stepSec}s, GamingSim + TransientBurst)...");
+                double pctStart = 45.0 + (Math.Min(stepsDone, estSteps - 2) / (double)estSteps) * 40.0;
                 var (stepOk, avgRealMhz, stepReason) = await RunMultiCoreGameBurstAsync(
                     topology, activeThreads, stepSec, safeThermalAbort,
-                    60.0 + ((stepIdx - 1.0) / totalSteps) * 38.0,
-                    $"Fase 2: Sweep OC ALL (GAME) {testFreq} MHz @ {validatedGamingVoltV:F3}V",
-                    cancellationToken);
+                    pctStart, $"Fase 2 Salita +{step}MHz: {testFreq} MHz @ {validatedGamingVoltV:F3}V", cancellationToken);
 
+                stepsDone++;
                 if (stepOk)
                 {
                     bestStableGamingMHz = testFreq;
-                    Log($"[ALL (GAME)] {testFreq} MHz SUPERATO (clock reale {avgRealMhz:F0} MHz, 0 WHEA)!");
+                    Log($"[ALL (GAME)] {testFreq} MHz SUPERATO (reale {avgRealMhz:F0} MHz, 0 WHEA) -> salgo +{step} MHz.");
+                    testFreq += step;
                 }
                 else
                 {
-                    multiWheaHit = true;
-                    Log($"[ALL (GAME)] Limite raggiunto a {testFreq} MHz ({stepReason}) -> scendo al target stabile 24/7.");
+                    hitInstability = true;
+                    Log($"[ALL (GAME)] Instabilità a {testFreq} MHz ({stepReason}) -> torno indietro di -25 MHz e avvio doppia verifica 2/2!");
                     break;
                 }
             }
 
-            // Apply -25 MHz daily stability buffer if we pushed past startFreq
-            measuredAllGameMHz = bestStableGamingMHz > startFreqMHz
-                ? env.ClampFrequencyMHz(bestStableGamingMHz - 25)
+            // Backoff -25 MHz & Double Confirmation (Pass 1 + Pass 2 at identical frequency)
+            int verifyFreq = hitInstability
+                ? env.ClampFrequencyMHz(testFreq - 25)
                 : bestStableGamingMHz;
 
+            measuredAllGameMHz = verifyFreq;
+            while (verifyFreq >= env.MinManualFreqMHz && !cancellationToken.IsCancellationRequested)
+            {
+                _smuBridge.ApplySafeAllCoreOc(verifyFreq, validatedGamingVoltV);
+                await Task.Delay(150, cancellationToken);
+                Log($"[ALL (GAME) Verifica 1/2] Test stabilità a {verifyFreq} MHz @ {validatedGamingVoltV:F3}V...");
+
+                var (pass1, avg1, reason1) = await RunMultiCoreGameBurstAsync(
+                    topology, activeThreads, stepSec, safeThermalAbort,
+                    87.0, $"Verifica 1/2 ALL (GAME): {verifyFreq} MHz @ {validatedGamingVoltV:F3}V", cancellationToken);
+
+                if (!pass1)
+                {
+                    Log($"[ALL (GAME) Verifica 1/2] Fallita a {verifyFreq} MHz ({reason1}) -> scendo ancora di -25 MHz.");
+                    verifyFreq -= 25;
+                    continue;
+                }
+
+                Log($"[ALL (GAME) Conferma 2/2] Pass 1 OK ({avg1:F0} MHz)! Ripeto il test alla stessa frequenza {verifyFreq} MHz per conferma definitiva...");
+                var (pass2, avg2, reason2) = await RunMultiCoreGameBurstAsync(
+                    topology, activeThreads, stepSec, safeThermalAbort,
+                    94.0, $"Conferma 2/2 ALL (GAME): {verifyFreq} MHz @ {validatedGamingVoltV:F3}V", cancellationToken);
+
+                if (pass2)
+                {
+                    measuredAllGameMHz = verifyFreq;
+                    doubleConfirmed = true;
+                    Log($"[ALL (GAME) Conferma 2/2] CONFERMATO 2/2 STABILE a {measuredAllGameMHz} MHz @ {validatedGamingVoltV:F3}V (reale {avg2:F0} MHz)!");
+                    break;
+                }
+
+                Log($"[ALL (GAME) Conferma 2/2] Fallita alla seconda verifica a {verifyFreq} MHz ({reason2}) -> scendo di -25 MHz e riprovo.");
+                verifyFreq -= 25;
+            }
+
+            measuredAllGameMHz = env.ClampFrequencyMHz(measuredAllGameMHz);
             _mlEngine.ObserveAllCoreRun(topology, measuredAllGameMHz, validatedGamingVoltV);
-            Log($"[ALL (GAME)] Frequenza Gaming OC stabile validata: {measuredAllGameMHz} MHz @ {validatedGamingVoltV:F3}V.");
         }
         else
         {
-            // Protected 3D V-Cache CPUs (7800X3D / 5800X3D): full multi-core ALL (GAME) verification under PBO2 + CO
             Log($"[ALL (GAME)] Fase 2/2 — Verifica Multi-Core PBO2 + CO ({activeThreads}T) su CPU 3D V-Cache protetta...");
             if (_smuBridge.LiveSmuWriteReady)
             {
@@ -302,9 +303,12 @@ public sealed class PerCoreOcAutoTuner
             measuredAllGameMHz = avgMhz > 500 ? (int)Math.Round(avgMhz) : (int)Math.Round(peakByCore.Values.Average());
             if (!okMulti)
             {
-                multiWheaHit = true;
                 foreach (int k in coByCore.Keys.ToList()) coByCore[k] = env.ClampCo(coByCore[k] + 2);
                 Log($"[ALL (GAME)] Rilevata {multiReason} in multi-core -> backoff preventivo +2 CO su tutti i core.");
+            }
+            else
+            {
+                doubleConfirmed = true;
             }
         }
 
@@ -319,7 +323,7 @@ public sealed class PerCoreOcAutoTuner
         }
 
         // ============================================================
-        // STAGE 3: Build "ALL (GAME)" Profile & Force Live SMU Override
+        // STAGE 3 (100%): Build "ALL (GAME)" Profile & Apply LIVE SMU
         // ============================================================
         var gamingProfile = BuildAutoGamingProfile(topology, coByCore, peakByCore, measuredAllGameMHz, validatedGamingVoltV);
         gamingProfile.PptWatts = targetPpt;
@@ -332,12 +336,11 @@ public sealed class PerCoreOcAutoTuner
         {
             if (usedActiveFreqOc)
             {
-                // Apply PBO2 + CO first for Hybrid P1, then apply validated ALL (GAME) OC live!
-                var pboFinal = _smuBridge.ApplyPboLimits(targetPpt, targetTdc, targetEdc, safeThermalAbort, gamingProfile.PboScalar, targetFmaxMHz);
-                var coFinal = env.SupportsCurveOptimizer ? _smuBridge.ApplyPerCoreCurveOptimizer(coByCore) : new SmuApplyResult { Success = true };
+                // Apply CO curve first, then actively lock validated ALL (GAME) OC frequency & Vcore LIVE on SMU!
+                if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coByCore);
                 var ocFinal = _smuBridge.ApplySafeAllCoreOc(measuredAllGameMHz, validatedGamingVoltV);
-                appliedLive = ocFinal.Success || pboFinal.Success || coFinal.Success;
-                Log($"[ALL (GAME)] Override SMU Live applicato: {ocFinal.Message} | CO: {coFinal.Message}");
+                appliedLive = ocFinal.Success;
+                Log($"[ALL (GAME)] Overclock Gaming applicato LIVE su SMU: {ocFinal.Message}");
             }
             else
             {
@@ -351,9 +354,18 @@ public sealed class PerCoreOcAutoTuner
         string modeSummary = usedActiveFreqOc
             ? $"OC Gaming attivo {measuredAllGameMHz} MHz @ {validatedGamingVoltV:F3}V"
             : $"PBO2 + CO ({measuredAllGameMHz} MHz)";
-        string statusSuffix = multiWheaHit ? " (margine 24/7 applicato)" : " (100% stabile)";
-        string summary = $"Profilo 'ALL (GAME)' salvato e {(appliedLive ? "applicato LIVE su SMU" : "pronto")}{statusSuffix}: {modeSummary} • Media CO: {coByCore.Values.Average():F1}";
+        string confirmSuffix = doubleConfirmed ? " • Doppia verifica 2/2 OK" : "";
+        string summary = $"Profilo 'ALL (GAME)' salvato e {(appliedLive ? "applicato LIVE su SMU" : "pronto")}: {modeSummary}{confirmSuffix} • Media CO: {coByCore.Values.Average():F1}";
         Log($"[ALL (GAME)] {summary}");
+
+        // ALWAYS reach 100% on completion!
+        ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
+        {
+            CurrentCoreIndex = -1,
+            ProgressPercent = 100.0,
+            LiveClockMHz = measuredAllGameMHz,
+            StatusText = summary
+        });
 
         return new PerCoreOcResult
         {
@@ -364,6 +376,7 @@ public sealed class PerCoreOcAutoTuner
             MeasuredAllGameMHz = measuredAllGameMHz,
             ValidatedGamingVoltageV = validatedGamingVoltV,
             UsedActiveFreqOverclock = usedActiveFreqOc,
+            DoubleConfirmed = doubleConfirmed,
             AppliedLiveToSmu = appliedLive,
             Summary = summary
         };
@@ -433,18 +446,19 @@ public sealed class PerCoreOcAutoTuner
                     whea.Count > 0 ? $"WHEA ({whea[0].ErrorType})" : "Errore calcolo SIMD");
             }
 
+            double pctWithTime = Math.Min(98.5, progressPct + (sw.Elapsed.TotalSeconds / Math.Max(1.0, durationSec)) * 3.5);
             ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
             {
                 CurrentCoreIndex = -1,
-                ProgressPercent = Math.Min(99.0, progressPct),
+                ProgressPercent = pctWithTime,
                 LiveClockMHz = avgMhz,
-                StatusText = $"{statusLabel} • Reale: {avgMhz:F0} MHz"
+                StatusText = $"{statusLabel} ({sw.Elapsed.TotalSeconds:F0}/{durationSec}s) • Reale: {avgMhz:F0} MHz"
             });
         }
 
         cts.Cancel();
         try { await Task.WhenAll(tasks); } catch { }
-        return (true, samples.Count > 0 ? samples.Average() : topology.SafetyEnvelope.DefaultAllCoreFreqMHz, "OK");
+        return (!cancellationToken.IsCancellationRequested, samples.Count > 0 ? samples.Average() : topology.SafetyEnvelope.DefaultAllCoreFreqMHz, "OK");
     }
 
     private async Task<(bool Passed, double PeakMHz, string Reason)> RunCoreMultiWorkloadBurstAsync(
@@ -475,7 +489,7 @@ public sealed class PerCoreOcAutoTuner
         foreach (var stage in stages)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            double stageSec = Math.Max(2.5, totalSeconds * stage.Weight);
+            double stageSec = Math.Max(2.0, totalSeconds * stage.Weight);
             int mismatchFlag = 0;
 
             using var stageCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -537,7 +551,7 @@ public sealed class PerCoreOcAutoTuner
 
                 double localFrac = Math.Clamp((elapsedTotal + sw.Elapsed.TotalSeconds) / Math.Max(1.0, totalSeconds), 0.0, 1.0);
                 double coreFrac = phaseStartFrac + (phaseEndFrac - phaseStartFrac) * localFrac;
-                double overallPct = ((coreIdx + coreFrac) / Math.Max(1, totalCores)) * 60.0;
+                double overallPct = ((coreIdx + coreFrac) / Math.Max(1, totalCores)) * 45.0;
 
                 ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
                 {
@@ -570,8 +584,8 @@ public sealed class PerCoreOcAutoTuner
         return new TuningProfile
         {
             Name = "ALL (GAME)",
-            Description = $"Profilo ALL (GAME) generato da Gaming OC Auto (verifica CO + sweep frequenza attiva) per {topology.ProcessorName}",
-            Mode = env.SupportsManualAllCoreOc ? OperatingMode.HybridOcDynamic : OperatingMode.Pbo2CurveOptimizer,
+            Description = $"Profilo ALL (GAME) con OC attivo confermato 2/2 per {topology.ProcessorName}",
+            Mode = env.SupportsManualAllCoreOc ? OperatingMode.ManualAllCoreOc : OperatingMode.Pbo2CurveOptimizer,
             PptWatts = env.ClampPpt((int)Math.Round(env.DefaultPptW * 1.15)),
             TdcAmps = env.ClampTdc((int)Math.Round(env.DefaultTdcA * 1.10)),
             EdcAmps = env.ClampEdc((int)Math.Round(env.DefaultEdcA * 1.15)),

@@ -12,7 +12,7 @@ public sealed class AppSettings
     public bool PendingApplyGuard { get; set; }
     public DateTime? LastAutoApplyUtc { get; set; }
     public bool CloudFleetOptIn { get; set; } = true;
-    public string CloudCollectorUrl { get; set; } = CloudFleetService.DefaultCollectorUrl;
+    public string CloudCollectorUrl { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -41,9 +41,9 @@ public sealed class AppSettingsService
                 var settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
                 if (settings != null)
                 {
-                    if (string.IsNullOrWhiteSpace(settings.CloudCollectorUrl))
+                    if (string.Equals(settings.CloudCollectorUrl?.Trim().TrimEnd('/'), CloudFleetService.DefaultCollectorUrl, StringComparison.OrdinalIgnoreCase))
                     {
-                        settings.CloudCollectorUrl = CloudFleetService.DefaultCollectorUrl;
+                        settings.CloudCollectorUrl = string.Empty;
                     }
                     return settings;
                 }

@@ -59,11 +59,18 @@ public sealed class ProfileService
         {
             foreach (string file in Directory.GetFiles(ProfilesDirectory, "*.json"))
             {
+                string fileName = Path.GetFileName(file);
+                if (fileName.StartsWith("_", StringComparison.Ordinal) ||
+                    fileName.StartsWith("fleet_submission_", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 try
                 {
                     string json = File.ReadAllText(file);
                     var profile = JsonSerializer.Deserialize<TuningProfile>(json, JsonOptions);
-                    if (profile != null)
+                    if (profile != null && !string.IsNullOrWhiteSpace(profile.Name))
                     {
                         EnsureCoreKeys(profile, physicalCoreCount);
                         if (profile.ManualAllCoreFreqMHz <= 0)
@@ -158,7 +165,7 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v4.0.3 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine("  RYZENTUNER v4.1.0 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
         sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");
@@ -302,6 +309,34 @@ public sealed class ProfileService
                 profile.PerCoreCoOffsets[i] = 0;
             }
         }
+    }
+
+    public static string GetNextAutoTunerProfileName(
+        IEnumerable<TuningProfile> existingProfiles,
+        string baseName = "Auto-Tuner Profile")
+    {
+        var names = new HashSet<string>(
+            existingProfiles.Select(p => p.Name.Trim()),
+            StringComparer.OrdinalIgnoreCase);
+
+        if (!names.Contains(baseName))
+            return baseName;
+
+        int index = 2;
+        while (names.Contains($"{baseName} {index}"))
+        {
+            index++;
+        }
+
+        return $"{baseName} {index}";
+    }
+
+    public static bool IsAutoTunerProfileName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name.Trim();
+        return trimmed.StartsWith("Auto-Tuner Profile", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("Gaming OC Auto", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string SanitizeFileName(string name)

@@ -148,6 +148,34 @@ public partial class MainWindow : Window
         _vm.ActiveNavIndex = 1;
     }
 
+    private void ActivateAutoTunerProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is AutoTunerProfileCardItem item)
+        {
+            var res = _vm.ActivateAutoTunerProfile(item.Profile);
+            if (!res.Success)
+            {
+                MessageBox.Show(res.Message, $"RyzenTuner — {item.Name}", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+    }
+
+    private void DeleteAutoTunerProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is AutoTunerProfileCardItem item)
+        {
+            var confirm = MessageBox.Show(
+                $"Eliminare il profilo '{item.Name}'?",
+                "RyzenTuner",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm == MessageBoxResult.Yes)
+            {
+                _vm.DeleteAutoTunerProfile(item.Profile);
+            }
+        }
+    }
+
     private void ApplyLiveSmu_Click(object sender, RoutedEventArgs e)
     {
         if (_vm.ActiveMode == OperatingMode.ManualAllCoreOc &&

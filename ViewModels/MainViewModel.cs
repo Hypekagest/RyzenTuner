@@ -128,10 +128,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public ObservableCollection<CoreTelemetry> Cores { get; } = new();
     public ObservableCollection<TuningProfile> Profiles { get; } = new();
+    public ObservableCollection<AutoTunerProfileCardItem> AutoTunerProfiles { get; } = new();
     public ObservableCollection<WheaEventEntry> WheaEvents { get; } = new();
     public ObservableCollection<WindowsPowerPlan> PowerPlans { get; } = new();
     public ObservableCollection<BenchmarkResult> BenchmarkHistory { get; } = new();
     public ObservableCollection<string> LogEntries { get; } = new();
+
+    public bool HasAutoTunerProfiles => AutoTunerProfiles.Count > 0;
+    public bool HasNoAutoTunerProfiles => AutoTunerProfiles.Count == 0;
+    public string ActiveProfileDisplay => SelectedProfile?.Name ?? "Nessuno";
 
     public IReadOnlyList<WorkloadOption> AvailableWorkloads { get; } = new List<WorkloadOption>
     {
@@ -285,9 +290,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                     _settingsService.Save(_appSettings);
                 }
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(ActiveProfileDisplay));
                 ApplySelectedProfileToCoreView();
                 RefreshBiosGuidePreview();
                 RaiseProfilePropertyChanges();
+                RefreshAutoTunerProfileCards();
             }
         }
     }
@@ -607,11 +614,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.0.3 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.1.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         RefreshWheaEvents();
         RefreshAiPredictions();
+        RefreshAutoTunerProfileCards();
 
         _telemetryService.SamplePerLogicalProcessor();
         SampleTelemetry();
@@ -971,10 +979,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await _stressEngine.RunDiagnosticAsync(Topology, targets, options, _diagnosticCts.Token);
-            ApplyRecommendedCoToProfile();
+            var createdProfile = SaveAutoTunerCoAsNewProfile();
             DiagnosticProgress = 100;
-            DiagnosticStatus = $"Auto-Tuner completato e salvato automaticamente nel profilo '{SelectedProfile?.Name}'!";
-            AppendLog($"[Auto-Save] Risultati Auto-Tuner CO salvati automaticamente in '{SelectedProfile?.Name}'.");
+            DiagnosticStatus = $"Auto-Tuner completato! Creato e attivato il nuovo profilo '{createdProfile.Name}'.";
+            AppendLog($"[Auto-Save] Creato nuovo profilo dedicato '{createdProfile.Name}' (visibile nel Control Center).");
             RefreshWheaEvents();
             RefreshAiPredictions();
             await TryAutoUploadCloudFleetAsync("Auto-Tuner CO");
@@ -1077,6 +1085,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
                 _profileService.SaveProfile(gp);
                 SelectedProfile = gp;
+                RefreshAutoTunerProfileCards();
                 RefreshAiPredictions();
                 PerCoreGamingOcStatus = res.Summary;
                 LastSmuActionBanner = res.Summary;
@@ -1212,7 +1221,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.0.3",
+            AppVersion = "4.1.0",
             TimestampUtc = DateTime.UtcNow
         };
     }
@@ -1302,9 +1311,125 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         catch { return false; }
     }
 
+    public TuningProfile SaveAutoTunerCoAsNewProfile()
+    {
+        string profileName = ProfileService.GetNextAutoTunerProfileName(Profiles, "Auto-Tuner Profile");
+
+        var newProfile = new TuningProfile
+        {
+            Name = profileName,
+            Description = $"Generato automaticamente dall'Auto-Tuner CO ({DateTime.Now:dd/MM/yyyy HH:mm}) su {Topology.ProcessorName}",
+            UpdatedAtUtc = DateTime.UtcNow,
+            Mode = OperatingMode.Pbo2CurveOptimizer,
+            PptWatts = ActivePpt,
+            TdcAmps = ActiveTdc,
+            EdcAmps = ActiveEdc,
+            MaxBoostOverrideMHz = ActiveBoostOverride,
+            PboScalar = ActivePboScalar,
+            ThermalThrottleLimitC = ActiveThermalLimit,
+            ManualAllCoreFreqMHz = ActiveManualFreqMHz,
+            ManualVoltageV = ActiveManualVoltageV
+        };
+
+        foreach (var core in Cores)
+        {
+            int targetCo = core.DiagnosticState != CoreDiagnosticState.Untested
+                ? Safety.ClampCo(core.RecommendedCoOffset)
+                : Safety.ClampCo(core.CurveOptimizerOffset);
+            core.CurveOptimizerOffset = targetCo;
+            newProfile.PerCoreCoOffsets[core.CoreIndex] = targetCo;
+        }
+
+        _profileService.SaveProfile(newProfile);
+        Profiles.Add(newProfile);
+        SelectedProfile = newProfile;
+        RefreshAutoTunerProfileCards();
+
+        if (_smuBridge.LiveSmuWriteReady)
+        {
+            var smuRes = ApplyActiveModeToSmu();
+            AppendLog($"[Auto-Tuner] '{profileName}' applicato live su SMU: {smuRes.Message}");
+        }
+
+        return newProfile;
+    }
+
+    public SmuApplyResult ActivateAutoTunerProfile(TuningProfile profile)
+    {
+        SelectedProfile = profile;
+        SaveCurrentProfile();
+        RefreshAutoTunerProfileCards();
+
+        var res = ApplyActiveModeToSmu();
+        LastSmuActionBanner = $"Profilo '{profile.Name}' attivato — {res.Message}";
+        AppendLog($"[Control Center] Attivato profilo '{profile.Name}': {res.Message}");
+        return res;
+    }
+
+    public void DeleteAutoTunerProfile(TuningProfile profile)
+    {
+        if (Profiles.Count <= 1) return;
+        string name = profile.Name;
+        bool wasSelected = ReferenceEquals(SelectedProfile, profile);
+        _profileService.DeleteProfile(name);
+        Profiles.Remove(profile);
+        if (wasSelected)
+        {
+            SelectedProfile = Profiles.FirstOrDefault();
+        }
+        RefreshAutoTunerProfileCards();
+        AppendLog($"Eliminato profilo '{name}'.");
+    }
+
+    public void RefreshAutoTunerProfileCards()
+    {
+        AutoTunerProfiles.Clear();
+        var autoList = Profiles
+            .Where(p => ProfileService.IsAutoTunerProfileName(p.Name))
+            .OrderByDescending(p => p.UpdatedAtUtc)
+            .ToList();
+
+        foreach (var p in autoList)
+        {
+            string coSummary = p.PerCoreCoOffsets.Count > 0
+                ? string.Join("   ", p.PerCoreCoOffsets.OrderBy(k => k.Key).Select(k => $"C{k.Key}: {k.Value:+#;-#;0}"))
+                : "CO Stock (0)";
+
+            string modeLabel = p.Mode switch
+            {
+                OperatingMode.Pbo2CurveOptimizer => "PBO2 + CO",
+                OperatingMode.HybridOcDynamic => "Hybrid OC",
+                OperatingMode.ManualAllCoreOc => $"All-Core {p.ManualAllCoreFreqMHz} MHz",
+                _ => "Stock / Eco"
+            };
+
+            string meta = $"{modeLabel}  •  PPT {p.PptWatts}W / TDC {p.TdcAmps}A / EDC {p.EdcAmps}A  •  Salvato {p.UpdatedAtUtc.ToLocalTime():dd/MM/yyyy HH:mm}";
+            bool isActive = SelectedProfile != null &&
+                            string.Equals(SelectedProfile.Name, p.Name, StringComparison.OrdinalIgnoreCase);
+
+            AutoTunerProfiles.Add(new AutoTunerProfileCardItem
+            {
+                Profile = p,
+                Name = p.Name,
+                CoSummary = coSummary,
+                MetaSummary = meta,
+                IsActive = isActive
+            });
+        }
+
+        OnPropertyChanged(nameof(HasAutoTunerProfiles));
+        OnPropertyChanged(nameof(HasNoAutoTunerProfiles));
+    }
+
     public void ApplyRecommendedCoToProfile()
     {
-        if (SelectedProfile == null) return;
+        if (SelectedProfile == null || !ProfileService.IsAutoTunerProfileName(SelectedProfile.Name))
+        {
+            var created = SaveAutoTunerCoAsNewProfile();
+            AppendLog($"Valori Curve Optimizer salvati nel nuovo profilo dedicato '{created.Name}'.");
+            return;
+        }
+
         foreach (var core in Cores)
         {
             if (core.DiagnosticState != CoreDiagnosticState.Untested)
@@ -1314,7 +1439,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             }
         }
         SaveCurrentProfile();
-        AppendLog("Valori Curve Optimizer consigliati applicati al profilo attivo.");
+        RefreshAutoTunerProfileCards();
+        AppendLog($"Valori Curve Optimizer consigliati applicati al profilo '{SelectedProfile.Name}'.");
     }
 
     public void ApplyBulkCoOffset()
@@ -1342,6 +1468,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _appSettings.LastActiveProfileName = SelectedProfile.Name;
         _settingsService.Save(_appSettings);
         RefreshBiosGuidePreview();
+        RefreshAutoTunerProfileCards();
     }
 
     public void CreateNewProfile()
@@ -1380,6 +1507,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _profileService.DeleteProfile(name);
         Profiles.Remove(SelectedProfile);
         SelectedProfile = Profiles.FirstOrDefault();
+        RefreshAutoTunerProfileCards();
     }
 
     public bool ExportSelectedProfileToFile(string filePath)

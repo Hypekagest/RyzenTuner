@@ -547,6 +547,20 @@ public sealed class TuningProfile
     public Dictionary<int, int> PerCoreMaxFreqMHz { get; set; } = new();
 }
 
+public sealed class AutoTunerProfileCardItem
+{
+    public required TuningProfile Profile { get; init; }
+    public required string Name { get; init; }
+    public required string CoSummary { get; init; }
+    public required string MetaSummary { get; init; }
+    public bool IsActive { get; init; }
+    public string BorderHex => IsActive ? "#43C481" : "#2E3340";
+    public string BadgeText => IsActive ? "ATTIVO" : "PRONTO";
+    public string BadgeBgHex => IsActive ? "#182C23" : "#232732";
+    public string BadgeFgHex => IsActive ? "#43C481" : "#98A2B3";
+    public string ActionButtonText => IsActive ? "✓ Attivo" : "⚡ Attiva";
+}
+
 public sealed class WheaEventEntry
 {
     public DateTime Timestamp { get; init; }

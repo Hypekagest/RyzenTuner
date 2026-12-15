@@ -25,7 +25,7 @@ public sealed class AnonymousFleetSubmission
     public int WheaCount { get; set; }
     public int BenchmarkSc { get; set; }
     public int BenchmarkMc { get; set; }
-    public string AppVersion { get; set; } = "4.0.3";
+    public string AppVersion { get; set; } = "4.1.0";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -36,7 +36,7 @@ public sealed class AnonymousFleetSubmission
 /// </summary>
 public sealed class CloudFleetService
 {
-    public const string DefaultCollectorUrl =
+    internal const string DefaultCollectorUrl =
         "https://bold-lake-684b.andrea-sponchiado95.workers.dev";
 
     public const string DefaultPriorsUrl =
@@ -53,9 +53,11 @@ public sealed class CloudFleetService
         return c;
     }
 
-    public static string? ResolveSubmitUrl(string? collectorUrl) => ResolveWorkerEndpoint(collectorUrl, "/submit");
+    public static string? ResolveSubmitUrl(string? collectorUrl) =>
+        ResolveWorkerEndpoint(string.IsNullOrWhiteSpace(collectorUrl) ? DefaultCollectorUrl : collectorUrl, "/submit");
 
-    public static string? ResolvePriorsUrl(string? collectorUrl) => ResolveWorkerEndpoint(collectorUrl, "/priors");
+    public static string? ResolvePriorsUrl(string? collectorUrl) =>
+        ResolveWorkerEndpoint(string.IsNullOrWhiteSpace(collectorUrl) ? DefaultCollectorUrl : collectorUrl, "/priors");
 
     private static string? ResolveWorkerEndpoint(string? collectorUrl, string endpointPath)
     {
@@ -86,9 +88,8 @@ public sealed class CloudFleetService
             {
                 mlEngine.MergeCloudPriors(workerAttempt.Models);
                 int totalSamples = workerAttempt.Models.Sum(m => m.SampleCount);
-                string host = Uri.TryCreate(workerPriorsUrl, UriKind.Absolute, out var u) ? u.Host : "Cloudflare Worker";
                 return (true, workerAttempt.Models.Count, totalSamples,
-                    $"Cloud Fleet sincronizzato da {host}! Uniti {workerAttempt.Models.Count} modelli Ryzen ({totalSamples:N0} campioni live).");
+                    $"Cloud Fleet sincronizzato! Uniti {workerAttempt.Models.Count} modelli Ryzen ({totalSamples:N0} campioni live).");
             }
         }
 
@@ -98,18 +99,17 @@ public sealed class CloudFleetService
             var doc = JsonSerializer.Deserialize<FleetPriorsDocument>(json, ReadOptions);
             if (doc == null || doc.Models.Count == 0)
             {
-                return (false, 0, 0, "Il file fleet_priors.json scaricato è vuoto o non valido.");
+                return (false, 0, 0, "I dati globali del Cloud Fleet risultano temporaneamente vuoti.");
             }
 
             mlEngine.MergeCloudPriors(doc.Models);
             int totalSamples = doc.Models.Sum(m => m.SampleCount);
-            string extraNote = workerPriorsUrl != null ? " (Worker vuoto/non raggiungibile, usato fallback GitHub)" : "";
             return (true, doc.Models.Count, totalSamples,
-                $"Cloud Fleet sincronizzato! Uniti {doc.Models.Count} modelli Ryzen ({totalSamples:N0} campioni globali){extraNote} nel modello AI locale.");
+                $"Cloud Fleet sincronizzato! Uniti {doc.Models.Count} modelli Ryzen ({totalSamples:N0} campioni globali) nel modello AI locale.");
         }
-        catch (Exception ex)
+        catch
         {
-            return (false, 0, 0, $"Sincronizzazione Cloud non riuscita ({ex.Message}). Il modello AI locale continua comunque a imparare offline.");
+            return (false, 0, 0, "Sincronizzazione Cloud Fleet temporaneamente non disponibile. Il modello AI locale continua a imparare offline.");
         }
     }
 
@@ -143,13 +143,13 @@ public sealed class CloudFleetService
                 using var resp = await Http.PostAsync(uri, content);
                 if (resp.IsSuccessStatusCode)
                 {
-                    return (true, $"Telemetria anonima caricata con successo su {uri.Host}! Grazie per contribuire al Cloud Fleet.");
+                    return (true, "Telemetria anonima sincronizzata con RyzenPilot Cloud Fleet.");
                 }
-                return (false, $"Il server Cloud Collector ha risposto HTTP {(int)resp.StatusCode}.");
+                return (false, $"Servizio Cloud Fleet temporaneamente occupato (HTTP {(int)resp.StatusCode}).");
             }
-            catch (Exception ex)
+            catch
             {
-                return (false, $"Errore upload Cloud ({ex.Message}).");
+                return (false, "Sincronizzazione Cloud Fleet non riuscita (riproverà automaticamente al prossimo test).");
             }
         }
 

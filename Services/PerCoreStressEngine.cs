@@ -356,15 +356,18 @@ public sealed class PerCoreStressEngine
         };
     }
 
-    public static (long Iterations, bool VerificationPassed) ExecuteWorkload(WorkloadMode mode, CancellationToken ct)
+    public static (long Iterations, bool VerificationPassed) ExecuteWorkload(
+        WorkloadMode mode,
+        CancellationToken ct,
+        Action? onHeartbeat = null)
     {
         return mode switch
         {
-            WorkloadMode.GamingSim => RunGamingSimulationLoop(ct),
-            WorkloadMode.Avx2Heavy => RunAvx2SelfCheckingLoop(ct),
-            WorkloadMode.MixedFloatInt => RunMixedFloatIntLoop(ct),
-            WorkloadMode.CacheStress => RunCacheVerificationLoop(ct),
-            _ => RunTransientBurstLoop(ct)
+            WorkloadMode.GamingSim => RunGamingSimulationLoop(ct, onHeartbeat),
+            WorkloadMode.Avx2Heavy => RunAvx2SelfCheckingLoop(ct, onHeartbeat),
+            WorkloadMode.MixedFloatInt => RunMixedFloatIntLoop(ct, onHeartbeat),
+            WorkloadMode.CacheStress => RunCacheVerificationLoop(ct, onHeartbeat),
+            _ => RunTransientBurstLoop(ct, onHeartbeat)
         };
     }
 
@@ -375,7 +378,7 @@ public sealed class PerCoreStressEngine
     /// 3) Strided L2/L3 cache traversal (exposes Ryzen cache/CCD instability)
     /// 4) Variable frame-pacing micro-pauses (16-33 ms) to force boost/Vcore transitions.
     /// </summary>
-    private static (long, bool) RunGamingSimulationLoop(CancellationToken ct)
+    private static (long, bool) RunGamingSimulationLoop(CancellationToken ct, Action? onHeartbeat = null)
     {
         const int cacheSlots = 256 * 1024; // 2 MB per thread (hits L2 + L3)
         ulong[] sceneBuffer = new ulong[cacheSlots];
@@ -390,6 +393,7 @@ public sealed class PerCoreStressEngine
 
             while (sw.ElapsedMilliseconds < burstMs && !ct.IsCancellationRequested)
             {
+                onHeartbeat?.Invoke();
                 // 1. SIMD transform/physics block
                 if (!VerifyNumericBlock(frames))
                 {
@@ -433,7 +437,7 @@ public sealed class PerCoreStressEngine
     /// Rapidly alternates short boost bursts and brief idle pauses to stress Ryzen V/F transitions,
     /// where overly negative Curve Optimizer offsets typically crash or emit WHEA-18/19.
     /// </summary>
-    private static (long, bool) RunTransientBurstLoop(CancellationToken ct)
+    private static (long, bool) RunTransientBurstLoop(CancellationToken ct, Action? onHeartbeat = null)
     {
         long iterations = 0;
         var sw = new Stopwatch();
@@ -443,6 +447,7 @@ public sealed class PerCoreStressEngine
             // 180 ms heavy burst with mathematical verification
             while (sw.ElapsedMilliseconds < 180 && !ct.IsCancellationRequested)
             {
+                onHeartbeat?.Invoke();
                 if (!VerifyNumericBlock(iterations))
                 {
                     return (iterations, false);
@@ -458,11 +463,12 @@ public sealed class PerCoreStressEngine
         return (iterations, true);
     }
 
-    private static (long, bool) RunAvx2SelfCheckingLoop(CancellationToken ct)
+    private static (long, bool) RunAvx2SelfCheckingLoop(CancellationToken ct, Action? onHeartbeat = null)
     {
         long iterations = 0;
         while (!ct.IsCancellationRequested)
         {
+            onHeartbeat?.Invoke();
             if (Avx2.IsSupported)
             {
                 var a = Vector256.Create(1.000123, 2.000456, 3.000789, 4.000321);
@@ -504,11 +510,12 @@ public sealed class PerCoreStressEngine
         return (iterations, true);
     }
 
-    private static (long, bool) RunMixedFloatIntLoop(CancellationToken ct)
+    private static (long, bool) RunMixedFloatIntLoop(CancellationToken ct, Action? onHeartbeat = null)
     {
         long iterations = 0;
         while (!ct.IsCancellationRequested)
         {
+            onHeartbeat?.Invoke();
             if (!VerifyNumericBlock(iterations))
             {
                 return (iterations, false);
@@ -533,7 +540,7 @@ public sealed class PerCoreStressEngine
         return (iterations, true);
     }
 
-    private static (long, bool) RunCacheVerificationLoop(CancellationToken ct)
+    private static (long, bool) RunCacheVerificationLoop(CancellationToken ct, Action? onHeartbeat = null)
     {
         // 4 MB buffer per thread exercises L1/L2/L3 cache hierarchy
         const int length = 512 * 1024;
@@ -542,6 +549,7 @@ public sealed class PerCoreStressEngine
 
         while (!ct.IsCancellationRequested)
         {
+            onHeartbeat?.Invoke();
             ulong seed = 0xA5A55A5AF0F00F0FUL ^ (ulong)iterations;
             for (int i = 0; i < length; i += 8)
             {

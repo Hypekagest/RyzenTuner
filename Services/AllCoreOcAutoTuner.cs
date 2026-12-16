@@ -31,32 +31,37 @@ public sealed class AllCoreOcResult
 }
 
 /// <summary>
-/// Safe automated All-Core Overclock Auto-Tuner with selectable 25 MHz / 50 MHz step size.
-/// Algorithm:
-///   1. Escalate +stepMHz (+25 or +50 MHz) until instability (WHEA / math error / thermal abort) or hardware ceiling.
-///   2. On instability, step back -25 MHz and test.
-///   3. If stable, run a SECOND consecutive confirmation test at the exact same frequency.
-///   4. If still stable (2/2 passes), save & apply live and stop. If pass 2 fails, step back another -25 MHz and repeat.
+/// Safe automated All-Core Overclock Auto-Tuner with:
+///   - Selectable 25 MHz / 50 MHz step size
+///   - Atomic crash-recovery checkpoints flushed to disk BEFORE every SMU apply
+///   - "Phoenix-style" PreCrashInstabilityDetector (150ms WHEA-19/18, Clock Stretching, Vdroop, Thermal slope, Thread Stall)
+///     with instant emergency SMU frequency cut BEFORE a BSOD occurs
+///   - Exact backoff -25 MHz + 2/2 consecutive confirmation verification loop.
 /// </summary>
 public sealed class AllCoreOcAutoTuner
 {
     private readonly WheaMonitorService _wheaMonitor;
     private readonly RyzenSmuBridge _smuBridge;
+    private readonly NativeTelemetryService? _telemetryService;
+    private readonly TuningCheckpointService? _checkpointService;
 
     public event EventHandler<AllCoreOcStepProgress>? ProgressChanged;
     public event EventHandler<string>? LogMessage;
 
-    public AllCoreOcAutoTuner(WheaMonitorService wheaMonitor, RyzenSmuBridge smuBridge)
+    public AllCoreOcAutoTuner(
+        WheaMonitorService wheaMonitor,
+        RyzenSmuBridge smuBridge,
+        NativeTelemetryService? telemetryService = null,
+        TuningCheckpointService? checkpointService = null)
     {
         _wheaMonitor = wheaMonitor;
         _smuBridge = smuBridge;
+        _telemetryService = telemetryService;
+        _checkpointService = checkpointService;
     }
 
     public static int NormalizeStepMHz(int stepMHz) => stepMHz == 25 ? 25 : 50;
 
-    /// <summary>
-    /// Pure testable state-machine driver for Escalate -> StepBack -25 MHz -> Double-Confirm (2/2 passes).
-    /// </summary>
     public static (int FinalFreqMHz, bool HitInstability, bool DoubleConfirmed) RunEscalationDoubleConfirmSimulation(
         int startFreqMHz,
         int ceilingFreqMHz,
@@ -158,7 +163,8 @@ public sealed class AllCoreOcAutoTuner
         int secondsPerStep,
         int thermalAbortC,
         CancellationToken cancellationToken,
-        int stepMHz = 50)
+        int stepMHz = 50,
+        TuningCheckpoint? resumeFromCrash = null)
     {
         var env = topology.SafetyEnvelope;
         if (!env.SupportsManualAllCoreOc)
@@ -178,40 +184,76 @@ public sealed class AllCoreOcAutoTuner
 
         int safeFreq = env.ClampFrequencyMHz(startFreq);
         int maxTargetFreq = env.ClampFrequencyMHz(ceilingFreq);
-        double safeVolt = env.ClampVoltage(rawVoltage);
+        double safeVolt = resumeFromCrash != null && resumeFromCrash.AttemptedVoltageV > 0.8
+            ? env.ClampVoltage(resumeFromCrash.AttemptedVoltageV)
+            : env.ClampVoltage(rawVoltage);
         int safeThermalAbort = Math.Min(thermalAbortC, env.HardMaxThermalC);
         int stepDurationMs = Math.Clamp(secondsPerStep, 5, 120) * 1000;
 
         int estSteps = Math.Max(2, ((maxTargetFreq - safeFreq) / step) + 3);
-        int bestStableFreq = safeFreq;
+        int bestStableFreq = resumeFromCrash != null && resumeFromCrash.LastStableFreqMHz > 500
+            ? env.ClampFrequencyMHz(resumeFromCrash.LastStableFreqMHz)
+            : safeFreq;
         int stepsDone = 0;
         bool stoppedByThermal = false;
-        bool stoppedByError = false;
+        bool stoppedByError = resumeFromCrash != null;
 
-        Log($"[Auto-Tuner All-Core] Avvio profilo '{preset}' su {env.Codename}: partenza {safeFreq} MHz @ {safeVolt:F3}V, step +{step} MHz (tetto sicuro {maxTargetFreq} MHz, abort termico {safeThermalAbort}°C).");
-
-        // ============================================================
-        // PHASE 1: Escalate +step MHz until instability or ceiling
-        // ============================================================
-        int currentFreq = safeFreq;
-        while (currentFreq <= maxTargetFreq && !cancellationToken.IsCancellationRequested)
+        var cp = new TuningCheckpoint
         {
-            var (passed, thermalHit, errHit, reason) = await RunSingleAllCorePassAsync(
-                topology, currentFreq, safeVolt, stepDurationMs, safeThermalAbort,
-                stepsDone, estSteps, $"Salita +{step}MHz", cancellationToken);
+            Active = true,
+            TunerKind = "AllCoreOc",
+            CpuModelKey = SiliconMlEngine.ExtractCpuModelKey(topology.ProcessorName),
+            StepMHz = step,
+            SecondsPerStep = secondsPerStep,
+            ThermalAbortC = safeThermalAbort,
+            AllCorePresetName = preset.ToString(),
+            LastStableFreqMHz = bestStableFreq,
+            LastStableVoltageV = safeVolt
+        };
 
-            stepsDone++;
-            if (!passed)
+        int currentFreq = safeFreq;
+        if (resumeFromCrash != null)
+        {
+            int resumeFreq = TuningCheckpointService.ComputeResumeVerifyFreqMHz(resumeFromCrash, env);
+            Log($"[All-Core Crash Recovery] Ripresa automatica dopo riavvio a {resumeFromCrash.AttemptedFreqMHz} MHz -> parto direttamente dalla doppia verifica 2/2 a {resumeFreq} MHz!");
+            currentFreq = resumeFreq + 25; // Phase 2 starts at currentFreq - 25 = resumeFreq
+        }
+        else
+        {
+            Log($"[Auto-Tuner All-Core] Avvio profilo '{preset}' su {env.Codename}: partenza {safeFreq} MHz @ {safeVolt:F3}V, step +{step} MHz, Phoenix Pre-Crash Guard + Checkpoint atomici attivi.");
+
+            // ============================================================
+            // PHASE 1: Escalate +step MHz until instability or ceiling
+            // ============================================================
+            while (currentFreq <= maxTargetFreq && !cancellationToken.IsCancellationRequested)
             {
-                stoppedByThermal = thermalHit;
-                stoppedByError = errHit;
-                Log($"[Auto-Tuner All-Core] Instabilità rilevata a {currentFreq} MHz ({reason}) -> passo a backoff -25 MHz + doppia verifica!");
-                break;
-            }
+                cp.Phase = "Stage2Escalate";
+                cp.AttemptedFreqMHz = currentFreq;
+                cp.AttemptedVoltageV = safeVolt;
+                cp.LastStableFreqMHz = bestStableFreq;
+                cp.LastStableVoltageV = safeVolt;
+                _checkpointService?.SaveCheckpoint(cp);
 
-            bestStableFreq = currentFreq;
-            Log($"[All-Core] {currentFreq} MHz @ {safeVolt:F3}V SUPERATO (0 WHEA, verifica OK) -> provo +{step} MHz.");
-            currentFreq += step;
+                var (passed, thermalHit, errHit, reason) = await RunSingleAllCorePassAsync(
+                    topology, currentFreq, bestStableFreq, safeVolt, stepDurationMs, safeThermalAbort,
+                    stepsDone, estSteps, $"Salita +{step}MHz", cancellationToken);
+
+                stepsDone++;
+                if (!passed)
+                {
+                    stoppedByThermal = thermalHit;
+                    stoppedByError = errHit;
+                    Log($"[Auto-Tuner All-Core] Instabilità intercettata a {currentFreq} MHz ({reason}) -> backoff -25 MHz + doppia verifica 2/2!");
+                    break;
+                }
+
+                bestStableFreq = currentFreq;
+                cp.LastStableFreqMHz = bestStableFreq;
+                _checkpointService?.SaveCheckpoint(cp);
+
+                Log($"[All-Core] {currentFreq} MHz @ {safeVolt:F3}V SUPERATO (0 WHEA, Pre-Crash Guard OK) -> provo +{step} MHz.");
+                currentFreq += step;
+            }
         }
 
         // ============================================================
@@ -226,9 +268,17 @@ public sealed class AllCoreOcAutoTuner
 
         while (verifyFreq >= env.MinManualFreqMHz && !cancellationToken.IsCancellationRequested)
         {
+            int emergencyFallback = env.ClampFrequencyMHz(Math.Min(bestStableFreq, verifyFreq - 25));
+
+            cp.Phase = "Stage2Verify1";
+            cp.AttemptedFreqMHz = verifyFreq;
+            cp.AttemptedVoltageV = safeVolt;
+            cp.LastStableFreqMHz = bestStableFreq;
+            _checkpointService?.SaveCheckpoint(cp);
+
             Log($"[All-Core Verifica 1/2] Test stabilità a {verifyFreq} MHz @ {safeVolt:F3}V...");
             var (pass1, thm1, err1, reason1) = await RunSingleAllCorePassAsync(
-                topology, verifyFreq, safeVolt, stepDurationMs, safeThermalAbort,
+                topology, verifyFreq, emergencyFallback, safeVolt, stepDurationMs, safeThermalAbort,
                 Math.Max(estSteps - 2, stepsDone), Math.Max(estSteps, stepsDone + 2),
                 "Verifica 1/2", cancellationToken);
             stepsDone++;
@@ -242,9 +292,14 @@ public sealed class AllCoreOcAutoTuner
                 continue;
             }
 
+            cp.Phase = "Stage2Verify2";
+            cp.AttemptedFreqMHz = verifyFreq;
+            cp.LastStableFreqMHz = verifyFreq;
+            _checkpointService?.SaveCheckpoint(cp);
+
             Log($"[All-Core Verifica 2/2] Pass 1 OK! Ripeto il test alla stessa frequenza {verifyFreq} MHz @ {safeVolt:F3}V per conferma definitiva...");
             var (pass2, thm2, err2, reason2) = await RunSingleAllCorePassAsync(
-                topology, verifyFreq, safeVolt, stepDurationMs, safeThermalAbort,
+                topology, verifyFreq, emergencyFallback, safeVolt, stepDurationMs, safeThermalAbort,
                 Math.Max(estSteps - 1, stepsDone), Math.Max(estSteps, stepsDone + 1),
                 "Conferma 2/2", cancellationToken);
             stepsDone++;
@@ -269,6 +324,9 @@ public sealed class AllCoreOcAutoTuner
         {
             _smuBridge.ApplySafeAllCoreOc(finalFreq, safeVolt);
         }
+
+        // Clean completion -> clear crash recovery checkpoint!
+        _checkpointService?.ClearCheckpoint();
 
         string confirmTag = doubleConfirmed ? " (Doppia verifica 2/2 SUPERATA)" : "";
         string summary = $"All-Core OC completato{confirmTag}: {finalFreq} MHz @ {safeVolt:F3}V salvato e applicato!";
@@ -298,6 +356,7 @@ public sealed class AllCoreOcAutoTuner
     private async Task<(bool Passed, bool ThermalHit, bool ErrorHit, string Reason)> RunSingleAllCorePassAsync(
         CpuTopologyInfo topology,
         int freqMHz,
+        int emergencySafeFreqMHz,
         double voltV,
         int durationMs,
         int safeThermalAbort,
@@ -313,26 +372,72 @@ public sealed class AllCoreOcAutoTuner
         using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         int threadCount = Math.Max(1, topology.LogicalProcessors);
         int mismatchFlag = 0;
+        long[] heartbeats = new long[threadCount];
+        long startTick = Environment.TickCount64;
+        for (int i = 0; i < threadCount; i++) heartbeats[i] = startTick;
 
         var workerTask = Task.Run(() =>
         {
             Parallel.For(0, threadCount, new ParallelOptions { MaxDegreeOfParallelism = threadCount }, idx =>
             {
                 WorkloadMode mode = (idx % 2 == 0) ? WorkloadMode.Avx2Heavy : WorkloadMode.MixedFloatInt;
-                var (_, ok) = PerCoreStressEngine.ExecuteWorkload(mode, stepCts.Token);
+                var (_, ok) = PerCoreStressEngine.ExecuteWorkload(
+                    mode, stepCts.Token, () => Volatile.Write(ref heartbeats[idx], Environment.TickCount64));
                 if (!ok) Interlocked.Exchange(ref mismatchFlag, 1);
             });
         }, CancellationToken.None);
 
+        var detector = new PreCrashInstabilityDetector();
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < durationMs && !cancellationToken.IsCancellationRequested)
         {
-            await Task.Delay(450, cancellationToken);
+            await Task.Delay(150, cancellationToken);
+
+            long nowTick = Environment.TickCount64;
+            bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
+                                 heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
+
+            double avgClock = freqMHz;
+            double avgLoad = 95.0;
+            if (_telemetryService != null)
+            {
+                var (currMhz, _, loads) = _telemetryService.SamplePerLogicalProcessor();
+                if (currMhz.Length > 0) avgClock = currMhz.Average();
+                if (loads.Length > 0) avgLoad = loads.Average();
+            }
+
+            var sensors = _smuBridge.ReadLiveSensors();
+            var whea = _wheaMonitor.QueryRecentWheaEvents(topology, stepStartUtc.AddSeconds(-1), 5);
+            bool mismatch = Volatile.Read(ref mismatchFlag) != 0;
+
+            var assessment = detector.EvaluateSample(
+                targetFreqMHz: freqMHz,
+                targetVoltV: voltV,
+                safeThermalAbortC: safeThermalAbort,
+                measuredAvgClockMHz: avgClock,
+                measuredAvgLoadPct: avgLoad,
+                sensors: sensors,
+                wheaCount: whea.Count,
+                firstWheaType: whea.FirstOrDefault()?.ErrorType,
+                checksumMismatch: mismatch,
+                workerStalled: workerStalled,
+                nowTickMs: nowTick,
+                enforceTargetClockCheck: _smuBridge.LiveSmuWriteReady && sw.ElapsedMilliseconds > 1500);
+
+            if (assessment.InstabilityDetected)
+            {
+                // EMERGENCY SMU CUT BEFORE BSOD!
+                if (_smuBridge.LiveSmuWriteReady)
+                {
+                    _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, voltV);
+                }
+                stepCts.Cancel();
+                try { await workerTask; } catch { }
+                return (false, assessment.IsThermalTrigger, !assessment.IsThermalTrigger, assessment.Reason);
+            }
 
             double stepFrac = Math.Min(1.0, sw.ElapsedMilliseconds / (double)durationMs);
             double overallPct = Math.Min(98.0, ((stepIndex + stepFrac) / Math.Max(1, totalEstSteps)) * 100.0);
-
-            var sensors = _smuBridge.ReadLiveSensors();
             string tempText = sensors.TctlTempC.HasValue ? $" • Temp: {sensors.TctlTempC.Value:F1}°C" : "";
 
             ProgressChanged?.Invoke(this, new AllCoreOcStepProgress
@@ -342,28 +447,6 @@ public sealed class AllCoreOcAutoTuner
                 ProgressPercent = overallPct,
                 StatusText = $"{phaseLabel}: {freqMHz} MHz @ {voltV:F3}V ({sw.Elapsed.TotalSeconds:F0}/{durationMs / 1000}s){tempText}"
             });
-
-            if (sensors.TctlTempC.HasValue && sensors.TctlTempC.Value >= safeThermalAbort)
-            {
-                stepCts.Cancel();
-                try { await workerTask; } catch { }
-                return (false, true, false, $"Stop termico {sensors.TctlTempC.Value:F1}°C >= {safeThermalAbort}°C");
-            }
-
-            var whea = _wheaMonitor.QueryRecentWheaEvents(topology, stepStartUtc.AddSeconds(-1), 5);
-            if (whea.Count > 0)
-            {
-                stepCts.Cancel();
-                try { await workerTask; } catch { }
-                return (false, false, true, $"{whea.Count} eventi WHEA ({whea[0].ErrorType})");
-            }
-
-            if (Volatile.Read(ref mismatchFlag) != 0)
-            {
-                stepCts.Cancel();
-                try { await workerTask; } catch { }
-                return (false, false, true, "Errore calcolo aritmetico/AVX2");
-            }
         }
 
         stepCts.Cancel();

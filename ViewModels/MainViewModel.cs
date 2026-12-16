@@ -20,6 +20,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly BenchmarkService _benchmarkService;
     private readonly ModuleInstallerService _moduleInstaller = new();
     private readonly AppSettingsService _settingsService;
+    private readonly TuningCheckpointService _checkpointService;
     private readonly StartupTaskService _startupTaskService = new();
     private readonly AppSettings _appSettings;
     private readonly SiliconMlEngine _mlEngine;
@@ -564,6 +565,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         _benchmarkService = new BenchmarkService(profilesDirectory: _profileService.ProfilesDirectory);
         _settingsService = new AppSettingsService(_profileService.ProfilesDirectory);
+        _checkpointService = new TuningCheckpointService(_profileService.ProfilesDirectory);
         _appSettings = _settingsService.Load();
 
         Topology = _telemetryService.DetectTopology();
@@ -572,8 +574,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _smuBridge = new RyzenSmuBridge(Topology);
         _hybridOcEngine = new HybridOcEngine(_smuBridge, Topology);
         _stressEngine = new PerCoreStressEngine(_wheaService);
-        _allCoreAutoTuner = new AllCoreOcAutoTuner(_wheaService, _smuBridge);
-        _perCoreOcAutoTuner = new PerCoreOcAutoTuner(_telemetryService, _wheaService, _smuBridge, _mlEngine);
+        _allCoreAutoTuner = new AllCoreOcAutoTuner(_wheaService, _smuBridge, _telemetryService, _checkpointService);
+        _perCoreOcAutoTuner = new PerCoreOcAutoTuner(_telemetryService, _wheaService, _smuBridge, _mlEngine, _checkpointService);
         _hybridThermalAbortC = Safety.DefaultThermalAbortC;
 
         foreach (var mapping in Topology.CoreMappings)
@@ -626,7 +628,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.4.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.5.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -1017,12 +1019,132 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void StopDiagnostic() => _diagnosticCts?.Cancel();
 
-    public async Task StartAllCoreAutoTuneAsync()
+    public TuningCheckpoint? PendingCrashCheckpoint => _checkpointService.LoadPendingCrashCheckpoint();
+
+    public void DiscardCrashCheckpoint() => _checkpointService.ClearCheckpoint();
+
+    /// <summary>
+    /// Automatically recovers the last proven stable state after a BSOD/unexpected reboot during tuning,
+    /// trains the local ML model on the crashed frequency/CO, and persists the recovered profile immediately.
+    /// </summary>
+    public (int SafeFreqMHz, int ResumeVerifyFreqMHz, string Summary) RecoverStableStateFromCrashCheckpoint(TuningCheckpoint cp)
+    {
+        int safeFreq = TuningCheckpointService.ComputeRecoveredSafeFreqMHz(cp, Safety);
+        int resumeFreq = TuningCheckpointService.ComputeResumeVerifyFreqMHz(cp, Safety);
+        double safeVolt = cp.LastStableVoltageV > 0.8
+            ? Safety.ClampVoltage(cp.LastStableVoltageV)
+            : (cp.AttemptedVoltageV > 0.8 ? Safety.ClampVoltage(cp.AttemptedVoltageV) : Safety.DefaultAllCoreVoltageV);
+
+        // Feed the crash into the local Online ML model as a hard instability observation!
+        int mlCore = cp.AttemptedCoreIndex >= 0 ? cp.AttemptedCoreIndex : 0;
+        int mlCo = cp.AttemptedCoreIndex >= 0 ? cp.AttemptedCoreCo : (Cores.FirstOrDefault()?.CurveOptimizerOffset ?? 0);
+        _mlEngine.ObserveCoreTest(
+            Topology,
+            mlCore,
+            testedCo: mlCo,
+            freqMHz: cp.AttemptedFreqMHz > 500 ? cp.AttemptedFreqMHz : safeFreq,
+            voltV: safeVolt,
+            passed: false,
+            hadWhea: true);
+
+        // Restore any verified per-core CO & peaks saved before crash
+        if (cp.VerifiedCoByCore.Count > 0)
+        {
+            _isApplyingProfile = true;
+            try
+            {
+                foreach (var core in Cores)
+                {
+                    if (cp.VerifiedCoByCore.TryGetValue(core.CoreIndex, out int co))
+                    {
+                        core.CurveOptimizerOffset = Safety.ClampCo(co);
+                        core.RecommendedCoOffset = core.CurveOptimizerOffset;
+                        core.HasConverged = true;
+                    }
+                    if (cp.MeasuredPeakMHzByCore.TryGetValue(core.CoreIndex, out int peak) && peak > 500)
+                    {
+                        core.MeasuredMaxBoostMHz = peak;
+                    }
+                }
+            }
+            finally
+            {
+                _isApplyingProfile = false;
+            }
+        }
+
+        if (cp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase))
+        {
+            var recoveredRes = new PerCoreOcResult
+            {
+                Success = true,
+                GeneratedGamingProfile = PerCoreOcAutoTuner.BuildAutoGamingProfile(
+                    Topology,
+                    cp.VerifiedCoByCore.Count > 0 ? cp.VerifiedCoByCore : Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset),
+                    cp.MeasuredPeakMHzByCore.Count > 0 ? cp.MeasuredPeakMHzByCore : Cores.ToDictionary(c => c.CoreIndex, c => safeFreq),
+                    safeFreq,
+                    safeVolt),
+                MeasuredPeakMHzPerCore = cp.MeasuredPeakMHzByCore,
+                OptimalCoPerCore = cp.VerifiedCoByCore.Count > 0 ? cp.VerifiedCoByCore : Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset),
+                MeasuredAllGameMHz = safeFreq,
+                ValidatedGamingVoltageV = safeVolt,
+                UsedActiveFreqOverclock = Safety.SupportsManualAllCoreOc,
+                Summary = $"Recuperato dopo crash a {cp.AttemptedFreqMHz} MHz -> ultimo stabile {safeFreq} MHz @ {safeVolt:F3}V"
+            };
+
+            var gp = recoveredRes.GeneratedGamingProfile;
+            var existing = Profiles.FirstOrDefault(p => p.Name.Equals(gp.Name, StringComparison.OrdinalIgnoreCase));
+            if (existing != null) Profiles[Profiles.IndexOf(existing)] = gp;
+            else Profiles.Add(gp);
+
+            ActiveManualFreqMHz = safeFreq;
+            ActiveManualVoltageV = safeVolt;
+            _profileService.SaveProfile(gp);
+            SelectedProfile = gp;
+            UpdateProfilesTableFromGamingOc(recoveredRes);
+            PerCoreGamingOcStatus = recoveredRes.Summary;
+        }
+        else
+        {
+            var recoveredAllCore = new AllCoreOcResult
+            {
+                Success = true,
+                RecommendedFreqMHz = safeFreq,
+                RecommendedVoltageV = safeVolt,
+                StoppedByWheaOrError = true,
+                Summary = $"Recuperato dopo crash a {cp.AttemptedFreqMHz} MHz -> ultimo stabile {safeFreq} MHz @ {safeVolt:F3}V"
+            };
+            ActiveManualFreqMHz = safeFreq;
+            ActiveManualVoltageV = safeVolt;
+            SaveCurrentProfile();
+            UpdateProfilesTableFromAllCoreOc(recoveredAllCore);
+            AllCoreTuneStatus = recoveredAllCore.Summary;
+        }
+
+        RefreshAiPredictions();
+        RefreshAutoTunerProfileCards();
+
+        string msg = $"Crash Recovery completato: ultimo step stabile {safeFreq} MHz @ {safeVolt:F3}V salvato (crash rilevato a {cp.AttemptedFreqMHz} MHz).";
+        LastSmuActionBanner = msg;
+        AppendLog($"[Crash Recovery] {msg}");
+        return (safeFreq, resumeFreq, msg);
+    }
+
+    public async Task StartAllCoreAutoTuneAsync(TuningCheckpoint? resumeFromCrash = null)
     {
         if (!CanStartAllCoreTune) return;
 
+        if (resumeFromCrash != null)
+        {
+            AllCoreStepMHz = AllCoreOcAutoTuner.NormalizeStepMHz(resumeFromCrash.StepMHz);
+            if (Enum.TryParse<AllCoreTuningPreset>(resumeFromCrash.AllCorePresetName, out var parsedPreset))
+            {
+                SelectedAllCorePreset = parsedPreset;
+            }
+        }
+
         IsAllCoreTuning = true;
-        AllCoreTuneProgress = 0;
+        AllCoreTuneProgress = resumeFromCrash != null ? 80 : 0;
         _allCoreTuneCts = new CancellationTokenSource();
 
         try
@@ -1033,7 +1155,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 AllCoreSecondsPerStep,
                 HybridThermalAbortC,
                 _allCoreTuneCts.Token,
-                stepMHz: AllCoreStepMHz);
+                stepMHz: AllCoreStepMHz,
+                resumeFromCrash: resumeFromCrash);
 
             if (res.Success)
             {
@@ -1052,6 +1175,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (OperationCanceledException)
         {
+            _checkpointService.ClearCheckpoint();
             AllCoreTuneStatus = "Auto-Tuner All-Core interrotto dall'utente.";
             AppendLog("[Auto-Tuner All-Core] Interrotto dall'utente.");
         }
@@ -1074,18 +1198,24 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         });
     }
 
-    public async Task StartPerCoreGamingOcAsync()
+    public async Task StartPerCoreGamingOcAsync(TuningCheckpoint? resumeFromCrash = null)
     {
         if (!CanStartPerCoreGamingOc) return;
 
+        if (resumeFromCrash != null)
+        {
+            GamingOcStepMHz = AllCoreOcAutoTuner.NormalizeStepMHz(resumeFromCrash.StepMHz);
+        }
+
         IsPerCoreGamingOcRunning = true;
-        PerCoreGamingOcProgress = 0;
+        PerCoreGamingOcProgress = resumeFromCrash != null ? 80 : 0;
         _perCoreOcCts = new CancellationTokenSource();
 
         try
         {
             var res = await _perCoreOcAutoTuner.RunPerCoreGamingOcAsync(
-                Topology, Cores, PerCoreGamingSeconds, HybridThermalAbortC, _perCoreOcCts.Token, stepMHz: GamingOcStepMHz);
+                Topology, Cores, PerCoreGamingSeconds, HybridThermalAbortC, _perCoreOcCts.Token,
+                stepMHz: GamingOcStepMHz, resumeFromCrash: resumeFromCrash);
 
             if (res.Success)
             {
@@ -1121,6 +1251,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (OperationCanceledException)
         {
+            _checkpointService.ClearCheckpoint();
             PerCoreGamingOcStatus = "Test Per-Core Gaming OC interrotto.";
             AppendLog("[Per-Core Gaming OC] Interrotto dall'utente.");
         }
@@ -1271,7 +1402,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.4.0",
+            AppVersion = "4.5.0",
             TimestampUtc = DateTime.UtcNow
         };
     }

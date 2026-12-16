@@ -52,6 +52,50 @@ public partial class MainWindow : Window
             {
                 _ = _vm.SyncCloudFleetAsync();
             }
+
+            if (!App.IsStartupLaunch)
+            {
+                var crashCp = _vm.PendingCrashCheckpoint;
+                if (crashCp != null)
+                {
+                    var (safeFreq, resumeFreq, _) = _vm.RecoverStableStateFromCrashCheckpoint(crashCp);
+                    string tunerName = crashCp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase)
+                        ? "Gaming OC Auto"
+                        : "Auto-Tuner All-Core OC";
+
+                    string crashDetail = crashCp.Phase == "Stage1Core"
+                        ? $"Core #{crashCp.AttemptedCoreIndex} (CO {crashCp.AttemptedCoreCo})"
+                        : $"{crashCp.AttemptedFreqMHz} MHz";
+
+                    var choice = MessageBox.Show(
+                        $"Rilevato riavvio imprevisto durante {tunerName} ({crashDetail}).\n\n" +
+                        $"Tutti i progressi fino all'ultimo step stabile ({safeFreq} MHz) e i CO verificati sono già stati recuperati e salvati automaticamente.\n\n" +
+                        $"Vuoi RIPRENDERE subito la doppia verifica 2/2 da {resumeFreq} MHz (saltando gli step già superati)?\n" +
+                        $"• SÌ = Riprendi verifica 2/2 da {resumeFreq} MHz\n" +
+                        $"• NO = Mantieni e carica l'ultimo step stabile salvato ({safeFreq} MHz)",
+                        "RyzenTuner — Crash Recovery Automatico",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+
+                    if (choice == MessageBoxResult.Yes)
+                    {
+                        _vm.ActiveNavIndex = 2;
+                        if (crashCp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await _vm.StartPerCoreGamingOcAsync(crashCp);
+                        }
+                        else
+                        {
+                            await _vm.StartAllCoreAutoTuneAsync(crashCp);
+                        }
+                    }
+                    else
+                    {
+                        _vm.DiscardCrashCheckpoint();
+                        _vm.ApplyActiveModeToSmu();
+                    }
+                }
+            }
         };
 
         Closed += (_, _) => _vm.Dispose();

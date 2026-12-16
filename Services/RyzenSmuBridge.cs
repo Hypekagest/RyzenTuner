@@ -12,9 +12,15 @@ public sealed class LiveHardwareSensors
     public bool IsLiveSmuData { get; init; }
     public double? TctlTempC { get; init; }
     public double? VcoreVolts { get; init; }
+    public double? RequestedVidVolts { get; init; }
     public double? PackagePowerWatts { get; init; }
     public double? TdcAmps { get; init; }
     public double? EdcAmps { get; init; }
+    public double? VsocVolts { get; init; }
+    public double? FclkMHz { get; init; }
+    public double? UclkMHz { get; init; }
+    public double? MclkMHz { get; init; }
+    public double? VrmTempC { get; init; }
     public string SourceLabel { get; init; } = "Native Windows";
 }
 
@@ -116,6 +122,12 @@ public sealed class RyzenSmuBridge : IDisposable
                 double? ppt = parts.Length > 3 ? ParseDouble(parts[3]) : null;
                 double? tdc = parts.Length > 4 ? ParseDouble(parts[4]) : null;
                 double? edc = parts.Length > 5 ? ParseDouble(parts[5]) : null;
+                double? vid = parts.Length > 6 ? ParseDouble(parts[6]) : null;
+                double? vsoc = parts.Length > 7 ? ParseDouble(parts[7]) : null;
+                double? fclk = parts.Length > 8 ? ParseDouble(parts[8]) : null;
+                double? uclk = parts.Length > 9 ? ParseDouble(parts[9]) : null;
+                double? mclk = parts.Length > 10 ? ParseDouble(parts[10]) : null;
+                double? vrmTemp = parts.Length > 11 ? ParseDouble(parts[11]) : null;
 
                 if (temp.HasValue || vcore.HasValue || ppt.HasValue)
                 {
@@ -124,9 +136,15 @@ public sealed class RyzenSmuBridge : IDisposable
                         IsLiveSmuData = true,
                         TctlTempC = temp,
                         VcoreVolts = vcore,
+                        RequestedVidVolts = vid,
                         PackagePowerWatts = ppt,
                         TdcAmps = tdc,
                         EdcAmps = edc,
+                        VsocVolts = vsoc,
+                        FclkMHz = fclk,
+                        UclkMHz = uclk,
+                        MclkMHz = mclk,
+                        VrmTempC = vrmTemp,
                         SourceLabel = "SMU Live (PawnIO)"
                     };
                 }

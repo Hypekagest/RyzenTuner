@@ -32,10 +32,12 @@ public partial class MainWindow : Window
         {
             ClockChart.AddSample(sample.AvgClock, sample.PeakClock);
             LoadChart.AddSample(sample.AvgLoad);
+            VdroopChart.AddSample(sample.VdroopMv, sample.TempC);
         };
 
         ClockChart.AddSample(_vm.AverageClockMHz, _vm.PeakClockMHz);
         LoadChart.AddSample(_vm.AverageLoadPercent);
+        VdroopChart.AddSample(_vm.ProTelemetry.CurrentVdroopMv, _vm.LiveTempValue);
 
         Loaded += async (_, _) =>
         {
@@ -226,6 +228,11 @@ public partial class MainWindow : Window
                 MessageBox.Show(res.Message, $"RyzenTuner — {_vm.SelectedProfileRow.Name}", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
+    }
+
+    private void ResetTelemetryPeaks_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ResetProTelemetryPeaks();
     }
 
     private void SaveProfilesTable_Click(object sender, RoutedEventArgs e)

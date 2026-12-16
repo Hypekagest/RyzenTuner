@@ -151,9 +151,15 @@ namespace RyzenTuner.SmuHost
             InvokeOptional("RefreshPowerTable");
             double? temp = ReadCpuTemperature();
             double? vcore = null;
+            double? vid = null;
             double? ppt = null;
             double? tdc = null;
             double? edc = null;
+            double? vsoc = null;
+            double? fclk = null;
+            double? uclk = null;
+            double? mclk = null;
+            double? vrmTemp = null;
 
             FieldInfo ptField = _cpuType.GetField("powerTable", BindingFlags.Public | BindingFlags.Instance);
             PropertyInfo ptProp = _cpuType.GetProperty("powerTable", BindingFlags.Public | BindingFlags.Instance);
@@ -162,15 +168,24 @@ namespace RyzenTuner.SmuHost
             if (pt != null)
             {
                 Type ptType = pt.GetType();
-                vcore = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VOLTAGE", "VDDCR_VDD_VID");
-                double? vddCurrent = ReadFloatProperty(pt, ptType, "VDDCR_VDD_CURRENT");
+                vcore = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VOLTAGE", "VDDCR_VDD1_VOLTAGE");
+                vid = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VID", "VDDCR_VDD1_VID");
+                if (!vcore.HasValue) vcore = vid;
+
+                double? vddCurrent = ReadFloatProperty(pt, ptType, "VDDCR_VDD_CURRENT", "VDDCR_VDD1_CURRENT");
+                vsoc = ReadFloatProperty(pt, ptType, "VDDCR_SOC_VOLTAGE", "VDDCR_SOC");
+                fclk = ReadFloatProperty(pt, ptType, "FCLK");
+                uclk = ReadFloatProperty(pt, ptType, "UCLK");
+                mclk = ReadFloatProperty(pt, ptType, "MCLK");
+                vrmTemp = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VRM_TEMP", "VDDCR_SOC_VRM_TEMP");
 
                 PropertyInfo tableProp = ptType.GetProperty("Table");
                 float[] tableObj = tableProp != null ? tableProp.GetValue(pt, null) as float[] : null;
-                if (tableObj != null && tableObj.Length >= 6)
+                if (tableObj != null && tableObj.Length >= 8)
                 {
                     if (tableObj[1] > 1.0f && tableObj[1] < 400.0f) ppt = tableObj[1];
                     if (tableObj[3] > 0.5f && tableObj[3] < 300.0f) tdc = tableObj[3];
+                    if (tableObj[5] > 0.5f && tableObj[5] < 350.0f && (!temp.HasValue || Math.Abs(tableObj[5] - temp.Value) > 5.0)) edc = tableObj[5];
                     if (!temp.HasValue && tableObj[5] > 15.0f && tableObj[5] < 115.0f) temp = tableObj[5];
                 }
 
@@ -182,9 +197,14 @@ namespace RyzenTuner.SmuHost
                 {
                     tdc = vddCurrent.Value;
                 }
+                if (!edc.HasValue && vddCurrent.HasValue)
+                {
+                    edc = vddCurrent.Value;
+                }
             }
 
-            WriteLine("OK|" + Fmt(temp) + "|" + Fmt(vcore) + "|" + Fmt(ppt) + "|" + Fmt(tdc) + "|" + Fmt(edc));
+            WriteLine("OK|" + Fmt(temp) + "|" + Fmt(vcore) + "|" + Fmt(ppt) + "|" + Fmt(tdc) + "|" + Fmt(edc) +
+                      "|" + Fmt(vid) + "|" + Fmt(vsoc) + "|" + Fmt(fclk) + "|" + Fmt(uclk) + "|" + Fmt(mclk) + "|" + Fmt(vrmTemp));
         }
 
         private static void HandlePbo(string[] parts)

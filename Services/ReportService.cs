@@ -15,10 +15,11 @@ public static class ReportService
         IReadOnlyList<CoreTelemetry> cores,
         IReadOnlyList<WheaEventEntry> wheaEvents,
         IReadOnlyList<BenchmarkResult> benchmarks,
-        string activePowerPlanName)
+        string activePowerPlanName,
+        ProTelemetrySnapshot? proTelemetry = null)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# RyzenTuner v4.5.0 by Hypekagest © 2026 — Report Diagnostica & Tuning");
+        sb.AppendLine("# RyzenTuner v4.6.0 by Hypekagest © 2026 — Report Diagnostica & Tuning");
         sb.AppendLine($"Generato il: **{DateTime.Now:yyyy-MM-dd HH:mm:ss}** | *Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.*");
         sb.AppendLine();
         sb.AppendLine("## 1. Sistema & CPU");
@@ -28,6 +29,14 @@ public static class ReportService
         sb.AppendLine($"- **Cache:** L2 {topology.L2CacheKBPerCore} KB/core • L3 {topology.L3CacheMBTotal} MB totali");
         sb.AppendLine($"- **Piano energetico Windows attivo:** {activePowerPlanName}");
         sb.AppendLine($"- **Sicurezza Driver:** Zero-WinRing0 (Compatibile Windows Defender & HVCI)");
+        if (proTelemetry != null)
+        {
+            sb.AppendLine($"- **Vdroop Live / Picco:** {proTelemetry.VdroopDisplay} ({proTelemetry.VdroopSubText})");
+            sb.AppendLine($"- **Clock Stretching:** {proTelemetry.ClockStretchDisplay} ({proTelemetry.ClockStretchSubText})");
+            sb.AppendLine($"- **Bottleneck Limiter:** {proTelemetry.ActiveLimiterLabel} ({proTelemetry.ActiveLimiterSubText})");
+            sb.AppendLine($"- **VSoC & Infinity Fabric:** {proTelemetry.VsocFabricDisplay} ({proTelemetry.VsocFabricSubText})");
+            sb.AppendLine($"- **Margine Termico & Efficienza:** {proTelemetry.ThermalHeadroomDisplay} • {proTelemetry.EfficiencyDisplay} ({proTelemetry.EfficiencySubText})");
+        }
         sb.AppendLine();
 
         sb.AppendLine("## 2. Matrice Stabilità & Curve Optimizer Per-Core");

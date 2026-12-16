@@ -25,6 +25,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly AppSettings _appSettings;
     private readonly SiliconMlEngine _mlEngine;
     private readonly CloudFleetService _cloudFleet = new();
+    private readonly ProTelemetryAnalyzer _proTelemetryAnalyzer = new();
     private readonly RyzenSmuBridge _smuBridge;
     private readonly HybridOcEngine _hybridOcEngine;
     private readonly PerCoreStressEngine _stressEngine;
@@ -124,7 +125,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private int _hybridThermalAbortC = 88;
     private bool _hybridRevertOnWhea = true;
 
-    public event EventHandler<(double AvgClock, double PeakClock, double AvgLoad)>? TelemetrySampled;
+    private ProTelemetrySnapshot _proTelemetry = new();
+
+    public event EventHandler<(double AvgClock, double PeakClock, double AvgLoad, double VdroopMv, double TempC)>? TelemetrySampled;
+
+    public ProTelemetrySnapshot ProTelemetry
+    {
+        get => _proTelemetry;
+        private set { _proTelemetry = value; OnPropertyChanged(); }
+    }
 
     public CpuTopologyInfo Topology { get; }
     public RyzenSafetyEnvelope Safety => Topology.SafetyEnvelope;
@@ -628,7 +637,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.5.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.6.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -722,6 +731,21 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             LivePowerSub = "Limite PPT";
         }
 
+        // Pro Telemetry Analytics (Real SVI2 Vdroop, VRM LLC Impedance, Clock Stretching %, Bottleneck Limiter, VSoC/FCLK, MHz/W)
+        ProTelemetry = _proTelemetryAnalyzer.Analyze(
+            sensors: sensors,
+            avgClockMHz: AverageClockMHz,
+            peakClockMHz: PeakClockMHz,
+            avgLoadPct: AverageLoadPercent,
+            activePptLimitW: ActivePpt,
+            activeTdcLimitA: ActiveTdc,
+            activeEdcLimitA: ActiveEdc,
+            safeThermalLimitC: HybridThermalAbortC,
+            targetManualFreqMHz: ActiveManualFreqMHz,
+            targetManualVoltV: ActiveManualVoltageV,
+            activeMode: ActiveMode,
+            safety: Safety);
+
         // Tick Hybrid OC Watchdog if enabled
         if (HybridOcEnabled && SelectedProfile != null)
         {
@@ -732,7 +756,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         RamUsageText = $"{mem.UsedRamGB:F1} / {mem.TotalRamGB:F1} GB ({mem.MemoryLoadPercent}%)";
         UptimeText = $"Uptime {(int)mem.Uptime.TotalHours}h {mem.Uptime.Minutes:D2}m";
 
-        TelemetrySampled?.Invoke(this, (AverageClockMHz, PeakClockMHz, AverageLoadPercent));
+        TelemetrySampled?.Invoke(this, (AverageClockMHz, PeakClockMHz, AverageLoadPercent, ProTelemetry.CurrentVdroopMv, LiveTempValue));
+    }
+
+    public void ResetProTelemetryPeaks()
+    {
+        _proTelemetryAnalyzer.ResetSessionPeaks();
+        SampleTelemetry();
+        AppendLog("[Pro Telemetry] Picchi sessione (Vdroop, Clock Stretch, Tctl, Vcore Min/Max) azzerati.");
     }
 
     public SmuApplyResult ApplyActiveModeToSmu()
@@ -1402,7 +1433,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.5.0",
+            AppVersion = "4.6.0",
             TimestampUtc = DateTime.UtcNow
         };
     }
@@ -1479,7 +1510,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         string activePlan = PowerPlans.FirstOrDefault(p => p.IsActive)?.Name ?? "N/D";
         return ReportService.GenerateFullDiagnosticReport(
-            Topology, SelectedProfile, Cores, WheaEvents, BenchmarkHistory, activePlan);
+            Topology, SelectedProfile, Cores, WheaEvents, BenchmarkHistory, activePlan, ProTelemetry);
     }
 
     public bool TryLaunchRyzenMaster()

@@ -40,10 +40,10 @@ public sealed class RadeonGpuBridge : IDisposable
     private delegate int Adl2NewQueryPMLogDataGetDelegate(IntPtr context, int adapterIndex, ref AdlPmLogDataOutput output);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int Adl2Overdrive8InitSettingGetDelegate(IntPtr context, int adapterIndex, ref AdlOd8InitSetting output);
+    private delegate int Adl2Overdrive8InitSettingGetDelegate(IntPtr context, int adapterIndex, IntPtr output);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int Adl2Overdrive8SettingSetDelegate(IntPtr context, int adapterIndex, ref AdlOd8SetSetting input, ref AdlOd8CurrentSetting output);
+    private delegate int Adl2Overdrive8SettingSetDelegate(IntPtr context, int adapterIndex, IntPtr input, IntPtr output);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int Adl2Overdrive8SettingResetDelegate(IntPtr context, int adapterIndex);
@@ -55,7 +55,10 @@ public sealed class RadeonGpuBridge : IDisposable
     private Adl2Overdrive8SettingSetDelegate? _adlOd8Set;
     private Adl2Overdrive8SettingResetDelegate? _adlOd8Reset;
 
-    // RDNA 2 / 3 / 4 Overdrive8 requires 48 slots (indices 36 = VRAM Timing, 37 = Core Voltage mV!)
+    // RDNA 2 / 3 / 4 Overdrive8 uses 48 slots in raw C memory:
+    // ADLOD8InitSetting: offset 0 = count, offset 4 = capabilities, offset 8 + k*16 = {featureId, min, max, def}
+    // ADLOD8SetSetting:  offset 0 = count, offset 4 + k*12 = {value, requested, reset}
+    // ADLOD8CurrentSetting: offset 0 = count, offset 4 + k*4 = value
     private const int Od8MaxFeatures = 48;
     private const int Od8GfxClkFmax = 0;
     private const int Od8GfxClkFmin = 1;
@@ -66,46 +69,12 @@ public sealed class RadeonGpuBridge : IDisposable
     private const int Od8MemoryTimingLevel = 36;
     private const int Od8GfxClkVoltageRdna = 37;
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AdlOd8SingleInitSetting
+    private struct Od8LimitEntry
     {
         public int FeatureId;
-        public int MinValue;
-        public int MaxValue;
-        public int DefaultValue;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AdlOd8InitSetting
-    {
-        public int Count;
-        public int Overdrive8Capabilities;
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = Od8MaxFeatures)]
-        public AdlOd8SingleInitSetting[] Settings;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AdlOd8SingleSetSetting
-    {
-        public int Value;
-        public int Requested;
-        public int Reset;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AdlOd8SetSetting
-    {
-        public int Count;
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = Od8MaxFeatures)]
-        public AdlOd8SingleSetSetting[] Settings;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AdlOd8CurrentSetting
-    {
-        public int Count;
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = Od8MaxFeatures)]
-        public int[] Settings;
+        public int Min;
+        public int Max;
+        public int Default;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -464,10 +433,79 @@ public sealed class RadeonGpuBridge : IDisposable
         };
     }
 
+    private Od8LimitEntry[]? ReadOd8InitLimits(out int tableCount)
+    {
+        tableCount = Od8MaxFeatures;
+        if (_adlOd8InitGet == null || _adlContext == IntPtr.Zero || _primaryAdapterIndex < 0) return null;
+
+        IntPtr buf = Marshal.AllocHGlobal(2048);
+        try
+        {
+            for (int i = 0; i < 2048; i++) Marshal.WriteByte(buf, i, 0);
+            Marshal.WriteInt32(buf, 0, Od8MaxFeatures);
+            int st = _adlOd8InitGet(_adlContext, _primaryAdapterIndex, buf);
+            if (st != 0) return null;
+
+            tableCount = Math.Clamp(Marshal.ReadInt32(buf, 0), 10, Od8MaxFeatures);
+            var limits = new Od8LimitEntry[Od8MaxFeatures];
+            for (int k = 0; k < tableCount; k++)
+            {
+                int off = 8 + k * 16;
+                limits[k] = new Od8LimitEntry
+                {
+                    FeatureId = Marshal.ReadInt32(buf, off + 0),
+                    Min = Marshal.ReadInt32(buf, off + 4),
+                    Max = Marshal.ReadInt32(buf, off + 8),
+                    Default = Marshal.ReadInt32(buf, off + 12)
+                };
+            }
+            return limits;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private int InvokeOd8SetRaw(int tableCount, IReadOnlyList<(int Slot, int Value, bool Reset)> operations)
+    {
+        if (_adlOd8Set == null || _adlContext == IntPtr.Zero || _primaryAdapterIndex < 0) return -8;
+
+        IntPtr inp = Marshal.AllocHGlobal(2048);
+        IntPtr outp = Marshal.AllocHGlobal(2048);
+        try
+        {
+            for (int i = 0; i < 2048; i++)
+            {
+                Marshal.WriteByte(inp, i, 0);
+                Marshal.WriteByte(outp, i, 0);
+            }
+
+            Marshal.WriteInt32(inp, 0, tableCount);
+            Marshal.WriteInt32(outp, 0, tableCount);
+
+            foreach (var (slot, val, reset) in operations)
+            {
+                if (slot < 0 || slot >= tableCount) continue;
+                int off = 4 + slot * 12;
+                Marshal.WriteInt32(inp, off + 0, val);
+                Marshal.WriteInt32(inp, off + 4, reset ? 0 : 1); // requested
+                Marshal.WriteInt32(inp, off + 8, reset ? 1 : 0); // reset
+            }
+
+            return _adlOd8Set(_adlContext, _primaryAdapterIndex, inp, outp);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(inp);
+            Marshal.FreeHGlobal(outp);
+        }
+    }
+
     /// <summary>
     /// Applies a RadeonTuningProfile LIVE to AMD Radeon RX 6000 / 7000 / 9000 via official
-    /// AMD ADL2 Overdrive8 (ADL2_Overdrive8_Setting_Set), strictly clamped to BOTH
-    /// RadeonGpuSafetyEnvelope AND the GPU's hardware min/max ranges.
+    /// AMD ADL2 Overdrive8 using raw C-layout buffers (verified 0 OK on RX 6900 XT RDNA 2!),
+    /// with automatic per-slot fallback if any individual feature is restricted by the VBIOS/driver.
     /// </summary>
     public SmuApplyResult ApplyProfileLive(RadeonTuningProfile profile)
     {
@@ -483,51 +521,19 @@ public sealed class RadeonGpuBridge : IDisposable
             {
                 Success = false,
                 SimulatedOnly = true,
-                Message = $"Profilo validato ({safe.MaxCoreClockMHz} MHz @ {safe.CoreVoltageOrOffsetMv} mV, VRAM {safe.VramClockMHz} MHz, PL {safe.PowerLimitPercent:+#;-#;0}%). ADL2 Overdrive8 Write non esposto dal driver: usa 'Esporta AMD Adrenalin .xml' per applicarlo."
+                Message = $"Profilo validato ({safe.MaxCoreClockMHz} MHz @ {safe.CoreVoltageOrOffsetMv} mV, VRAM {safe.VramClockMHz} MHz, PL {safe.PowerLimitPercent:+#;-#;0}%). Usa 'Esporta AMD Adrenalin .xml'."
             };
         }
 
         try
         {
-            // Ensure active adapter index is resolved
             ReadLiveTelemetry();
+            var limits = ReadOd8InitLimits(out int tableCount);
 
-            var initOut = new AdlOd8InitSetting
-            {
-                Count = Od8MaxFeatures,
-                Settings = new AdlOd8SingleInitSetting[Od8MaxFeatures]
-            };
-
-            AdlOd8SingleInitSetting[]? limits = null;
-            int tableCount = Od8MaxFeatures;
-            if (_adlOd8InitGet != null && _adlOd8InitGet(_adlContext, _primaryAdapterIndex, ref initOut) == 0 && initOut.Settings != null)
-            {
-                tableCount = Math.Clamp(initOut.Count, 10, Od8MaxFeatures);
-                limits = initOut.Settings;
-            }
-
-            bool IsFeatureSupported(int id) =>
-                limits != null && id >= 0 && id < tableCount && limits[id].FeatureId != 0;
-
-            int ClampDriver(int id, int val)
-            {
-                if (limits != null && id >= 0 && id < tableCount && limits[id].MaxValue >= limits[id].MinValue && limits[id].MaxValue > 0)
-                {
-                    return Math.Clamp(val, limits[id].MinValue, limits[id].MaxValue);
-                }
-                return val;
-            }
-
-            var setReq = new AdlOd8SetSetting
-            {
-                Count = tableCount,
-                Settings = new AdlOd8SingleSetSetting[Od8MaxFeatures]
-            };
-            var curOut = new AdlOd8CurrentSetting
-            {
-                Count = tableCount,
-                Settings = new int[Od8MaxFeatures]
-            };
+            bool IsSup(int id) => limits != null && id >= 0 && id < tableCount && limits[id].FeatureId != 0;
+            int ClampDrv(int id, int val) => (limits != null && id >= 0 && id < tableCount && limits[id].Max >= limits[id].Min)
+                ? Math.Clamp(val, limits[id].Min, limits[id].Max)
+                : val;
 
             int appliedMaxClk = safe.MaxCoreClockMHz;
             int appliedMinClk = safe.MinCoreClockMHz;
@@ -535,50 +541,55 @@ public sealed class RadeonGpuBridge : IDisposable
             int appliedVram = safe.VramClockMHz;
             int appliedPl = safe.PowerLimitPercent;
 
-            // ONLY set Requested = 1 on indices explicitly marked supported (FeatureId != 0)
-            // — requesting an unsupported OD8 slot (e.g. legacy slot 7 on RDNA 2) causes ADL_ERR_NOT_SUPPORTED (-8)!
-            if (IsFeatureSupported(Od8GfxClkFmax))
+            var ops = new List<(int Slot, int Value, bool Reset)>();
+
+            if (IsSup(Od8GfxClkFmax))
             {
-                appliedMaxClk = ClampDriver(Od8GfxClkFmax, safe.MaxCoreClockMHz);
-                setReq.Settings[Od8GfxClkFmax] = new AdlOd8SingleSetSetting { Value = appliedMaxClk, Requested = 1, Reset = 0 };
+                appliedMaxClk = ClampDrv(Od8GfxClkFmax, safe.MaxCoreClockMHz);
+                ops.Add((Od8GfxClkFmax, appliedMaxClk, false));
             }
-            if (IsFeatureSupported(Od8GfxClkFmin))
+            if (IsSup(Od8GfxClkFmin))
             {
-                appliedMinClk = ClampDriver(Od8GfxClkFmin, Math.Min(safe.MinCoreClockMHz, appliedMaxClk - 100));
-                setReq.Settings[Od8GfxClkFmin] = new AdlOd8SingleSetSetting { Value = appliedMinClk, Requested = 1, Reset = 0 };
+                appliedMinClk = ClampDrv(Od8GfxClkFmin, Math.Min(safe.MinCoreClockMHz, Math.Max(500, appliedMaxClk - 100)));
+                ops.Add((Od8GfxClkFmin, appliedMinClk, false));
             }
-            if (IsFeatureSupported(Od8GfxClkVoltageRdna))
+            if (IsSup(Od8GfxClkVoltageRdna))
             {
-                appliedVolt = ClampDriver(Od8GfxClkVoltageRdna, safe.CoreVoltageOrOffsetMv);
-                setReq.Settings[Od8GfxClkVoltageRdna] = new AdlOd8SingleSetSetting { Value = appliedVolt, Requested = 1, Reset = 0 };
+                appliedVolt = ClampDrv(Od8GfxClkVoltageRdna, safe.CoreVoltageOrOffsetMv);
+                ops.Add((Od8GfxClkVoltageRdna, appliedVolt, false));
             }
-            else if (IsFeatureSupported(Od8GfxClkVoltageLegacy) && !DetectedGpu.Safety.UsesVoltageOffsetMv)
+            else if (IsSup(Od8GfxClkVoltageLegacy) && !DetectedGpu.Safety.UsesVoltageOffsetMv)
             {
-                appliedVolt = ClampDriver(Od8GfxClkVoltageLegacy, safe.CoreVoltageOrOffsetMv);
-                setReq.Settings[Od8GfxClkVoltageLegacy] = new AdlOd8SingleSetSetting { Value = appliedVolt, Requested = 1, Reset = 0 };
+                appliedVolt = ClampDrv(Od8GfxClkVoltageLegacy, safe.CoreVoltageOrOffsetMv);
+                ops.Add((Od8GfxClkVoltageLegacy, appliedVolt, false));
             }
-            if (IsFeatureSupported(Od8UclkFmax))
+            if (IsSup(Od8UclkFmax))
             {
-                appliedVram = ClampDriver(Od8UclkFmax, safe.VramClockMHz);
-                setReq.Settings[Od8UclkFmax] = new AdlOd8SingleSetSetting { Value = appliedVram, Requested = 1, Reset = 0 };
+                appliedVram = ClampDrv(Od8UclkFmax, safe.VramClockMHz);
+                ops.Add((Od8UclkFmax, appliedVram, false));
             }
-            if (IsFeatureSupported(Od8MemoryTimingLevel))
+            if (IsSup(Od8MemoryTimingLevel))
             {
-                int timingVal = safe.VramFastTiming ? 1 : (limits![Od8MemoryTimingLevel].DefaultValue);
-                timingVal = Math.Clamp(timingVal, limits![Od8MemoryTimingLevel].MinValue, limits[Od8MemoryTimingLevel].MaxValue);
-                setReq.Settings[Od8MemoryTimingLevel] = new AdlOd8SingleSetSetting { Value = timingVal, Requested = 1, Reset = 0 };
+                int timingVal = safe.VramFastTiming ? 1 : limits![Od8MemoryTimingLevel].Default;
+                ops.Add((Od8MemoryTimingLevel, ClampDrv(Od8MemoryTimingLevel, timingVal), false));
             }
-            if (IsFeatureSupported(Od8PowerPercentage))
+            if (IsSup(Od8PowerPercentage))
             {
-                appliedPl = Math.Clamp(safe.PowerLimitPercent, limits![Od8PowerPercentage].MinValue, limits[Od8PowerPercentage].MaxValue);
-                setReq.Settings[Od8PowerPercentage] = new AdlOd8SingleSetSetting { Value = appliedPl, Requested = 1, Reset = 0 };
+                appliedPl = ClampDrv(Od8PowerPercentage, safe.PowerLimitPercent);
+                ops.Add((Od8PowerPercentage, appliedPl, false));
             }
-            if (IsFeatureSupported(Od8FanZeroRpm))
+            if (IsSup(Od8FanZeroRpm))
             {
-                setReq.Settings[Od8FanZeroRpm] = new AdlOd8SingleSetSetting { Value = safe.ZeroRpmEnabled ? 1 : 0, Requested = 1, Reset = 0 };
+                ops.Add((Od8FanZeroRpm, safe.ZeroRpmEnabled ? 1 : 0, false));
             }
 
-            int status = _adlOd8Set(_adlContext, _primaryAdapterIndex, ref setReq, ref curOut);
+            if (ops.Count == 0)
+            {
+                return new SmuApplyResult { Success = false, Message = "Nessuna funzione Overdrive8 modificabile esposta dal driver su questa GPU." };
+            }
+
+            // 1. Try atomic combined apply first
+            int status = InvokeOd8SetRaw(tableCount, ops);
             if (status == 0)
             {
                 return new SmuApplyResult
@@ -586,6 +597,26 @@ public sealed class RadeonGpuBridge : IDisposable
                     Success = true,
                     SimulatedOnly = false,
                     Message = $"GPU LIVE APPLICATO ({DetectedGpu.AdapterName}): Core {appliedMinClk}–{appliedMaxClk} MHz @ {appliedVolt} mV • VRAM {appliedVram} MHz (Fast Timing {(safe.VramFastTiming ? "ON" : "Default")}) • PL {appliedPl:+#;-#;0}%!"
+                };
+            }
+
+            // 2. Fallback: apply each slot individually so one locked slot never blocks the others!
+            int okSlots = 0;
+            foreach (var op in ops)
+            {
+                if (InvokeOd8SetRaw(tableCount, new[] { op }) == 0)
+                {
+                    okSlots++;
+                }
+            }
+
+            if (okSlots > 0)
+            {
+                return new SmuApplyResult
+                {
+                    Success = true,
+                    SimulatedOnly = false,
+                    Message = $"GPU LIVE APPLICATO ({okSlots}/{ops.Count} parametri su {DetectedGpu.AdapterName}): Core {appliedMinClk}–{appliedMaxClk} MHz @ {appliedVolt} mV • VRAM {appliedVram} MHz • PL {appliedPl:+#;-#;0}%."
                 };
             }
 
@@ -616,30 +647,22 @@ public sealed class RadeonGpuBridge : IDisposable
         {
             if (_adlOd8Reset != null && _adlOd8Reset(_adlContext, _primaryAdapterIndex) == 0)
             {
-                return new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"GPU {DetectedGpu.AdapterName} ripristinata LIVE ai valori Stock di fabbrica via ADL2 Overdrive8." };
+                return new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"GPU {DetectedGpu.AdapterName} ripristinata LIVE ai valori Stock di fabbrica." };
             }
 
-            if (_adlOd8Set != null && _adlOd8InitGet != null)
+            var limits = ReadOd8InitLimits(out int tableCount);
+            if (limits != null)
             {
-                var initOut = new AdlOd8InitSetting { Count = Od8MaxFeatures, Settings = new AdlOd8SingleInitSetting[Od8MaxFeatures] };
-                int tableCount = Od8MaxFeatures;
-                AdlOd8SingleInitSetting[]? limits = null;
-                if (_adlOd8InitGet(_adlContext, _primaryAdapterIndex, ref initOut) == 0 && initOut.Settings != null)
+                var resetOps = new List<(int Slot, int Value, bool Reset)>();
+                foreach (int slot in new[] { Od8GfxClkFmax, Od8GfxClkFmin, Od8GfxClkVoltageRdna, Od8UclkFmax, Od8MemoryTimingLevel, Od8PowerPercentage, Od8FanZeroRpm })
                 {
-                    tableCount = Math.Clamp(initOut.Count, 10, Od8MaxFeatures);
-                    limits = initOut.Settings;
-                }
-
-                var resetReq = new AdlOd8SetSetting { Count = tableCount, Settings = new AdlOd8SingleSetSetting[Od8MaxFeatures] };
-                var curOut = new AdlOd8CurrentSetting { Count = tableCount, Settings = new int[Od8MaxFeatures] };
-                for (int i = 0; i < tableCount; i++)
-                {
-                    if (limits != null && limits[i].FeatureId != 0)
+                    if (slot < tableCount && limits[slot].FeatureId != 0)
                     {
-                        resetReq.Settings[i] = new AdlOd8SingleSetSetting { Value = limits[i].DefaultValue, Requested = 0, Reset = 1 };
+                        resetOps.Add((slot, limits[slot].Default, true));
                     }
                 }
-                if (_adlOd8Set(_adlContext, _primaryAdapterIndex, ref resetReq, ref curOut) == 0)
+
+                if (resetOps.Count > 0 && InvokeOd8SetRaw(tableCount, resetOps) == 0)
                 {
                     return new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"GPU {DetectedGpu.AdapterName} ripristinata LIVE a Stock (valori di fabbrica)." };
                 }

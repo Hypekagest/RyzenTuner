@@ -350,6 +350,404 @@ public sealed class RyzenSmuBridge : IDisposable
         };
     }
 
+    // =========================================================================
+    // v5.0.0 — ENTHUSIAST LAB LIVE SMU READERS & SAFETY-CLAMPED WRITERS
+    // =========================================================================
+
+    /// <summary>
+    /// Reads live BIOS/SMU state: active per-core Curve Optimizer margins, FMax, PBO Scalar,
+    /// fused factory limits, OC mode, and PROCHOT status.
+    /// </summary>
+    public BiosSmuSyncSnapshot ReadBiosSmuSync()
+    {
+        if (!LiveSmuWriteReady)
+        {
+            return new BiosSmuSyncSnapshot
+            {
+                IsLiveData = false,
+                Summary = "SMU Live non connesso: impossibile leggere i registri BIOS/SMU in tempo reale."
+            };
+        }
+
+        string? resp = SendCommand($"BIOS_SYNC|{_topology.PhysicalCores}");
+        if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK|", StringComparison.Ordinal))
+        {
+            return new BiosSmuSyncSnapshot
+            {
+                IsLiveData = false,
+                Summary = $"Lettura BIOS/SMU non disponibile ({resp ?? "timeout"})."
+            };
+        }
+
+        string[] p = resp.Split('|');
+        int? fmax = p.Length > 1 && int.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int fm) && fm > 1000 ? fm : null;
+        double? scalar = p.Length > 2 ? ParseDouble(p[2]) : null;
+        int? fusedPpt = p.Length > 3 && int.TryParse(p[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int fp) && fp > 0 ? fp : null;
+        int? fusedTdc = p.Length > 4 && int.TryParse(p[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ft) && ft > 0 ? ft : null;
+        int? fusedEdc = p.Length > 5 && int.TryParse(p[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out int fe) && fe > 0 ? fe : null;
+        bool ocMode = p.Length > 6 && p[6] == "1";
+        bool? prochot = p.Length > 7 && (p[7] == "0" || p[7] == "1") ? p[7] == "1" : null;
+
+        var coMap = new Dictionary<int, int>();
+        if (p.Length > 8 && !string.IsNullOrWhiteSpace(p[8]))
+        {
+            foreach (string pair in p[8].Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] kv = pair.Split(':');
+                if (kv.Length == 2 &&
+                    int.TryParse(kv[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int cIdx) &&
+                    int.TryParse(kv[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int coVal))
+                {
+                    coMap[cIdx] = coVal;
+                }
+            }
+        }
+
+        string coText = coMap.Count > 0
+            ? string.Join(" ", coMap.OrderBy(k => k.Key).Select(k => $"C{k.Key}:{(k.Value > 0 ? "+" : "")}{k.Value}"))
+            : "non leggibile da BIOS/SMU";
+
+        string summary = $"SMU Live Sync • FMax {(fmax.HasValue ? $"{fmax} MHz" : "Auto")} • Scalar {(scalar.HasValue ? $"{scalar:F1}x" : "1x")} • " +
+                         $"OC Mode {(ocMode ? "MANUALE" : "PBO/Auto")} • PROCHOT {(prochot.HasValue ? (prochot.Value ? "ON" : "OFF") : "N/D")} | CO Live: {coText}";
+
+        return new BiosSmuSyncSnapshot
+        {
+            IsLiveData = true,
+            LivePerCoreCo = coMap,
+            FMaxMHz = fmax,
+            PboScalar = scalar,
+            FusedPptW = fusedPpt,
+            FusedTdcA = fusedTdc,
+            FusedEdcA = fusedEdc,
+            IsManualOcActive = ocMode,
+            IsProchotEnabled = prochot,
+            Summary = summary
+        };
+    }
+
+    /// <summary>
+    /// Reads factory CPPC preferred core scores, per-core live HW VID & clock, and per-CCD hotspot temps.
+    /// </summary>
+    public CppcCcdTelemetrySnapshot ReadCppcAndCcdSnapshot()
+    {
+        if (!LiveSmuWriteReady)
+        {
+            return new CppcCcdTelemetrySnapshot { IsLiveData = false };
+        }
+
+        string? resp = SendCommand($"CPPC_CCD|{_topology.PhysicalCores}");
+        if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK|", StringComparison.Ordinal))
+        {
+            return new CppcCcdTelemetrySnapshot { IsLiveData = false };
+        }
+
+        string[] p = resp.Split('|');
+        double? ccd0 = p.Length > 1 ? ParseDouble(p[1]) : null;
+        double? ccd1 = p.Length > 2 ? ParseDouble(p[2]) : null;
+        var cppcMap = new Dictionary<int, int>();
+        var vidMap = new Dictionary<int, double>();
+        var mhzMap = new Dictionary<int, double>();
+
+        if (p.Length > 3 && !string.IsNullOrWhiteSpace(p[3]))
+        {
+            foreach (string entry in p[3].Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] f = entry.Split(':');
+                if (f.Length >= 4 && int.TryParse(f[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int coreIdx))
+                {
+                    if (int.TryParse(f[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int sc) && sc > 0)
+                        cppcMap[coreIdx] = sc;
+                    double? v = ParseDouble(f[2]);
+                    if (v.HasValue && v.Value > 0.5)
+                        vidMap[coreIdx] = v.Value;
+                    double? mhz = ParseDouble(f[3]);
+                    if (mhz.HasValue && mhz.Value > 400)
+                        mhzMap[coreIdx] = mhz.Value;
+                }
+            }
+        }
+
+        return new CppcCcdTelemetrySnapshot
+        {
+            IsLiveData = cppcMap.Count > 0 || vidMap.Count > 0 || ccd0.HasValue,
+            PerCoreCppcScore = cppcMap,
+            PerCoreVidVolts = vidMap,
+            PerCoreHwClockMHz = mhzMap,
+            Ccd0TempC = ccd0,
+            Ccd1TempC = ccd1
+        };
+    }
+
+    /// <summary>
+    /// Reads live DRAM primary/secondary timings and EXPO/XMP status directly from the IMC via PawnIO.
+    /// </summary>
+    public MemoryTimingsSnapshot ReadMemoryTimingsRaw(LiveHardwareSensors? latestSensors = null)
+    {
+        if (!LiveSmuWriteReady)
+        {
+            return new MemoryTimingsSnapshot
+            {
+                IsLiveData = false,
+                FclkMHz = latestSensors?.FclkMHz,
+                UclkMHz = latestSensors?.UclkMHz,
+                MclkMHz = latestSensors?.MclkMHz
+            };
+        }
+
+        string? resp = SendCommand("MEM_INFO");
+        if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK|", StringComparison.Ordinal))
+        {
+            return new MemoryTimingsSnapshot
+            {
+                IsLiveData = false,
+                FclkMHz = latestSensors?.FclkMHz,
+                UclkMHz = latestSensors?.UclkMHz,
+                MclkMHz = latestSensors?.MclkMHz
+            };
+        }
+
+        string[] p = resp.Split('|');
+        string memType = p.Length > 1 && !string.IsNullOrWhiteSpace(p[1]) ? p[1] : (_topology.Generation >= RyzenGeneration.Zen4Raphael ? "DDR5" : "DDR4");
+        string cap = p.Length > 2 && !string.IsNullOrWhiteSpace(p[2]) ? p[2] : "-";
+        bool? expo = p.Length > 3 && (p[3] == "0" || p[3] == "1") ? p[3] == "1" : null;
+        double freq = p.Length > 4 ? (ParseDouble(p[4]) ?? 0) : 0;
+        int cl = ParseInt(p, 5);
+        int rcdrd = ParseInt(p, 6);
+        int rcdwr = ParseInt(p, 7);
+        int rp = ParseInt(p, 8);
+        int ras = ParseInt(p, 9);
+        int rc = ParseInt(p, 10);
+        int rfc = ParseInt(p, 11);
+        double rfcNs = p.Length > 12 ? (ParseDouble(p[12]) ?? 0) : 0;
+        int rrds = ParseInt(p, 13);
+        int rrdl = ParseInt(p, 14);
+        int faw = ParseInt(p, 15);
+        int refi = ParseInt(p, 16);
+        bool gdm = p.Length > 17 && p[17] == "1";
+        string cmd2t = p.Length > 18 && !string.IsNullOrWhiteSpace(p[18]) ? p[18] : (gdm ? "1T (GDM)" : "1T");
+
+        double? mclk = latestSensors?.MclkMHz ?? (freq > 400 ? freq : null);
+        if (freq <= 100 && mclk.HasValue) freq = mclk.Value;
+
+        return MemoryTimingsAnalyzer.Analyze(
+            isLive: cl > 0 || freq > 400,
+            memoryType: memType,
+            totalCapacity: cap,
+            isExpoActive: expo,
+            dramFreqMHz: freq,
+            tcl: cl,
+            trcdrd: rcdrd,
+            trcdwr: rcdwr,
+            trp: rp,
+            tras: ras,
+            trc: rc,
+            trfc: rfc,
+            trfcNs: rfcNs,
+            trrds: rrds,
+            trrdl: rrdl,
+            tfaw: faw,
+            trefi: refi,
+            gdm: gdm,
+            cmdRate: cmd2t,
+            fclkMHz: latestSensors?.FclkMHz,
+            uclkMHz: latestSensors?.UclkMHz,
+            mclkMHz: mclk,
+            generation: _topology.Generation);
+    }
+
+    /// <summary>
+    /// Reads Zen 5 15-point Curve Shaper margins from SMU (5 frequency bands x 3 temperature tiers).
+    /// </summary>
+    public int[]? ReadCurveShaperMargins()
+    {
+        if (!LiveSmuWriteReady || !_topology.SafetyEnvelope.SupportsCurveShaper) return null;
+        string? resp = SendCommand("CURVE_SHAPER_GET");
+        if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK|", StringComparison.Ordinal)) return null;
+        string payload = resp.Substring(3);
+        var values = new List<int>();
+        foreach (string tok in payload.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (int.TryParse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+            {
+                values.Add(Math.Clamp(v, -30, 30));
+            }
+        }
+        return values.Count > 0 ? values.ToArray() : null;
+    }
+
+    /// <summary>
+    /// Applies Zen 5 15-point Curve Shaper matrix safely via SMU (strictly Zen 5 & clamped -30..+30).
+    /// </summary>
+    public SmuApplyResult ApplyCurveShaperMatrix(IReadOnlyList<CurveShaperBandRow> bands)
+    {
+        var env = _topology.SafetyEnvelope;
+        if (!env.SupportsCurveShaper)
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = true,
+                Message = $"Curve Shaper 15-punti è supportato nativamente solo su AMD Ryzen 9000 (Zen 5). CPU rilevata: {env.Codename}."
+            };
+        }
+
+        if (!LiveSmuWriteReady)
+        {
+            return new SmuApplyResult
+            {
+                Success = true,
+                SimulatedOnly = true,
+                Message = $"Matrice Curve Shaper 15-punti validata ({bands.Count} bande × 3 temp, range sicuro -30..+30). Attiva PawnIO per applicarla live."
+            };
+        }
+
+        int applied = 0;
+        foreach (var b in bands)
+        {
+            int low = Math.Clamp(b.LowTempMargin, -30, 30);
+            int med = Math.Clamp(b.MedTempMargin, -30, 30);
+            int high = Math.Clamp(b.HighTempMargin, -30, 30);
+            string? resp = SendCommand($"CURVE_SHAPER_SET|{b.FrequencyTierIndex}|{high}|{med}|{low}");
+            if (resp == "OK") applied++;
+        }
+
+        return new SmuApplyResult
+        {
+            Success = applied > 0,
+            SimulatedOnly = false,
+            Message = applied > 0
+                ? $"Zen 5 Curve Shaper LIVE applicato su {applied}/{bands.Count} bande di frequenza via SMU."
+                : "SMU ha rifiutato i comandi Curve Shaper (verifica AGESA/BIOS aggiornato)."
+        };
+    }
+
+    /// <summary>
+    /// Applies asymmetric per-CCD frequency OC (ideal for dual-CCD Ryzen 9 CPUs), strictly clamped.
+    /// </summary>
+    public SmuApplyResult ApplyAsymmetricCcdOc(int ccdIndex, int freqMHz, double voltageV)
+    {
+        var env = _topology.SafetyEnvelope;
+        if (!env.SupportsManualAllCoreOc)
+        {
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = env.X3DProtectionNote };
+        }
+
+        int safeCcd = Math.Clamp(ccdIndex, 0, Math.Max(0, _topology.CcdCount - 1));
+        int safeFreq = env.ClampFrequencyMHz(freqMHz);
+        double safeVolt = env.ClampVoltage(voltageV);
+
+        if (!LiveSmuWriteReady)
+        {
+            return new SmuApplyResult
+            {
+                Success = true,
+                SimulatedOnly = true,
+                Message = $"OC Asimmetrico CCD{safeCcd} validato: {safeFreq} MHz @ {safeVolt:F3}V (entro limite sicuro {env.HardMaxVoltageV:F3}V)."
+            };
+        }
+
+        uint vid = VoltsToSvi2Vid(safeVolt);
+        string? resp = SendCommand($"OC_CCD|{safeCcd}|{safeFreq}|{vid}");
+        return resp == "OK"
+            ? new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"OC Asimmetrico LIVE applicato su CCD{safeCcd}: {safeFreq} MHz @ {safeVolt:F3}V." }
+            : new SmuApplyResult { Success = false, Message = $"Errore OC CCD{safeCcd}: {resp ?? "timeout"}" };
+    }
+
+    /// <summary>
+    /// Applies single physical core frequency OC via SMU, strictly clamped within RyzenSafetyEnvelope.
+    /// </summary>
+    public SmuApplyResult ApplySingleCoreOc(int physicalCoreIndex, int freqMHz, double voltageV)
+    {
+        var env = _topology.SafetyEnvelope;
+        if (!env.SupportsManualAllCoreOc)
+        {
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = env.X3DProtectionNote };
+        }
+
+        int safeFreq = env.ClampFrequencyMHz(freqMHz);
+        double safeVolt = env.ClampVoltage(voltageV);
+        var mapping = _topology.CoreMappings.FirstOrDefault(m => m.PhysicalCoreIndex == physicalCoreIndex);
+        uint ccd = (uint)(mapping?.CcdIndex ?? (physicalCoreIndex / 8));
+        uint coreInCcd = (uint)(physicalCoreIndex % 8);
+
+        if (!LiveSmuWriteReady)
+        {
+            return new SmuApplyResult
+            {
+                Success = true,
+                SimulatedOnly = true,
+                Message = $"OC Per-Core validato su Core #{physicalCoreIndex}: {safeFreq} MHz @ {safeVolt:F3}V."
+            };
+        }
+
+        uint vid = VoltsToSvi2Vid(safeVolt);
+        string? resp = SendCommand($"OC_CORE|{coreInCcd}|{ccd}|{safeFreq}|{vid}");
+        return resp == "OK"
+            ? new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"OC Per-Core LIVE applicato su Core #{physicalCoreIndex} (CCD{ccd}): {safeFreq} MHz @ {safeVolt:F3}V." }
+            : new SmuApplyResult { Success = false, Message = $"Errore OC Core #{physicalCoreIndex}: {resp ?? "timeout"}" };
+    }
+
+    /// <summary>
+    /// Reads live iGPU Curve Optimizer margin (for Ryzen 7000/8000G/9000 with integrated Radeon graphics).
+    /// </summary>
+    public int? ReadIgpuCurveOptimizer()
+    {
+        if (!LiveSmuWriteReady) return null;
+        string? resp = SendCommand("IGPU_GET");
+        if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal) &&
+            int.TryParse(resp.Substring(3), NumberStyles.Integer, CultureInfo.InvariantCulture, out int margin))
+        {
+            return Math.Clamp(margin, -30, 30);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Safely tunes integrated Radeon iGPU Curve Optimizer (-30..+15) and optional GFX clock overdrive.
+    /// </summary>
+    public SmuApplyResult ApplySafeIgpuTuning(int coMargin, int gfxFreqMHz = 0, double gfxVoltageV = 1.150)
+    {
+        int safeCo = Math.Clamp(coMargin, -30, 15);
+        int safeFreq = gfxFreqMHz > 0 ? Math.Clamp(gfxFreqMHz, 600, 3000) : 0;
+        double safeVolt = Math.Clamp(gfxVoltageV, 0.850, 1.250);
+        uint vid = safeFreq > 0 ? VoltsToSvi2Vid(safeVolt) : 0u;
+
+        if (!LiveSmuWriteReady)
+        {
+            return new SmuApplyResult
+            {
+                Success = true,
+                SimulatedOnly = true,
+                Message = $"Tuning iGPU validato: GPU CO {safeCo:+0;-0;0}{(safeFreq > 0 ? $", GFX {safeFreq} MHz @ {safeVolt:F3}V" : "")}."
+            };
+        }
+
+        string? resp = SendCommand($"IGPU_SET|{safeCo}|{safeFreq}|{vid}");
+        if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
+        {
+            string[] p = resp.Split('|');
+            bool okCo = p.Length > 1 && p[1] == "1";
+            bool okGfx = p.Length > 2 && p[2] == "1";
+            return new SmuApplyResult
+            {
+                Success = okCo || okGfx,
+                SimulatedOnly = false,
+                Message = $"Tuning iGPU LIVE applicato: GPU CO {safeCo:+0;-0;0} ({(okCo ? "OK" : "N/A")}){(safeFreq > 0 ? $", GFX {safeFreq} MHz ({(okGfx ? "OK" : "N/A")})" : "")}."
+            };
+        }
+
+        return new SmuApplyResult
+        {
+            Success = false,
+            Message = $"iGPU Tuning non applicato: {resp ?? "CPU senza iGPU integrata o comando non supportato"}"
+        };
+    }
+
+    private static int ParseInt(string[] parts, int idx)
+    {
+        return parts.Length > idx && int.TryParse(parts[idx], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
+    }
+
     public static uint VoltsToSvi2Vid(double volts)
     {
         double clamped = Math.Clamp(volts, 0.800, 1.350);

@@ -34,6 +34,7 @@ public enum WorkloadMode
 {
     GamingSim,
     TransientBurst,
+    IdleTransientDcfr,
     Avx2Heavy,
     MixedFloatInt,
     CacheStress
@@ -346,6 +347,11 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
     private double _measuredMaxBoostMHz;
     private int _aiPredictedCo;
     private double _aiWheaRiskPercent;
+    private int _cppcScore;
+    private int _cppcRank;
+    private int? _liveBiosCoOffset;
+    private double _perCoreVidVolts;
+    private double _effectiveClockMHz;
 
     public int CoreIndex { get; init; }
     public int CcdIndex { get; init; }
@@ -493,6 +499,53 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
     }
 
     public string AiWheaRiskDisplay => $"{AiWheaRiskPercent:F1}%";
+
+    public int CppcScore
+    {
+        get => _cppcScore;
+        set { if (_cppcScore != value) { _cppcScore = value; OnPropertyChanged(); OnPropertyChanged(nameof(CppcDisplay)); } }
+    }
+
+    public int CppcRank
+    {
+        get => _cppcRank;
+        set { if (_cppcRank != value) { _cppcRank = value; OnPropertyChanged(); OnPropertyChanged(nameof(CppcDisplay)); OnPropertyChanged(nameof(CppcBadgeColorHex)); } }
+    }
+
+    public string CppcDisplay => _cppcScore > 0
+        ? (_cppcRank == 1 ? $"★ CPPC {_cppcScore}" : (_cppcRank == 2 ? $"☆ CPPC {_cppcScore}" : $"CPPC {_cppcScore}"))
+        : string.Empty;
+
+    public string CppcBadgeColorHex => _cppcRank switch
+    {
+        1 => "#E5A93C",
+        2 => "#98A2B3",
+        _ => "#6E7687"
+    };
+
+    public int? LiveBiosCoOffset
+    {
+        get => _liveBiosCoOffset;
+        set { if (_liveBiosCoOffset != value) { _liveBiosCoOffset = value; OnPropertyChanged(); OnPropertyChanged(nameof(LiveBiosCoDisplay)); } }
+    }
+
+    public string LiveBiosCoDisplay => _liveBiosCoOffset.HasValue
+        ? (_liveBiosCoOffset.Value > 0 ? $"+{_liveBiosCoOffset.Value}" : _liveBiosCoOffset.Value.ToString())
+        : "-";
+
+    public double PerCoreVidVolts
+    {
+        get => _perCoreVidVolts;
+        set { if (Math.Abs(_perCoreVidVolts - value) > 0.002) { _perCoreVidVolts = value; OnPropertyChanged(); OnPropertyChanged(nameof(PerCoreVidDisplay)); } }
+    }
+
+    public string PerCoreVidDisplay => _perCoreVidVolts > 0.5 ? $"{_perCoreVidVolts:F3}V" : "-";
+
+    public double EffectiveClockMHz
+    {
+        get => _effectiveClockMHz;
+        set { if (Math.Abs(_effectiveClockMHz - value) > 1.0) { _effectiveClockMHz = value; OnPropertyChanged(); } }
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? name = null) =>
@@ -650,4 +703,158 @@ public sealed class WheaEventEntry
     public string CoreDisplay => MappedPhysicalCore.HasValue
         ? $"Core #{MappedPhysicalCore.Value} (APIC {ApicId})"
         : (ApicId.HasValue ? $"APIC {ApicId}" : "N/D");
+}
+
+// =========================================================================
+// v5.0.0 — ENTHUSIAST LAB & PRO HARDWARE TELEMETRY MODELS
+// =========================================================================
+
+public sealed class BiosSmuSyncSnapshot
+{
+    public bool IsLiveData { get; init; }
+    public DateTime CapturedAtUtc { get; init; } = DateTime.UtcNow;
+    public Dictionary<int, int> LivePerCoreCo { get; init; } = new();
+    public int? FMaxMHz { get; init; }
+    public double? PboScalar { get; init; }
+    public int? FusedPptW { get; init; }
+    public int? FusedTdcA { get; init; }
+    public int? FusedEdcA { get; init; }
+    public bool IsManualOcActive { get; init; }
+    public bool? IsProchotEnabled { get; init; }
+    public string Summary { get; init; } = string.Empty;
+}
+
+public sealed class CppcCcdTelemetrySnapshot
+{
+    public bool IsLiveData { get; init; }
+    public Dictionary<int, int> PerCoreCppcScore { get; init; } = new();
+    public Dictionary<int, double> PerCoreVidVolts { get; init; } = new();
+    public Dictionary<int, double> PerCoreHwClockMHz { get; init; } = new();
+    public double? Ccd0TempC { get; init; }
+    public double? Ccd1TempC { get; init; }
+}
+
+public sealed class MemoryTimingsSnapshot
+{
+    public bool IsLiveData { get; init; }
+    public string MemoryType { get; init; } = "DDR4/DDR5";
+    public string TotalCapacityLabel { get; init; } = "-";
+    public bool? IsExpoActive { get; init; }
+    public double DramFreqMHz { get; init; }
+    public double EffectiveMtps => DramFreqMHz > 100 ? DramFreqMHz * 2.0 : 0;
+    public int Tcl { get; init; }
+    public int Trcdrd { get; init; }
+    public int Trcdwr { get; init; }
+    public int Trp { get; init; }
+    public int Tras { get; init; }
+    public int Trc { get; init; }
+    public int Trfc { get; init; }
+    public double TrfcNs { get; init; }
+    public int Trrds { get; init; }
+    public int Trrdl { get; init; }
+    public int Tfaw { get; init; }
+    public int Trefi { get; init; }
+    public bool GearDownMode { get; init; }
+    public string CommandRate { get; init; } = "1T";
+    public double? FclkMHz { get; init; }
+    public double? UclkMHz { get; init; }
+    public double? MclkMHz { get; init; }
+    public string SyncRatioLabel { get; init; } = "N/D";
+    public double EstimatedLatencyNs { get; init; }
+    public string GamingBottleneckGrade { get; init; } = "N/D";
+    public string GamingBottleneckColorHex { get; init; } = "#98A2B3";
+    public string TuningAdvice { get; init; } = string.Empty;
+
+    public string PrimaryTimingsDisplay => Tcl > 0
+        ? $"{EffectiveMtps:F0} MT/s  CL{Tcl}-{Trcdrd}-{Trp}-{Tras} (tRC {Trc}, tRFC {Trfc})"
+        : "Attiva PawnIO / Avvia lettura RAM";
+}
+
+/// <summary>
+/// Zen 5 (Ryzen 9000) 15-point Curve Shaper Matrix: 5 Frequency bands x 3 Temperature bands.
+/// </summary>
+public sealed class CurveShaperBandRow : INotifyPropertyChanged
+{
+    private int _lowTempMargin;
+    private int _medTempMargin;
+    private int _highTempMargin;
+
+    public int FrequencyTierIndex { get; init; }
+    public string BandName { get; init; } = string.Empty;
+    public string BandHint { get; init; } = string.Empty;
+
+    public int LowTempMargin
+    {
+        get => _lowTempMargin;
+        set { int c = Math.Clamp(value, -30, 30); if (_lowTempMargin != c) { _lowTempMargin = c; OnPropertyChanged(); } }
+    }
+
+    public int MedTempMargin
+    {
+        get => _medTempMargin;
+        set { int c = Math.Clamp(value, -30, 30); if (_medTempMargin != c) { _medTempMargin = c; OnPropertyChanged(); } }
+    }
+
+    public int HighTempMargin
+    {
+        get => _highTempMargin;
+        set { int c = Math.Clamp(value, -30, 30); if (_highTempMargin != c) { _highTempMargin = c; OnPropertyChanged(); } }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? p = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(p));
+}
+
+public sealed class AppProfileRule
+{
+    public string ProcessName { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string TargetProfileRowName { get; set; } = "ALL (GAME)";
+    public bool PinToX3dCcd0 { get; set; } = true;
+    public bool Enabled { get; set; } = true;
+}
+
+public sealed class VfCurvePoint
+{
+    public int FrequencyMHz { get; init; }
+    public double StockVoltageV { get; init; }
+    public double TunedVoltageV { get; init; }
+    public double EffectiveFreqMHz { get; init; }
+    public bool IsClockStretchZone { get; init; }
+}
+
+public sealed class VrmLlcAdviceResult
+{
+    public bool Success { get; init; }
+    public double IdleVcoreV { get; init; }
+    public double LoadVcoreV { get; init; }
+    public double LoadVidV { get; init; }
+    public double MeasuredVdroopMv { get; init; }
+    public double LoadCurrentAmps { get; init; }
+    public double? VrmImpedanceMilliohm { get; init; }
+    public string CurrentLlcGrade { get; init; } = "N/D";
+    public string RecommendedBiosLlc { get; init; } = string.Empty;
+    public string ExpectedGainSummary { get; init; } = string.Empty;
+    public string AccentColorHex { get; init; } = "#43C481";
+}
+
+public sealed class SiliconCertificateData
+{
+    public string CpuName { get; init; } = string.Empty;
+    public string Architecture { get; init; } = string.Empty;
+    public int SiliconScore { get; init; }
+    public string SiliconGrade { get; init; } = string.Empty;
+    public string CppcGoldCoreLabel { get; init; } = "-";
+    public Dictionary<int, int> PerCoreCo { get; init; } = new();
+    public int GamingTargetFreqMHz { get; init; }
+    public double? VrmImpedanceMilliohm { get; init; }
+    public double PeakVdroopMv { get; init; }
+    public int BenchmarkSingleCore { get; init; }
+    public int BenchmarkMultiCore { get; init; }
+    public int FleetPercentile { get; init; }
+    public int FleetTotalSamples { get; init; }
+    public string RamSummary { get; init; } = "-";
+    public DateTime IssuedAtUtc { get; init; } = DateTime.UtcNow;
+    public string VerificationHash { get; init; } = string.Empty;
 }

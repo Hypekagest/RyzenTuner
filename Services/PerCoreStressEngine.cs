@@ -364,6 +364,7 @@ public sealed class PerCoreStressEngine
         return mode switch
         {
             WorkloadMode.GamingSim => RunGamingSimulationLoop(ct, onHeartbeat),
+            WorkloadMode.IdleTransientDcfr => RunIdleTransientDcfrLoop(ct, onHeartbeat),
             WorkloadMode.Avx2Heavy => RunAvx2SelfCheckingLoop(ct, onHeartbeat),
             WorkloadMode.MixedFloatInt => RunMixedFloatIntLoop(ct, onHeartbeat),
             WorkloadMode.CacheStress => RunCacheVerificationLoop(ct, onHeartbeat),
@@ -431,6 +432,56 @@ public sealed class PerCoreStressEngine
         }
 
         return (frames, true);
+    }
+
+    /// <summary>
+    /// DCFR / Light-Load &amp; Idle C-State Transient Stress (CoreCycler + Hydra Diagnostic style).
+    /// Alternates ultra-short 2-14ms single-core scalar/FP/branch bursts with 8-38ms deep sleep
+    /// intervals to trigger rapid C0 &lt;-&gt; C6 voltage ramp transitions that expose idle CO WHEA-18 crashes.
+    /// </summary>
+    private static (long, bool) RunIdleTransientDcfrLoop(CancellationToken ct, Action? onHeartbeat = null)
+    {
+        long pulses = 0;
+        var sw = new Stopwatch();
+        int[] burstTable = { 2, 5, 9, 3, 14, 6, 4, 11 };
+        int[] sleepTable = { 12, 28, 8, 38, 15, 22, 35, 10 };
+
+        while (!ct.IsCancellationRequested)
+        {
+            int burstMs = burstTable[pulses % burstTable.Length];
+            int sleepMs = sleepTable[pulses % sleepTable.Length];
+
+            sw.Restart();
+            while (sw.ElapsedMilliseconds < burstMs && !ct.IsCancellationRequested)
+            {
+                onHeartbeat?.Invoke();
+                if (!VerifyNumericBlock(pulses + sw.ElapsedTicks))
+                {
+                    return (pulses, false);
+                }
+
+                // Rapid unpredictable branch + bitmix burst (mimics OS wake-up / browser / shader spike)
+                ulong acc = 0x2545F4914F6CDD1DUL ^ (ulong)pulses;
+                for (int i = 0; i < 1024; i++)
+                {
+                    acc = Mix64(acc + (ulong)i);
+                    if ((acc & 3UL) == 1UL) acc ^= 0xBF58476D1CE4E5B9UL;
+                }
+                ulong verify = 0x2545F4914F6CDD1DUL ^ (ulong)pulses;
+                for (int i = 0; i < 1024; i++)
+                {
+                    verify = Mix64(verify + (ulong)i);
+                    if ((verify & 3UL) == 1UL) verify ^= 0xBF58476D1CE4E5B9UL;
+                }
+                if (acc != verify) return (pulses, false);
+            }
+
+            pulses++;
+            if (ct.IsCancellationRequested) break;
+            Thread.Sleep(sleepMs);
+        }
+
+        return (pulses, true);
     }
 
     /// <summary>

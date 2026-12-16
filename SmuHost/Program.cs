@@ -131,6 +131,42 @@ namespace RyzenTuner.SmuHost
                         {
                             HandleReset(parts);
                         }
+                        else if (cmd == "BIOS_SYNC" && parts.Length >= 2)
+                        {
+                            HandleBiosSync(parts);
+                        }
+                        else if (cmd == "CPPC_CCD" && parts.Length >= 2)
+                        {
+                            HandleCppcCcd(parts);
+                        }
+                        else if (cmd == "MEM_INFO")
+                        {
+                            HandleMemInfo();
+                        }
+                        else if (cmd == "CURVE_SHAPER_GET")
+                        {
+                            HandleCurveShaperGet();
+                        }
+                        else if (cmd == "CURVE_SHAPER_SET" && parts.Length >= 5)
+                        {
+                            HandleCurveShaperSet(parts);
+                        }
+                        else if (cmd == "OC_CCD" && parts.Length >= 4)
+                        {
+                            HandleOcCcd(parts);
+                        }
+                        else if (cmd == "OC_CORE" && parts.Length >= 5)
+                        {
+                            HandleOcCore(parts);
+                        }
+                        else if (cmd == "IGPU_GET")
+                        {
+                            HandleIgpuGet();
+                        }
+                        else if (cmd == "IGPU_SET" && parts.Length >= 4)
+                        {
+                            HandleIgpuSet(parts);
+                        }
                         else
                         {
                             WriteLine("ERR|Unknown or malformed command");
@@ -587,6 +623,487 @@ namespace RyzenTuner.SmuHost
             }
 
             WriteLine("OK");
+        }
+
+        private static void HandleBiosSync(string[] parts)
+        {
+            int coreCount = int.Parse(parts[1], CultureInfo.InvariantCulture);
+            if (coreCount < 1) coreCount = 1;
+            if (coreCount > 64) coreCount = 64;
+
+            uint fmax = 0u;
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetFMax", Type.EmptyTypes);
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, null);
+                    if (r is uint) fmax = (uint)r;
+                }
+            }
+            catch { }
+
+            double? scalar = null;
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetPBOScalar", Type.EmptyTypes);
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, null);
+                    if (r is float && (float)r > 0f && (float)r <= 20f) scalar = (float)r;
+                }
+            }
+            catch { }
+
+            int fusedPpt = 0, fusedTdc = 0, fusedEdc = 0;
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetPboFusedLimits", Type.EmptyTypes);
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, null);
+                    if (r != null)
+                    {
+                        Type rt = r.GetType();
+                        FieldInfo fp = rt.GetField("PowerLimit");
+                        FieldInfo ft = rt.GetField("VrmVddTdcCurrent");
+                        FieldInfo ff = rt.GetField("FastLimit");
+                        if (fp != null && fp.GetValue(r) is int) fusedPpt = (int)fp.GetValue(r);
+                        if (ft != null && ft.GetValue(r) is int) fusedTdc = (int)ft.GetValue(r);
+                        if (ff != null && ff.GetValue(r) is int) fusedEdc = (int)ff.GetValue(r);
+                    }
+                }
+            }
+            catch { }
+
+            bool ocMode = false;
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetOcMode", Type.EmptyTypes);
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, null);
+                    if (r is bool) ocMode = (bool)r;
+                }
+            }
+            catch { }
+
+            string prochot = "";
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("IsProchotEnabled", Type.EmptyTypes);
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, null);
+                    if (r is bool) prochot = ((bool)r) ? "1" : "0";
+                }
+            }
+            catch { }
+
+            MethodInfo getCoCcd = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
+            MethodInfo getCoMask = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint) });
+            MethodInfo makeMask = _cpuType.GetMethod("MakeCoreMask", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
+
+            System.Text.StringBuilder coSb = new System.Text.StringBuilder();
+            for (int i = 0; i < coreCount; i++)
+            {
+                uint ccd = (uint)(i / 8);
+                uint coreInCcd = (uint)(i % 8);
+                int? margin = null;
+                try
+                {
+                    if (getCoCcd != null)
+                    {
+                        object r = getCoCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
+                        if (r is int) margin = (int)r;
+                    }
+                    else if (getCoMask != null)
+                    {
+                        uint mask = coreInCcd;
+                        if (makeMask != null)
+                        {
+                            object mr = makeMask.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
+                            if (mr is uint) mask = (uint)mr;
+                        }
+                        object r = getCoMask.Invoke(_cpu, new object[] { mask });
+                        if (r is int) margin = (int)r;
+                    }
+                }
+                catch { }
+
+                if (margin.HasValue && margin.Value >= -60 && margin.Value <= 60)
+                {
+                    if (coSb.Length > 0) coSb.Append(',');
+                    coSb.Append(i.ToString(CultureInfo.InvariantCulture));
+                    coSb.Append(':');
+                    coSb.Append(margin.Value.ToString(CultureInfo.InvariantCulture));
+                }
+            }
+
+            WriteLine("OK|" + fmax.ToString(CultureInfo.InvariantCulture) + "|" + Fmt(scalar) + "|" +
+                      fusedPpt.ToString(CultureInfo.InvariantCulture) + "|" +
+                      fusedTdc.ToString(CultureInfo.InvariantCulture) + "|" +
+                      fusedEdc.ToString(CultureInfo.InvariantCulture) + "|" +
+                      (ocMode ? "1" : "0") + "|" + prochot + "|" + coSb.ToString());
+        }
+
+        private static void HandleCppcCcd(string[] parts)
+        {
+            int coreCount = int.Parse(parts[1], CultureInfo.InvariantCulture);
+            if (coreCount < 1) coreCount = 1;
+            if (coreCount > 64) coreCount = 64;
+
+            double? ccd0Temp = ReadSingleCcdTemp(0u);
+            double? ccd1Temp = ReadSingleCcdTemp(1u);
+
+            MethodInfo getPerf = _cpuType.GetMethod("GetCorePerformanceData", new Type[] { typeof(uint) });
+            MethodInfo getPstate = _cpuType.GetMethod("GetHwPstateStatus", new Type[] { typeof(int) });
+            MethodInfo getClock = _cpuType.GetMethod("GetCoreClockMhz", new Type[] { typeof(int), typeof(double) });
+
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            for (int i = 0; i < coreCount; i++)
+            {
+                int cppc = 0;
+                double vidV = 0.0;
+                double mhz = 0.0;
+
+                try
+                {
+                    if (getPerf != null)
+                    {
+                        object r = getPerf.Invoke(_cpu, new object[] { (uint)i });
+                        if (r is int && (int)r > 0) cppc = (int)r;
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (getPstate != null)
+                    {
+                        object st = getPstate.Invoke(_cpu, new object[] { i });
+                        if (st != null)
+                        {
+                            PropertyInfo vidProp = st.GetType().GetProperty("CurCpuVid");
+                            if (vidProp != null)
+                            {
+                                object vObj = vidProp.GetValue(st, null);
+                                if (vObj is byte && (byte)vObj > 0 && (byte)vObj < 255)
+                                {
+                                    double v = DecodeVidVoltage((uint)(byte)vObj, _isSvi3);
+                                    if (v >= 0.55 && v <= 1.55) vidV = v;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (getClock != null)
+                    {
+                        object cObj = getClock.Invoke(_cpu, new object[] { i, 100.0 });
+                        if (cObj is double && (double)cObj >= 400.0 && (double)cObj <= 7000.0) mhz = (double)cObj;
+                    }
+                }
+                catch { }
+
+                if (sb.Length > 0) sb.Append(',');
+                sb.Append(i.ToString(CultureInfo.InvariantCulture));
+                sb.Append(':');
+                sb.Append(cppc.ToString(CultureInfo.InvariantCulture));
+                sb.Append(':');
+                sb.Append(vidV > 0.0 ? vidV.ToString("F3", CultureInfo.InvariantCulture) : "");
+                sb.Append(':');
+                sb.Append(mhz > 0.0 ? mhz.ToString("F0", CultureInfo.InvariantCulture) : "");
+            }
+
+            WriteLine("OK|" + Fmt(ccd0Temp) + "|" + Fmt(ccd1Temp) + "|" + sb.ToString());
+        }
+
+        private static double? ReadSingleCcdTemp(uint ccd)
+        {
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetSingleCcdTemperature", new Type[] { typeof(uint) });
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, new object[] { ccd });
+                    if (r is float && !float.IsNaN((float)r) && (float)r > 5f && (float)r < 120f) return (float)r;
+                    if (r is double && !double.IsNaN((double)r) && (double)r > 5.0 && (double)r < 120.0) return (double)r;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static void HandleMemInfo()
+        {
+            string memType = "";
+            string capacity = "";
+            string expo = "";
+            double freq = 0.0;
+            int cl = 0, rcdrd = 0, rcdwr = 0, rp = 0, ras = 0, rc = 0, rfc = 0, rrds = 0, rrdl = 0, faw = 0, refi = 0;
+            double rfcNs = 0.0;
+            bool gdm = false;
+            string cmd2t = "";
+
+            try
+            {
+                MethodInfo mExpo = _cpuType.GetMethod("IsExpoProfileActive", Type.EmptyTypes);
+                if (mExpo != null)
+                {
+                    object r = mExpo.Invoke(_cpu, null);
+                    if (r is bool) expo = ((bool)r) ? "1" : "0";
+                }
+            }
+            catch { }
+
+            try
+            {
+                MethodInfo mMem = _cpuType.GetMethod("GetMemoryConfig", Type.EmptyTypes);
+                object mc = mMem != null ? mMem.Invoke(_cpu, null) : null;
+                if (mc != null)
+                {
+                    Type mcType = mc.GetType();
+                    PropertyInfo pType = mcType.GetProperty("Type");
+                    if (pType != null && pType.GetValue(mc, null) != null) memType = Sanitize(pType.GetValue(mc, null).ToString());
+                    PropertyInfo pCap = mcType.GetProperty("TotalCapacity");
+                    if (pCap != null && pCap.GetValue(mc, null) != null) capacity = Sanitize(pCap.GetValue(mc, null).ToString());
+
+                    PropertyInfo pTimings = mcType.GetProperty("Timings");
+                    System.Collections.IEnumerable timingsList = pTimings != null ? pTimings.GetValue(mc, null) as System.Collections.IEnumerable : null;
+                    if (timingsList != null)
+                    {
+                        foreach (object kv in timingsList)
+                        {
+                            if (kv == null) continue;
+                            PropertyInfo valProp = kv.GetType().GetProperty("Value");
+                            object t = valProp != null ? valProp.GetValue(kv, null) : null;
+                            if (t == null) continue;
+
+                            Type tt = t.GetType();
+                            cl = ReadIntProp(t, tt, "CL");
+                            if (cl <= 0) continue;
+
+                            freq = ReadDoubleProp(t, tt, "Frequency");
+                            rcdrd = ReadIntProp(t, tt, "RCDRD");
+                            rcdwr = ReadIntProp(t, tt, "RCDWR");
+                            rp = ReadIntProp(t, tt, "RP");
+                            ras = ReadIntProp(t, tt, "RAS");
+                            rc = ReadIntProp(t, tt, "RC");
+                            rfc = ReadIntProp(t, tt, "RFC");
+                            rfcNs = ReadDoubleProp(t, tt, "RFCns");
+                            rrds = ReadIntProp(t, tt, "RRDS");
+                            rrdl = ReadIntProp(t, tt, "RRDL");
+                            faw = ReadIntProp(t, tt, "FAW");
+                            refi = ReadIntProp(t, tt, "REFI");
+
+                            PropertyInfo pGdm = tt.GetProperty("GDM");
+                            if (pGdm != null && pGdm.GetValue(t, null) is bool) gdm = (bool)pGdm.GetValue(t, null);
+
+                            PropertyInfo pCmd = tt.GetProperty("Cmd2T");
+                            if (pCmd != null && pCmd.GetValue(t, null) != null) cmd2t = Sanitize(pCmd.GetValue(t, null).ToString());
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            WriteLine("OK|" + memType + "|" + capacity + "|" + expo + "|" +
+                      freq.ToString("F1", CultureInfo.InvariantCulture) + "|" +
+                      cl.ToString(CultureInfo.InvariantCulture) + "|" +
+                      rcdrd.ToString(CultureInfo.InvariantCulture) + "|" +
+                      rcdwr.ToString(CultureInfo.InvariantCulture) + "|" +
+                      rp.ToString(CultureInfo.InvariantCulture) + "|" +
+                      ras.ToString(CultureInfo.InvariantCulture) + "|" +
+                      rc.ToString(CultureInfo.InvariantCulture) + "|" +
+                      rfc.ToString(CultureInfo.InvariantCulture) + "|" +
+                      rfcNs.ToString("F1", CultureInfo.InvariantCulture) + "|" +
+                      rrds.ToString(CultureInfo.InvariantCulture) + "|" +
+                      rrdl.ToString(CultureInfo.InvariantCulture) + "|" +
+                      faw.ToString(CultureInfo.InvariantCulture) + "|" +
+                      refi.ToString(CultureInfo.InvariantCulture) + "|" +
+                      (gdm ? "1" : "0") + "|" + cmd2t);
+        }
+
+        private static void HandleCurveShaperGet()
+        {
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetAllCurveShaperMargins", Type.EmptyTypes);
+                if (m == null)
+                {
+                    WriteLine("ERR|GetAllCurveShaperMargins non disponibile");
+                    return;
+                }
+                uint[] arr = m.Invoke(_cpu, null) as uint[];
+                if (arr == null || arr.Length == 0)
+                {
+                    WriteLine("ERR|Curve Shaper non supportato da questa CPU");
+                    return;
+                }
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    int signed = unchecked((int)arr[i]);
+                    sb.Append(signed.ToString(CultureInfo.InvariantCulture));
+                }
+                WriteLine("OK|" + sb.ToString());
+            }
+            catch (Exception ex)
+            {
+                WriteLine("ERR|" + Sanitize(ex.GetBaseException().Message));
+            }
+        }
+
+        private static void HandleCurveShaperSet(string[] parts)
+        {
+            int tier = int.Parse(parts[1], CultureInfo.InvariantCulture);
+            int marginHigh = int.Parse(parts[2], CultureInfo.InvariantCulture);
+            int marginMed = int.Parse(parts[3], CultureInfo.InvariantCulture);
+            int marginLow = int.Parse(parts[4], CultureInfo.InvariantCulture);
+
+            MethodInfo m = _cpuType.GetMethod("SetCurveShaperMargin", new Type[] { typeof(int), typeof(int), typeof(int), typeof(int) });
+            if (m == null)
+            {
+                WriteLine("ERR|SetCurveShaperMargin non disponibile");
+                return;
+            }
+            object res = m.Invoke(_cpu, new object[] { marginHigh, marginMed, marginLow, tier });
+            bool ok = res != null && string.Equals(res.ToString(), "OK", StringComparison.OrdinalIgnoreCase);
+            WriteLine(ok ? "OK" : "ERR|SMU Curve Shaper rejected (" + (res != null ? Sanitize(res.ToString()) : "null") + ")");
+        }
+
+        private static void HandleOcCcd(string[] parts)
+        {
+            uint ccdIdx = uint.Parse(parts[1], CultureInfo.InvariantCulture);
+            uint freqMHz = uint.Parse(parts[2], CultureInfo.InvariantCulture);
+            uint vid = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+
+            InvokeOptional("EnableOcMode");
+            bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
+            MethodInfo setCcd = _cpuType.GetMethod("SetFrequencyCCD", new Type[] { typeof(uint), typeof(uint) });
+            bool okFreq = false;
+            if (setCcd != null)
+            {
+                object r = setCcd.Invoke(_cpu, new object[] { ccdIdx, freqMHz });
+                okFreq = r is bool && (bool)r;
+            }
+            WriteLine((okFreq || okVolt) ? "OK" : "ERR|SetFrequencyCCD rejected");
+        }
+
+        private static void HandleOcCore(string[] parts)
+        {
+            uint coreInCcd = uint.Parse(parts[1], CultureInfo.InvariantCulture);
+            uint ccdIdx = uint.Parse(parts[2], CultureInfo.InvariantCulture);
+            uint freqMHz = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint vid = uint.Parse(parts[4], CultureInfo.InvariantCulture);
+
+            InvokeOptional("EnableOcMode");
+            bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
+            MethodInfo setSingle = _cpuType.GetMethod("SetFrequencySingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint), typeof(uint) });
+            bool okFreq = false;
+            if (setSingle != null)
+            {
+                object r = setSingle.Invoke(_cpu, new object[] { coreInCcd, ccdIdx, 0u, freqMHz });
+                okFreq = r is bool && (bool)r;
+            }
+            WriteLine((okFreq || okVolt) ? "OK" : "ERR|SetFrequencySingleCore rejected");
+        }
+
+        private static void HandleIgpuGet()
+        {
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetGpuPsmMargin", Type.EmptyTypes);
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, null);
+                    if (r is int)
+                    {
+                        WriteLine("OK|" + ((int)r).ToString(CultureInfo.InvariantCulture));
+                        return;
+                    }
+                }
+                WriteLine("ERR|iGPU SMU non presente o non supportata");
+            }
+            catch (Exception ex)
+            {
+                WriteLine("ERR|" + Sanitize(ex.GetBaseException().Message));
+            }
+        }
+
+        private static void HandleIgpuSet(string[] parts)
+        {
+            int coMargin = int.Parse(parts[1], CultureInfo.InvariantCulture);
+            uint gfxFreq = uint.Parse(parts[2], CultureInfo.InvariantCulture);
+            uint gfxVid = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+
+            bool okCo = false;
+            try
+            {
+                MethodInfo mCo = _cpuType.GetMethod("SetGpuPsmMargin", new Type[] { typeof(int) });
+                if (mCo != null)
+                {
+                    object r = mCo.Invoke(_cpu, new object[] { coMargin });
+                    okCo = r is bool && (bool)r;
+                }
+            }
+            catch { }
+
+            bool okGfx = false;
+            if (gfxFreq >= 400u && gfxFreq <= 3100u && gfxVid > 0u)
+            {
+                try
+                {
+                    MethodInfo mGfx = _cpuType.GetMethod("SetGfxClkOverdrive", new Type[] { typeof(uint), typeof(uint) });
+                    if (mGfx != null)
+                    {
+                        object r = mGfx.Invoke(_cpu, new object[] { gfxFreq, gfxVid });
+                        okGfx = r != null && string.Equals(r.ToString(), "OK", StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+                catch { }
+            }
+
+            WriteLine((okCo || okGfx) ? ("OK|" + (okCo ? "1" : "0") + "|" + (okGfx ? "1" : "0")) : "ERR|iGPU SMU command rejected (CPU senza iGPU o blocco BIOS)");
+        }
+
+        private static int ReadIntProp(object obj, Type t, string name)
+        {
+            try
+            {
+                PropertyInfo p = t.GetProperty(name);
+                if (p == null) return 0;
+                object v = p.GetValue(obj, null);
+                if (v is int) return (int)v;
+                if (v is uint) return (int)(uint)v;
+                if (v is short) return (short)v;
+                if (v is ushort) return (ushort)v;
+                if (v is byte) return (byte)v;
+            }
+            catch { }
+            return 0;
+        }
+
+        private static double ReadDoubleProp(object obj, Type t, string name)
+        {
+            try
+            {
+                PropertyInfo p = t.GetProperty(name);
+                if (p == null) return 0.0;
+                object v = p.GetValue(obj, null);
+                if (v is double) return (double)v;
+                if (v is float) return (float)v;
+                if (v is uint) return (uint)v;
+                if (v is int) return (int)v;
+            }
+            catch { }
+            return 0.0;
         }
 
         private static double? ReadCpuTemperature()

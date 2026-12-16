@@ -1,0 +1,741 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using RyzenTuner.Models;
+using RyzenTuner.Services;
+
+namespace RyzenTuner.ViewModels;
+
+/// <summary>
+/// Enthusiast Lab (v5.0.0) extension for MainViewModel:
+/// - Mandatory Safety Disclaimer Gate
+/// - Live BIOS/SMU Sync Reader (#1)
+/// - Real CPPC Preferred Core Ranking + CCD0/CCD1 Hotspot Temps (#2)
+/// - Asymmetric Per-CCD & Per-Core OC (#3)
+/// - Zen 5 Curve Shaper 15-Point Live Matrix (#4)
+/// - DCFR Light-Load / Idle C-State Transient Tester (#5)
+/// - IPC Clock-Stretching Threshold Auto-Stop Guard (#6)
+/// - App-Aware Auto Profile Switcher + Dual-CCD X3D Smart Parking (#7)
+/// - ZenTimings-style RAM & Infinity Fabric Bottleneck Analyzer (#8)
+/// - Stock vs Tuned Interactive V/F Curve + Clock Stretch Red-Zone (#9)
+/// - Auto-Calibrazione VRM / LLC Advisor 10s Test (#10)
+/// - Click-Through Gaming Micro-HUD Overlay (#11)
+/// - Silicon Lottery Certificate PNG Exporter (#12)
+/// - iGPU Curve Optimizer & Boost Tuner (#13)
+/// </summary>
+public sealed partial class MainViewModel
+{
+    private readonly ClockStretchingIpcDetector _ipcStretchDetector = new();
+    private readonly VrmLlcAdvisorService _vrmLlcAdvisor = new();
+    private AppAwareProfileService? _appAwareService;
+    private CancellationTokenSource? _vrmLlcCts;
+    private int _enthusiastTickCounter;
+    private LiveHardwareSensors? _lastSensorsForEnthusiast;
+
+    // Disclaimer gate state
+    private bool _disclaimerCheckboxChecked;
+
+    // #1 Live BIOS / SMU Sync
+    private BiosSmuSyncSnapshot _biosSync = new() { Summary = "Clicca 'Leggi BIOS/SMU Live' per confrontare i registri attuali della CPU." };
+
+    // #2 CCD Hotspot temps
+    private string _ccdHotspotDisplay = "CCD0: N/D";
+
+    // #3 Asymmetric Per-CCD & Per-Core OC
+    private int _asymmetricCcd0FreqMHz;
+    private int _asymmetricCcd1FreqMHz;
+    private double _asymmetricCcdVoltageV = 1.200;
+    private int _singleCoreOcTargetIndex;
+    private int _singleCoreOcFreqMHz;
+
+    // #4 Zen 5 Curve Shaper 15-point Matrix
+    public ObservableCollection<CurveShaperBandRow> CurveShaperBands { get; } = new();
+
+    // #6 IPC Clock Stretching Guard status
+    private string _ipcStretchGuardStatus = "Attivo: misura IPC reale a ogni step CO e ferma l'undervolt prima del Clock Stretching.";
+
+    // #7 App-Aware Switcher state
+    private string _appAwareStatusText = "Disattivo (rileva giochi/app e cambia profilo SMU automaticamente).";
+    private string _customAppProcessInput = string.Empty;
+    private string _customAppProfileChoice = "ALL (GAME)";
+    public ObservableCollection<AppProfileRule> AppAwareRules { get; } = new();
+    public IReadOnlyList<string> AppProfileChoices { get; } = new[] { "ALL (GAME)", "1T-4T", "5T-8T", "ALL (AVX2)", "CUSTOM #1" };
+
+    // #8 RAM & IMC Timings Snapshot
+    private MemoryTimingsSnapshot _memoryTimings = new();
+
+    // #9 V/F Curve Points
+    private List<VfCurvePoint> _vfCurvePoints = new();
+    public event EventHandler<IReadOnlyList<VfCurvePoint>>? VfCurveUpdated;
+
+    // #10 VRM / LLC Advisor state
+    private bool _isVrmLlcRunning;
+    private string _vrmLlcStatus = "Pronto: esegue un test controllato di 10s (Idle → Carico) per misurare il Vdroop reale e consigliare il livello LLC ideale nel BIOS.";
+    private VrmLlcAdviceResult _vrmLlcResult = new()
+    {
+        CurrentLlcGrade = "Non calibrato",
+        RecommendedBiosLlc = "Avvia Test 10s",
+        ExpectedGainSummary = "Premi 'Avvia Auto-Calibrazione LLC (10s)' per analizzare i VRM della tua scheda madre."
+    };
+
+    // #11 Gaming Micro-HUD Overlay event
+    public event EventHandler<bool>? GamingOverlayToggled;
+    public event EventHandler<(string Profile, string Clock, string Vdroop, string VdroopHex, string Temp, string Ppt, string Limiter, string LimiterHex)>? GamingOverlayTelemetryUpdated;
+
+    // #12 Silicon Certificate status
+    private string _certificateStatusText = "Esporta una card PNG 1200×675 firmata Hypekagest con Silicon Score, mappa CO, impedenza VRM e hash SHA-256.";
+
+    // #13 iGPU Curve Optimizer & Boost Tuner
+    private int _igpuCoMargin = -10;
+    private int _igpuBoostFreqMHz = 2200;
+    private double _igpuVoltageV = 1.150;
+    private string _igpuStatusText = "Per APU Ryzen 8000G / iGPU Radeon su Ryzen 7000/9000 (limiti rigidi: CO -30..+15, max 3000 MHz @ 1.25V).";
+
+    public bool IsEnthusiastView => ActiveNavIndex == 8;
+
+    public bool EnthusiastDisclaimerAccepted
+    {
+        get => _appSettings.EnthusiastLabDisclaimerAccepted;
+        set
+        {
+            if (_appSettings.EnthusiastLabDisclaimerAccepted != value)
+            {
+                _appSettings.EnthusiastLabDisclaimerAccepted = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsEnthusiastLocked));
+                OnPropertyChanged(nameof(IsEnthusiastUnlocked));
+            }
+        }
+    }
+
+    public bool IsEnthusiastLocked => !EnthusiastDisclaimerAccepted;
+    public bool IsEnthusiastUnlocked => EnthusiastDisclaimerAccepted;
+
+    public bool DisclaimerCheckboxChecked
+    {
+        get => _disclaimerCheckboxChecked;
+        set { _disclaimerCheckboxChecked = value; OnPropertyChanged(); }
+    }
+
+    public BiosSmuSyncSnapshot BiosSync
+    {
+        get => _biosSync;
+        private set { _biosSync = value; OnPropertyChanged(); }
+    }
+
+    public string CcdHotspotDisplay
+    {
+        get => _ccdHotspotDisplay;
+        private set { if (_ccdHotspotDisplay != value) { _ccdHotspotDisplay = value; OnPropertyChanged(); } }
+    }
+
+    public bool HasDualCcd => Topology.CcdCount >= 2;
+    public bool IsDualCcdX3d => _appAwareService?.IsDualCcdX3d ?? false;
+
+    public int AsymmetricCcd0FreqMHz
+    {
+        get => _asymmetricCcd0FreqMHz;
+        set { _asymmetricCcd0FreqMHz = Safety.ClampFrequencyMHz(value); OnPropertyChanged(); }
+    }
+
+    public int AsymmetricCcd1FreqMHz
+    {
+        get => _asymmetricCcd1FreqMHz;
+        set { _asymmetricCcd1FreqMHz = Safety.ClampFrequencyMHz(value); OnPropertyChanged(); }
+    }
+
+    public double AsymmetricCcdVoltageV
+    {
+        get => _asymmetricCcdVoltageV;
+        set { _asymmetricCcdVoltageV = Math.Round(Safety.ClampVoltage(value), 3); OnPropertyChanged(); }
+    }
+
+    public int SingleCoreOcTargetIndex
+    {
+        get => _singleCoreOcTargetIndex;
+        set { _singleCoreOcTargetIndex = Math.Clamp(value, 0, Math.Max(0, Topology.PhysicalCores - 1)); OnPropertyChanged(); }
+    }
+
+    public int SingleCoreOcFreqMHz
+    {
+        get => _singleCoreOcFreqMHz;
+        set { _singleCoreOcFreqMHz = Safety.ClampFrequencyMHz(value); OnPropertyChanged(); }
+    }
+
+    public bool IpcClockStretchGuardEnabled
+    {
+        get => _appSettings.IpcClockStretchGuardEnabled;
+        set
+        {
+            if (_appSettings.IpcClockStretchGuardEnabled != value)
+            {
+                _appSettings.IpcClockStretchGuardEnabled = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+                IpcStretchGuardStatus = value
+                    ? "Attivo: misura IPC reale a ogni step CO e ferma l'undervolt prima del Clock Stretching."
+                    : "Disattivo: l'Auto-Tuner si basa solo su WHEA e stabilità di calcolo.";
+            }
+        }
+    }
+
+    public string IpcStretchGuardStatus
+    {
+        get => _ipcStretchGuardStatus;
+        private set { _ipcStretchGuardStatus = value; OnPropertyChanged(); }
+    }
+
+    public bool AppAwareSwitcherEnabled
+    {
+        get => _appSettings.AppAwareSwitcherEnabled;
+        set
+        {
+            if (_appSettings.AppAwareSwitcherEnabled != value)
+            {
+                _appSettings.AppAwareSwitcherEnabled = value;
+                _settingsService.Save(_appSettings);
+                _appAwareService?.ResetState();
+                OnPropertyChanged();
+                AppAwareStatusText = value
+                    ? "Monitoraggio attivo (ogni 2s): switch automatico tra Silent/Eco, ALL (GAME) e ALL (AVX2)."
+                    : "Disattivo (rileva giochi/app e cambia profilo SMU automaticamente).";
+                AppendLog($"[Enthusiast Lab] App-Aware Auto Profile Switcher {(value ? "ATTIVATO" : "DISATTIVATO")}.");
+            }
+        }
+    }
+
+    public bool X3dSmartParkingEnabled
+    {
+        get => _appSettings.X3dSmartParkingEnabled;
+        set
+        {
+            if (_appSettings.X3dSmartParkingEnabled != value)
+            {
+                _appSettings.X3dSmartParkingEnabled = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public string AppAwareStatusText
+    {
+        get => _appAwareStatusText;
+        private set { _appAwareStatusText = value; OnPropertyChanged(); }
+    }
+
+    public string CustomAppProcessInput
+    {
+        get => _customAppProcessInput;
+        set { _customAppProcessInput = value; OnPropertyChanged(); }
+    }
+
+    public string CustomAppProfileChoice
+    {
+        get => _customAppProfileChoice;
+        set { _customAppProfileChoice = value; OnPropertyChanged(); }
+    }
+
+    public MemoryTimingsSnapshot MemoryTimings
+    {
+        get => _memoryTimings;
+        private set { _memoryTimings = value; OnPropertyChanged(); }
+    }
+
+    public IReadOnlyList<VfCurvePoint> VfCurvePoints => _vfCurvePoints;
+
+    public bool IsVrmLlcRunning
+    {
+        get => _isVrmLlcRunning;
+        private set { _isVrmLlcRunning = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanStartVrmLlc)); }
+    }
+
+    public bool CanStartVrmLlc => !IsVrmLlcRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+
+    public string VrmLlcStatus
+    {
+        get => _vrmLlcStatus;
+        private set { _vrmLlcStatus = value; OnPropertyChanged(); }
+    }
+
+    public VrmLlcAdviceResult VrmLlcResult
+    {
+        get => _vrmLlcResult;
+        private set { _vrmLlcResult = value; OnPropertyChanged(); }
+    }
+
+    public bool GamingOverlayEnabled
+    {
+        get => _appSettings.GamingOverlayEnabled;
+        set
+        {
+            if (_appSettings.GamingOverlayEnabled != value)
+            {
+                _appSettings.GamingOverlayEnabled = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+                GamingOverlayToggled?.Invoke(this, value);
+                AppendLog($"[Enthusiast Lab] Gaming Micro-HUD Overlay {(value ? "ATTIVATO" : "DISATTIVATO")}.");
+            }
+        }
+    }
+
+    public string CertificateStatusText
+    {
+        get => _certificateStatusText;
+        private set { _certificateStatusText = value; OnPropertyChanged(); }
+    }
+
+    public int IgpuCoMargin
+    {
+        get => _igpuCoMargin;
+        set { _igpuCoMargin = Math.Clamp(value, -30, 15); OnPropertyChanged(); }
+    }
+
+    public int IgpuBoostFreqMHz
+    {
+        get => _igpuBoostFreqMHz;
+        set { _igpuBoostFreqMHz = Math.Clamp(value, 600, 3000); OnPropertyChanged(); }
+    }
+
+    public double IgpuVoltageV
+    {
+        get => _igpuVoltageV;
+        set { _igpuVoltageV = Math.Round(Math.Clamp(value, 0.850, 1.250), 3); OnPropertyChanged(); }
+    }
+
+    public string IgpuStatusText
+    {
+        get => _igpuStatusText;
+        private set { _igpuStatusText = value; OnPropertyChanged(); }
+    }
+
+    private void InitializeEnthusiastLab()
+    {
+        _asymmetricCcd0FreqMHz = Safety.DefaultAllCoreFreqMHz;
+        _asymmetricCcd1FreqMHz = Math.Max(Safety.MinManualFreqMHz, Safety.DefaultAllCoreFreqMHz - 150);
+        _asymmetricCcdVoltageV = Safety.DefaultAllCoreVoltageV;
+        _singleCoreOcFreqMHz = Math.Min(Safety.HardMaxManualFreqMHz, Safety.DefaultAllCoreFreqMHz + 100);
+
+        // Initialize Zen 5 15-point Curve Shaper Matrix (5 freq tiers x 3 temp bands)
+        CurveShaperBands.Clear();
+        CurveShaperBands.Add(new CurveShaperBandRow { FrequencyTierIndex = 0, BandName = "Min Freq (Idle)", BandHint = "Idle / C-State (mantieni 0 o positivo per zero crash)", LowTempMargin = 0, MedTempMargin = 0, HighTempMargin = 0 });
+        CurveShaperBands.Add(new CurveShaperBandRow { FrequencyTierIndex = 1, BandName = "Low Freq", BandHint = "Carico leggero / desktop / browser", LowTempMargin = 0, MedTempMargin = -5, HighTempMargin = -5 });
+        CurveShaperBands.Add(new CurveShaperBandRow { FrequencyTierIndex = 2, BandName = "Med Freq", BandHint = "All-Core pesante / AVX2 / rendering", LowTempMargin = -10, MedTempMargin = -15, HighTempMargin = -15 });
+        CurveShaperBands.Add(new CurveShaperBandRow { FrequencyTierIndex = 3, BandName = "High Freq", BandHint = "Gaming 4T-8T (sweet-spot FPS)", LowTempMargin = -10, MedTempMargin = -15, HighTempMargin = -20 });
+        CurveShaperBands.Add(new CurveShaperBandRow { FrequencyTierIndex = 4, BandName = "Max Freq (Boost)", BandHint = "Boost 1T-2T massimo (prudenza per zero WHEA)", LowTempMargin = -5, MedTempMargin = -10, HighTempMargin = -15 });
+
+        _appAwareService = new AppAwareProfileService(Topology, _appSettings.CustomAppRules);
+        AppAwareRules.Clear();
+        foreach (var r in _appAwareService.Rules) AppAwareRules.Add(r);
+
+        if (_appSettings.AppAwareSwitcherEnabled)
+        {
+            AppAwareStatusText = "Monitoraggio attivo (ogni 2s): switch automatico tra Silent/Eco, ALL (GAME) e ALL (AVX2).";
+        }
+
+        // Initial live reads if PawnIO SMU is already connected
+        if (_smuBridge.LiveSmuWriteReady)
+        {
+            RefreshBiosSmuSync();
+            RefreshCppcAndCcdHotspots();
+            RefreshMemoryTimings();
+        }
+        else
+        {
+            MemoryTimings = MemoryTimingsAnalyzer.Analyze(false, Safety.Generation >= RyzenGeneration.Zen4Raphael ? "DDR5" : "DDR4", "-", null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, "-", null, null, null, Safety.Generation);
+        }
+
+        RebuildVfCurve();
+    }
+
+    public bool UnlockEnthusiastLab()
+    {
+        if (!DisclaimerCheckboxChecked) return false;
+        EnthusiastDisclaimerAccepted = true;
+        AppendLog("[Enthusiast Lab] Disclaimer di sicurezza accettato — sezione Enthusiast sbloccata (limiti hardware RyzenSafetyEnvelope sempre attivi).");
+        if (_smuBridge.LiveSmuWriteReady)
+        {
+            RefreshBiosSmuSync();
+            RefreshCppcAndCcdHotspots();
+            RefreshMemoryTimings();
+        }
+        RebuildVfCurve();
+        return true;
+    }
+
+    public void LockEnthusiastLab()
+    {
+        DisclaimerCheckboxChecked = false;
+        EnthusiastDisclaimerAccepted = false;
+        if (GamingOverlayEnabled) GamingOverlayEnabled = false;
+        if (AppAwareSwitcherEnabled) AppAwareSwitcherEnabled = false;
+        AppendLog("[Enthusiast Lab] Sezione Enthusiast ribloccata in sicurezza.");
+    }
+
+    public void RefreshBiosSmuSync()
+    {
+        BiosSync = _smuBridge.ReadBiosSmuSync();
+        if (BiosSync.IsLiveData)
+        {
+            foreach (var c in Cores)
+            {
+                if (BiosSync.LivePerCoreCo.TryGetValue(c.CoreIndex, out int liveCo))
+                {
+                    c.LiveBiosCoOffset = liveCo;
+                }
+            }
+            AppendLog($"[BIOS/SMU Sync] {BiosSync.Summary}");
+            LastSmuActionBanner = BiosSync.Summary;
+        }
+    }
+
+    public void ImportLiveBiosCoToCurrentProfile()
+    {
+        RefreshBiosSmuSync();
+        if (!BiosSync.IsLiveData || BiosSync.LivePerCoreCo.Count == 0 || SelectedProfile == null)
+        {
+            LastSmuActionBanner = "Nessun CO live leggibile dallo SMU (verifica PawnIO attivo).";
+            return;
+        }
+
+        foreach (var c in Cores)
+        {
+            if (BiosSync.LivePerCoreCo.TryGetValue(c.CoreIndex, out int liveCo))
+            {
+                c.CurveOptimizerOffset = Safety.ClampCo(liveCo);
+                SelectedProfile.PerCoreCoOffsets[c.CoreIndex] = c.CurveOptimizerOffset;
+            }
+        }
+        SaveCurrentProfile();
+        RebuildVfCurve();
+        LastSmuActionBanner = "Curve Optimizer live importato dal BIOS/SMU nel profilo attivo!";
+        AppendLog("[BIOS/SMU Sync] Offset Curve Optimizer live importati dal BIOS nel profilo corrente.");
+    }
+
+    public void RefreshCppcAndCcdHotspots()
+    {
+        var snap = _smuBridge.ReadCppcAndCcdSnapshot();
+        if (!snap.IsLiveData) return;
+
+        // Rank CPPC scores descending (Rank 1 = Gold Star ★, Rank 2 = Silver Star ☆)
+        var ranked = snap.PerCoreCppcScore
+            .OrderByDescending(kv => kv.Value)
+            .ThenBy(kv => kv.Key)
+            .Select((kv, idx) => (Core: kv.Key, Score: kv.Value, Rank: idx + 1))
+            .ToDictionary(x => x.Core, x => (x.Score, x.Rank));
+
+        foreach (var c in Cores)
+        {
+            if (ranked.TryGetValue(c.CoreIndex, out var r))
+            {
+                c.CppcScore = r.Score;
+                c.CppcRank = r.Rank;
+            }
+            if (snap.PerCoreVidVolts.TryGetValue(c.CoreIndex, out double vid))
+            {
+                c.PerCoreVidVolts = vid;
+            }
+            if (snap.PerCoreHwClockMHz.TryGetValue(c.CoreIndex, out double hwClk))
+            {
+                c.EffectiveClockMHz = hwClk;
+            }
+        }
+
+        if (snap.Ccd0TempC.HasValue && snap.Ccd1TempC.HasValue)
+        {
+            CcdHotspotDisplay = $"CCD0: {snap.Ccd0TempC:F1}°C  •  CCD1: {snap.Ccd1TempC:F1}°C";
+        }
+        else if (snap.Ccd0TempC.HasValue)
+        {
+            CcdHotspotDisplay = $"CCD0 Hotspot: {snap.Ccd0TempC:F1}°C";
+        }
+    }
+
+    public void RefreshMemoryTimings()
+    {
+        MemoryTimings = _smuBridge.ReadMemoryTimingsRaw(_lastSensorsForEnthusiast);
+        if (MemoryTimings.IsLiveData)
+        {
+            AppendLog($"[RAM Analyzer] {MemoryTimings.MemoryType} {MemoryTimings.PrimaryTimingsDisplay} | {MemoryTimings.SyncRatioLabel} | {MemoryTimings.GamingBottleneckGrade}");
+        }
+    }
+
+    public void RebuildVfCurve()
+    {
+        int avgCo = Cores.Count > 0 ? (int)Math.Round(Cores.Average(c => c.CurveOptimizerOffset)) : 0;
+        _vfCurvePoints = VfCurveAnalyzer.BuildCurve(
+            Safety,
+            avgCoOffset: avgCo,
+            targetFreqMHz: ActiveManualFreqMHz,
+            measuredVdroopMv: ProTelemetry.CurrentVdroopMv,
+            currentClockStretchPct: ProTelemetry.ClockStretchPercent);
+        OnPropertyChanged(nameof(VfCurvePoints));
+        VfCurveUpdated?.Invoke(this, _vfCurvePoints);
+    }
+
+    public SmuApplyResult ApplyCurveShaperLive()
+    {
+        var res = _smuBridge.ApplyCurveShaperMatrix(CurveShaperBands);
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Zen 5 Curve Shaper] {res.Message}");
+        return res;
+    }
+
+    public void ReadCurveShaperLive()
+    {
+        var raw = _smuBridge.ReadCurveShaperMargins();
+        if (raw == null || raw.Length < 3)
+        {
+            LastSmuActionBanner = Safety.SupportsCurveShaper
+                ? "Lettura Curve Shaper non disponibile (verifica PawnIO e AGESA Ryzen 9000)."
+                : $"Curve Shaper 15-punti richiede Ryzen 9000 (Zen 5). CPU rilevata: {Safety.Codename}.";
+            return;
+        }
+
+        for (int b = 0; b < CurveShaperBands.Count && (b * 3 + 2) < raw.Length; b++)
+        {
+            CurveShaperBands[b].LowTempMargin = raw[b * 3];
+            CurveShaperBands[b].MedTempMargin = raw[b * 3 + 1];
+            CurveShaperBands[b].HighTempMargin = raw[b * 3 + 2];
+        }
+        LastSmuActionBanner = "Matrice Zen 5 Curve Shaper 15-punti letta dallo SMU!";
+        AppendLog("[Zen 5 Curve Shaper] Letti 15 punti dallo SMU.");
+    }
+
+    public SmuApplyResult ApplyAsymmetricCcdOcLive()
+    {
+        var r0 = _smuBridge.ApplyAsymmetricCcdOc(0, AsymmetricCcd0FreqMHz, AsymmetricCcdVoltageV);
+        string msg = r0.Message;
+        bool ok = r0.Success;
+
+        if (Topology.CcdCount >= 2)
+        {
+            var r1 = _smuBridge.ApplyAsymmetricCcdOc(1, AsymmetricCcd1FreqMHz, AsymmetricCcdVoltageV);
+            msg += $" | {r1.Message}";
+            ok = ok || r1.Success;
+        }
+
+        LastSmuActionBanner = msg;
+        AppendLog($"[OC Asimmetrico CCD] {msg}");
+        RebuildVfCurve();
+        return new SmuApplyResult { Success = ok, SimulatedOnly = r0.SimulatedOnly, Message = msg };
+    }
+
+    public SmuApplyResult ApplySingleCoreOcLive()
+    {
+        var res = _smuBridge.ApplySingleCoreOc(SingleCoreOcTargetIndex, SingleCoreOcFreqMHz, AsymmetricCcdVoltageV);
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[OC Per-Core] {res.Message}");
+        return res;
+    }
+
+    public async Task StartDcfrIdleTransientDiagnosticAsync()
+    {
+        SelectedWorkload = WorkloadMode.IdleTransientDcfr;
+        SecondsPerCore = Math.Clamp(SecondsPerCore, 15, 45);
+        DiagnosticPasses = 1;
+        AppendLog("[DCFR Light-Load] Avvio test transitori Idle/C-State per-core (rilevamento crash WHEA-18 a basso carico)...");
+        await StartDiagnosticAsync(singleCoreOnly: false);
+    }
+
+    public async Task StartVrmLlcCalibrationAsync()
+    {
+        if (!CanStartVrmLlc) return;
+        IsVrmLlcRunning = true;
+        _vrmLlcCts = new CancellationTokenSource();
+        AppendLog("[VRM/LLC Advisor] Avvio calibrazione automatica 10s (Idle → Multi-Core Load)...");
+
+        try
+        {
+            VrmLlcResult = await _vrmLlcAdvisor.RunCalibrationAsync(
+                readSensors: () => _smuBridge.ReadLiveSensors(),
+                logicalThreads: Topology.LogicalProcessors,
+                onProgress: msg => VrmLlcStatus = msg,
+                ct: _vrmLlcCts.Token);
+
+            VrmLlcStatus = VrmLlcResult.Success
+                ? $"Calibrazione completata: {VrmLlcResult.CurrentLlcGrade} (Vdroop -{VrmLlcResult.MeasuredVdroopMv:F1} mV)."
+                : VrmLlcResult.CurrentLlcGrade;
+            LastSmuActionBanner = $"VRM/LLC Advisor: {VrmLlcResult.RecommendedBiosLlc}";
+            AppendLog($"[VRM/LLC Advisor] {VrmLlcResult.CurrentLlcGrade} — {VrmLlcResult.RecommendedBiosLlc}");
+            RebuildVfCurve();
+        }
+        catch (OperationCanceledException)
+        {
+            VrmLlcStatus = "Calibrazione VRM/LLC annullata.";
+        }
+        finally
+        {
+            IsVrmLlcRunning = false;
+            _vrmLlcCts?.Dispose();
+            _vrmLlcCts = null;
+        }
+    }
+
+    public void AddCustomAppRule()
+    {
+        string raw = (CustomAppProcessInput ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            raw = raw[..^4];
+
+        var rule = new AppProfileRule
+        {
+            ProcessName = raw,
+            DisplayName = raw,
+            TargetProfileRowName = CustomAppProfileChoice,
+            PinToX3dCcd0 = CustomAppProfileChoice.Contains("GAME", StringComparison.OrdinalIgnoreCase) || CustomAppProfileChoice == "1T-4T",
+            Enabled = true
+        };
+
+        _appAwareService?.Rules.Insert(0, rule);
+        AppAwareRules.Insert(0, rule);
+        _appSettings.CustomAppRules.Add(rule);
+        _settingsService.Save(_appSettings);
+        CustomAppProcessInput = string.Empty;
+        AppendLog($"[App-Aware] Aggiunta regola: {rule.ProcessName}.exe → {rule.TargetProfileRowName}.");
+    }
+
+    public SmuApplyResult ApplyIgpuTuningLive()
+    {
+        var res = _smuBridge.ApplySafeIgpuTuning(IgpuCoMargin, IgpuBoostFreqMHz, IgpuVoltageV);
+        IgpuStatusText = res.Message;
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[iGPU Tuner] {res.Message}");
+        return res;
+    }
+
+    public string ExportSiliconCertificatePng(string outputPath)
+    {
+        var goldCore = Cores.OrderBy(c => c.CppcRank > 0 ? c.CppcRank : 999).FirstOrDefault();
+        string goldLabel = goldCore != null && goldCore.CppcScore > 0
+            ? $"Core #{goldCore.CoreIndex} (CPPC {goldCore.CppcScore})"
+            : (goldCore != null ? $"Core #{goldCore.CoreIndex}" : "-");
+
+        var gameRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase));
+        var coMap = Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset);
+        int percentile = Math.Clamp(SiliconScore, 5, 99);
+
+        var certData = new SiliconCertificateData
+        {
+            CpuName = Topology.ProcessorName,
+            Architecture = Safety.Codename,
+            SiliconScore = SiliconScore,
+            SiliconGrade = SiliconTierLabel,
+            CppcGoldCoreLabel = goldLabel,
+            PerCoreCo = coMap,
+            GamingTargetFreqMHz = gameRow?.TargetFreqMHz ?? ActiveManualFreqMHz,
+            VrmImpedanceMilliohm = ProTelemetry.VrmImpedanceMilliohm ?? VrmLlcResult.VrmImpedanceMilliohm,
+            PeakVdroopMv = Math.Max(ProTelemetry.PeakVdroopMv, VrmLlcResult.MeasuredVdroopMv),
+            BenchmarkSingleCore = LatestSingleCoreScore,
+            BenchmarkMultiCore = LatestMultiCoreScore,
+            FleetPercentile = percentile,
+            FleetTotalSamples = Math.Max(1, CloudFleetSamples),
+            RamSummary = MemoryTimings.Tcl > 0 ? $"{MemoryTimings.EffectiveMtps:F0} MT/s CL{MemoryTimings.Tcl}" : MemoryTimings.SyncRatioLabel,
+            IssuedAtUtc = DateTime.UtcNow
+        };
+
+        string hash = SiliconCertificateService.ExportCertificatePng(certData, outputPath);
+        CertificateStatusText = $"Certificato salvato ({Path.GetFileName(outputPath)}) • Digest SHA-256: {hash}";
+        LastSmuActionBanner = $"Silicon Lottery Certificate esportato: {outputPath}";
+        AppendLog($"[Silicon Certificate] Esportato PNG '{outputPath}' (SHA-256: {hash}).");
+        return hash;
+    }
+
+    /// <summary>
+    /// Called every 1s from SampleTelemetry(): updates Gaming Overlay, polls CPPC/CCD every 3s,
+    /// polls App-Aware Process Switcher every 2s, and refreshes V/F Curve when viewing Enthusiast Lab.
+    /// </summary>
+    private void TickEnthusiastTelemetry(LiveHardwareSensors sensors)
+    {
+        _lastSensorsForEnthusiast = sensors;
+        _enthusiastTickCounter++;
+
+        if (_smuBridge.LiveSmuWriteReady && (_enthusiastTickCounter % 3 == 0))
+        {
+            RefreshCppcAndCcdHotspots();
+        }
+
+        if (AppAwareSwitcherEnabled && _appAwareService != null && (_enthusiastTickCounter % 2 == 0) &&
+            !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning)
+        {
+            var swEvent = _appAwareService.PollOnce(X3dSmartParkingEnabled);
+            if (swEvent != null)
+            {
+                AppAwareStatusText = swEvent.DetailMessage;
+                AppendLog(swEvent.DetailMessage);
+
+                if (swEvent.TargetProfileRowName == "SILENT_ECO")
+                {
+                    ActiveMode = OperatingMode.StockEco;
+                    _smuBridge.ApplyPboLimits(Math.Max(65, Safety.DefaultPptW - 20), Math.Max(45, Safety.DefaultTdcA - 15), Math.Max(70, Safety.DefaultEdcA - 20), 75, 1);
+                }
+                else
+                {
+                    var row = ProfilesTable.FirstOrDefault(r => r.Name.Equals(swEvent.TargetProfileRowName, StringComparison.OrdinalIgnoreCase));
+                    if (row != null)
+                    {
+                        ActivateProfileTableRow(row);
+                    }
+                }
+            }
+        }
+
+        if (GamingOverlayEnabled)
+        {
+            string activeRowName = ProfilesTable.FirstOrDefault(r => r.IsActive)?.Name ?? ActiveProfileDisplay;
+            GamingOverlayTelemetryUpdated?.Invoke(this, (
+                Profile: activeRowName,
+                Clock: $"{PeakClockMHz:F0} MHz",
+                Vdroop: ProTelemetry.VdroopDisplay,
+                VdroopHex: ProTelemetry.VdroopColorHex,
+                Temp: LiveTempDisplay,
+                Ppt: LivePowerDisplay,
+                Limiter: ProTelemetry.ActiveLimiterLabel,
+                LimiterHex: ProTelemetry.ActiveLimiterColorHex));
+        }
+
+        if (IsEnthusiastView && (_enthusiastTickCounter % 3 == 0))
+        {
+            RebuildVfCurve();
+        }
+    }
+
+    /// <summary>
+    /// Feature #6 hook inside Auto-Tuner CO: probes true single-core IPC throughput after a passed
+    /// CO step and halts deeper negative offsets immediately if Clock Stretching regression is detected!
+    /// </summary>
+    private bool CheckIpcClockStretchRegressionOnCore(CoreTelemetry core, ref AdaptiveCoDecision decision)
+    {
+        if (!IpcClockStretchGuardEnabled || core.LogicalIndices.Count == 0) return false;
+
+        double ops = _ipcStretchDetector.MeasureCoreIpcThroughput(core.LogicalIndices[0], 140);
+        double effClk = core.EffectiveClockMHz > 500 ? core.EffectiveClockMHz : core.CurrentClockMHz;
+        var probe = _ipcStretchDetector.EvaluateStep(core.CurveOptimizerOffset, ops, core.CurrentClockMHz, effClk);
+        IpcStretchGuardStatus = probe.DiagnosticMessage;
+
+        if (probe.StretchingDetected)
+        {
+            int safeBest = Safety.ClampCo(_ipcStretchDetector.BestCoOffset);
+            decision = new AdaptiveCoDecision
+            {
+                NextTestOffset = safeBest,
+                RecommendedFinalOffset = safeBest,
+                Converged = true,
+                QualityBadge = "Picco IPC (No Stretch)",
+                Explanation = probe.DiagnosticMessage
+            };
+            AppendLog($"[IPC Stretch Guard | Core #{core.CoreIndex}] {probe.DiagnosticMessage}");
+            return true;
+        }
+
+        return false;
+    }
+
+    private void DisposeEnthusiastLab()
+    {
+        _vrmLlcCts?.Cancel();
+        _vrmLlcCts?.Dispose();
+    }
+}

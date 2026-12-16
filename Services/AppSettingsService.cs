@@ -13,6 +13,12 @@ public sealed class AppSettings
     public DateTime? LastAutoApplyUtc { get; set; }
     public bool CloudFleetOptIn { get; set; } = true;
     public string CloudCollectorUrl { get; set; } = string.Empty;
+    public bool EnthusiastLabDisclaimerAccepted { get; set; }
+    public bool IpcClockStretchGuardEnabled { get; set; } = true;
+    public bool AppAwareSwitcherEnabled { get; set; }
+    public bool X3dSmartParkingEnabled { get; set; }
+    public bool GamingOverlayEnabled { get; set; }
+    public List<Models.AppProfileRule> CustomAppRules { get; set; } = new();
 }
 
 /// <summary>

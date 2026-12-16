@@ -1,4 +1,4 @@
-# RyzenTuner v4.6.1 — by Hypekagest © 2026
+# RyzenTuner v5.0.0 — by Hypekagest © 2026
 
 > **Copyright © 2026 Hypekagest — Tutti i diritti riservati. È vietata la distribuzione, copia o modifica senza il consenso dell'autore.**
 
@@ -45,6 +45,10 @@ Ogni operazione su tensioni, frequenze, limiti PBO2 e Curve Optimizer viene filt
   - Installazione guidata 1-click dalla scheda *PawnIO, Power & WHEA* per abilitare sensori hardware live (Tctl/Vcore/PPT) e applicazione diretta in tempo reale su Windows senza `WinRing0`.
 - **Gestione Piani Energetici Windows & WHEA Inspector**:
   - Switch rapido dei Piani Energetici Windows via `powrprof.dll` e scansione nativa Registro Eventi `Microsoft-Windows-WHEA-Logger` (`wevtapi.dll`) con mappatura `APIC ID → Core fisico`.
+
+- **Pro Telemetry & Vdroop SVI2 (v4.6.x)** + **Enthusiast Lab PRO (v5.0.0 con Disclaimer di Sicurezza)**:
+  - **Telemetria Vdroop reale SVI2 (`VID − Vcore` mV)**, impedenza VRM (`mΩ`), valutazione LLC, Clock Stretching `%`, Bottleneck Limiter, VSoC & Infinity Fabric `FCLK/UCLK/MCLK`, e grafico live 60s.
+  - **Sezione dedicata Enthusiast Lab** protetta da disclaimer esplicito di responsabilità: Lettura Live BIOS/SMU, ranking **CPPC Preferred Cores + CCD0/CCD1 Hotspot**, **Zen 5 Curve Shaper 15-punti live**, **Overclock Asimmetrico per-CCD / per-Core**, **DCFR Idle/C-State Transient Tester**, **IPC Clock-Stretching Guard**, **App-Aware Auto Profile Switcher + X3D Smart Parking**, **RAM Timings & IMC Analyzer (stile ZenTimings)**, **Curva V/F Interattiva**, **Auto-Calibrazione VRM/LLC 10s**, **Gaming Micro-HUD Click-Through**, **Silicon Lottery Certificate (.png con SHA-256)** e **iGPU Curve Optimizer & Boost Tuner**.
 
 ---
 

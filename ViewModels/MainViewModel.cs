@@ -10,7 +10,7 @@ using RyzenTuner.Services;
 
 namespace RyzenTuner.ViewModels;
 
-public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
+public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly NativeTelemetryService _telemetryService = new();
     private readonly WheaMonitorService _wheaService = new();
@@ -156,6 +156,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public IReadOnlyList<WorkloadOption> AvailableWorkloads { get; } = new List<WorkloadOption>
     {
         new() { Mode = WorkloadMode.GamingSim, DisplayName = "Gaming (Simulazione Videogiochi — Consigliato)" },
+        new() { Mode = WorkloadMode.IdleTransientDcfr, DisplayName = "DCFR Idle / C-State Transient (Anti-Crash WHEA-18)" },
         new() { Mode = WorkloadMode.TransientBurst, DisplayName = "Transient Burst (Salti Boost / Idle)" },
         new() { Mode = WorkloadMode.MixedFloatInt, DisplayName = "Misto Float + Integer" },
         new() { Mode = WorkloadMode.CacheStress, DisplayName = "Stress Cache L1 / L2 / L3" },
@@ -217,6 +218,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsSystemView));
                 OnPropertyChanged(nameof(IsAboutView));
                 OnPropertyChanged(nameof(IsAiCloudView));
+                OnPropertyChanged(nameof(IsEnthusiastView));
             }
         }
     }
@@ -637,13 +639,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.6.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.0.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
         RefreshWheaEvents();
         RefreshAiPredictions();
         RefreshAutoTunerProfileCards();
+        InitializeEnthusiastLab();
 
         _telemetryService.SamplePerLogicalProcessor();
         SampleTelemetry();
@@ -756,6 +759,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var mem = PowerPlanService.GetMemoryAndUptime();
         RamUsageText = $"{mem.UsedRamGB:F1} / {mem.TotalRamGB:F1} GB ({mem.MemoryLoadPercent}%)";
         UptimeText = $"Uptime {(int)mem.Uptime.TotalHours}h {mem.Uptime.Minutes:D2}m";
+
+        TickEnthusiastTelemetry(sensors);
 
         TelemetrySampled?.Invoke(this, (AverageClockMHz, PeakClockMHz, AverageLoadPercent, ProTelemetry.CurrentVdroopMv, LiveTempValue));
     }
@@ -2183,6 +2188,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 coarseStep: CoStepForward,
                 fineBackoffOnWhea: CoStepBack);
 
+            if (result.Passed)
+            {
+                CheckIpcClockStretchRegressionOnCore(core, ref decision);
+            }
+
             core.RecommendedCoOffset = decision.RecommendedFinalOffset;
             core.HasConverged = decision.Converged;
             core.QualityBadge = decision.QualityBadge;
@@ -2281,6 +2291,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _allCoreTuneCts?.Dispose();
         _perCoreOcCts?.Cancel();
         _perCoreOcCts?.Dispose();
+        DisposeEnthusiastLab();
         _telemetryService.Dispose();
         _smuBridge.Dispose();
     }

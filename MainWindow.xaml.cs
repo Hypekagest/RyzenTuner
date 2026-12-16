@@ -5,15 +5,18 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using Microsoft.Win32;
 using RyzenTuner.Models;
 using RyzenTuner.ViewModels;
+using RyzenTuner.Views;
 
 namespace RyzenTuner;
 
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
+    private GamingOverlayWindow? _gamingOverlay;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -35,9 +38,18 @@ public partial class MainWindow : Window
             VdroopChart.AddSample(sample.VdroopMv, sample.TempC);
         };
 
+        _vm.VfCurveUpdated += (_, pts) => Dispatcher.BeginInvoke(() => RenderVfCurve(pts));
+        _vm.GamingOverlayToggled += (_, enabled) => Dispatcher.BeginInvoke(() => ToggleGamingOverlay(enabled));
+        _vm.GamingOverlayTelemetryUpdated += (_, hud) => Dispatcher.BeginInvoke(() =>
+            _gamingOverlay?.UpdateTelemetry(hud.Profile, hud.Clock, hud.Vdroop, hud.VdroopHex, hud.Temp, hud.Ppt, hud.Limiter, hud.LimiterHex));
+
         ClockChart.AddSample(_vm.AverageClockMHz, _vm.PeakClockMHz);
         LoadChart.AddSample(_vm.AverageLoadPercent);
         VdroopChart.AddSample(_vm.ProTelemetry.CurrentVdroopMv, _vm.LiveTempValue);
+        if (_vm.GamingOverlayEnabled)
+        {
+            ToggleGamingOverlay(true);
+        }
 
         Loaded += async (_, _) =>
         {
@@ -100,7 +112,11 @@ public partial class MainWindow : Window
             }
         };
 
-        Closed += (_, _) => _vm.Dispose();
+        Closed += (_, _) =>
+        {
+            try { _gamingOverlay?.Close(); } catch { }
+            _vm.Dispose();
+        };
     }
 
     private void ApplyDarkWindowFrame()
@@ -565,5 +581,183 @@ public partial class MainWindow : Window
             File.WriteAllText(dialog.FileName, _vm.BiosGuidePreview);
             MessageBox.Show($"Guida BIOS salvata in:\n{dialog.FileName}", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
         }
+    }
+
+    // =========================================================================
+    // v5.0.0 — ENTHUSIAST LAB EVENT HANDLERS, V/F CURVE RENDERER & HUD OVERLAY
+    // =========================================================================
+
+    private void ToggleGamingOverlay(bool enabled)
+    {
+        if (enabled)
+        {
+            if (_gamingOverlay == null)
+            {
+                _gamingOverlay = new GamingOverlayWindow();
+                _gamingOverlay.Closed += (_, _) => _gamingOverlay = null;
+            }
+            if (!_gamingOverlay.IsVisible) _gamingOverlay.Show();
+        }
+        else if (_gamingOverlay != null)
+        {
+            try { _gamingOverlay.Close(); } catch { }
+            _gamingOverlay = null;
+        }
+    }
+
+    private void VfCurveCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderVfCurve(_vm.VfCurvePoints);
+
+    private void RenderVfCurve(IReadOnlyList<VfCurvePoint> points)
+    {
+        if (VfCurveCanvas == null || points == null || points.Count < 2) return;
+        double w = VfCurveCanvas.ActualWidth;
+        double h = VfCurveCanvas.ActualHeight;
+        if (w < 60 || h < 40) return;
+
+        VfCurveCanvas.Children.Clear();
+        const double padL = 38, padR = 12, padT = 10, padB = 22;
+        double plotW = Math.Max(20, w - padL - padR);
+        double plotH = Math.Max(20, h - padT - padB);
+
+        double minF = points[0].FrequencyMHz;
+        double maxF = Math.Max(minF + 100, points[^1].FrequencyMHz);
+        double minV = 0.75;
+        double maxV = 1.45;
+
+        // Horizontal grid lines + Voltage labels
+        for (int i = 0; i <= 3; i++)
+        {
+            double v = minV + (maxV - minV) * (i / 3.0);
+            double y = padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+            VfCurveCanvas.Children.Add(new Line
+            {
+                X1 = padL, X2 = w - padR, Y1 = y, Y2 = y,
+                Stroke = new SolidColorBrush(Color.FromRgb(38, 43, 55)),
+                StrokeThickness = 1
+            });
+            var lbl = new TextBlock { Text = $"{v:F2}V", FontSize = 9.5, Foreground = new SolidColorBrush(Color.FromRgb(123, 132, 148)) };
+            Canvas.SetLeft(lbl, 2);
+            Canvas.SetTop(lbl, y - 7);
+            VfCurveCanvas.Children.Add(lbl);
+        }
+
+        // Red Clock Stretching zone highlight
+        var firstStretch = points.FirstOrDefault(p => p.IsClockStretchZone);
+        if (firstStretch != null)
+        {
+            double sx = padL + ((firstStretch.FrequencyMHz - minF) / (maxF - minF)) * plotW;
+            var zone = new Rectangle
+            {
+                Width = Math.Max(4, (w - padR) - sx),
+                Height = plotH,
+                Fill = new SolidColorBrush(Color.FromArgb(42, 224, 93, 102))
+            };
+            Canvas.SetLeft(zone, sx);
+            Canvas.SetTop(zone, padT);
+            VfCurveCanvas.Children.Add(zone);
+        }
+
+        var stockLine = new Polyline
+        {
+            Stroke = new SolidColorBrush(Color.FromRgb(86, 194, 214)),
+            StrokeThickness = 1.8,
+            StrokeDashArray = new DoubleCollection { 4, 3 }
+        };
+        var tunedLine = new Polyline
+        {
+            Stroke = new SolidColorBrush(Color.FromRgb(255, 123, 41)),
+            StrokeThickness = 2.2
+        };
+
+        foreach (var pt in points)
+        {
+            double x = padL + ((pt.FrequencyMHz - minF) / (maxF - minF)) * plotW;
+            double yStock = padT + plotH - Math.Clamp((pt.StockVoltageV - minV) / (maxV - minV), 0, 1) * plotH;
+            double yTuned = padT + plotH - Math.Clamp((pt.TunedVoltageV - minV) / (maxV - minV), 0, 1) * plotH;
+            stockLine.Points.Add(new Point(x, yStock));
+            tunedLine.Points.Add(new Point(x, yTuned));
+        }
+
+        VfCurveCanvas.Children.Add(stockLine);
+        VfCurveCanvas.Children.Add(tunedLine);
+
+        // X-axis min/mid/max MHz labels
+        foreach (double f in new[] { minF, (minF + maxF) / 2.0, maxF })
+        {
+            double x = padL + ((f - minF) / (maxF - minF)) * plotW;
+            var lbl = new TextBlock { Text = $"{f:F0}", FontSize = 9.5, Foreground = new SolidColorBrush(Color.FromRgb(123, 132, 148)) };
+            Canvas.SetLeft(lbl, Math.Clamp(x - 14, padL, w - 34));
+            Canvas.SetTop(lbl, h - 16);
+            VfCurveCanvas.Children.Add(lbl);
+        }
+    }
+
+    private void UnlockEnthusiast_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.UnlockEnthusiastLab())
+        {
+            RenderVfCurve(_vm.VfCurvePoints);
+        }
+    }
+
+    private void LockEnthusiast_Click(object sender, RoutedEventArgs e) => _vm.LockEnthusiastLab();
+    private void RefreshBiosSync_Click(object sender, RoutedEventArgs e) => _vm.RefreshBiosSmuSync();
+    private void ImportBiosCo_Click(object sender, RoutedEventArgs e) => _vm.ImportLiveBiosCoToCurrentProfile();
+    private void RefreshCppc_Click(object sender, RoutedEventArgs e) => _vm.RefreshCppcAndCcdHotspots();
+    private void RefreshRamTimings_Click(object sender, RoutedEventArgs e) => _vm.RefreshMemoryTimings();
+    private void RebuildVfCurve_Click(object sender, RoutedEventArgs e) => _vm.RebuildVfCurve();
+    private void ReadCurveShaper_Click(object sender, RoutedEventArgs e) => _vm.ReadCurveShaperLive();
+
+    private void ApplyCurveShaper_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _vm.ApplyCurveShaperLive();
+        MessageBox.Show(res.Message, "Zen 5 Curve Shaper", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private void ApplyCcdOc_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _vm.ApplyAsymmetricCcdOcLive();
+        MessageBox.Show(res.Message, "Overclock Asimmetrico CCD", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private void ApplySingleCoreOc_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _vm.ApplySingleCoreOcLive();
+        MessageBox.Show(res.Message, "Overclock Per-Core", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private async void StartDcfrTest_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ActiveNavIndex = 1;
+        await _vm.StartDcfrIdleTransientDiagnosticAsync();
+    }
+
+    private async void StartVrmLlc_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.StartVrmLlcCalibrationAsync();
+    }
+
+    private void AddCustomAppRule_Click(object sender, RoutedEventArgs e) => _vm.AddCustomAppRule();
+
+    private void ExportCertificatePng_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Silicon Lottery Certificate (PNG)",
+            Filter = "Immagine PNG (*.png)|*.png",
+            FileName = $"RyzenTuner_SiliconCertificate_{DateTime.Now:yyyyMMdd_HHmm}.png"
+        };
+
+        if (dialog.ShowDialog() == true)
+        {
+            string hash = _vm.ExportSiliconCertificatePng(dialog.FileName);
+            MessageBox.Show($"Silicon Lottery Certificate salvato con successo!\n\nFile: {dialog.FileName}\nSHA-256 Digest: {hash}", "RyzenTuner — Silicon Certificate", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void ApplyIgpuTune_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _vm.ApplyIgpuTuningLive();
+        MessageBox.Show(res.Message, "iGPU Radeon Tuner", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 }

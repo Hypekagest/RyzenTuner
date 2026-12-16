@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v5.0.0 © Hypekagest — RyzenPilot AI &amp; Enthusiast Lab"
+        Title="RyzenTuner v5.0.1 © Hypekagest — RyzenPilot AI &amp; Enthusiast Lab"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v5.0.0 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v5.0.1 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource CaptionButton}" Click="WindowMinimize_Click" ToolTip="Riduci a icona">
@@ -75,7 +75,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v4.6.1 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v5.0.1 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -94,15 +94,16 @@
                 <!-- Navigation Buttons -->
                 <StackPanel>
                     <TextBlock Text="NAVIGAZIONE" FontSize="10.5" FontWeight="SemiBold" Foreground="#7B8494" Margin="10,0,0,6" />
-                    <RadioButton Content="⚡  Control Center" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="True" Tag="0" Checked="NavItem_Checked" />
-                    <RadioButton Content="🎯  Auto-Tuner CO" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="1" Checked="NavItem_Checked" />
-                    <RadioButton Content="🔥  Hybrid &amp; Manual OC" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="2" Checked="NavItem_Checked" />
-                    <RadioButton Content="📈  Benchmark &amp; Grafici" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="3" Checked="NavItem_Checked" />
-                    <RadioButton Content="🛠  BIOS &amp; Profili" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="4" Checked="NavItem_Checked" />
-                    <RadioButton Content="🛡  PawnIO, Power &amp; WHEA" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="5" Checked="NavItem_Checked" />
-                    <RadioButton Content="🧠  RyzenPilot AI &amp; Cloud" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="7" Checked="NavItem_Checked" />
-                    <RadioButton Content="🧪  Enthusiast Lab (PRO)" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="8" Checked="NavItem_Checked" Foreground="#E5A93C" />
-                    <RadioButton Content="©   Hypekagest" Style="{StaticResource NavRailItem}" GroupName="MainNav" Tag="6" Checked="NavItem_Checked" />
+                    <RadioButton Content="⚡  Control Center" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsControlView, Mode=OneWay}" Tag="0" Checked="NavItem_Checked" />
+                    <RadioButton Content="🎯  Auto-Tuner CO" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAutoTunerView, Mode=OneWay}" Tag="1" Checked="NavItem_Checked" />
+                    <RadioButton Content="🔥  Hybrid &amp; Manual OC" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsHybridManualView, Mode=OneWay}" Tag="2" Checked="NavItem_Checked" />
+                    <RadioButton Content="📈  Benchmark &amp; Grafici" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsBenchChartsView, Mode=OneWay}" Tag="3" Checked="NavItem_Checked" />
+                    <RadioButton Content="🛠  BIOS &amp; Profili" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsBiosProfilesView, Mode=OneWay}" Tag="4" Checked="NavItem_Checked" />
+                    <RadioButton Content="🛡  PawnIO, Power &amp; WHEA" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsSystemView, Mode=OneWay}" Tag="5" Checked="NavItem_Checked" />
+                    <RadioButton Content="🧠  RyzenPilot AI &amp; Cloud" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAiCloudView, Mode=OneWay}" Tag="7" Checked="NavItem_Checked" />
+                    <RadioButton Content="🧪  Enthusiast Lab (PRO)" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsEnthusiastView, Mode=OneWay}" Tag="8" Checked="NavItem_Checked" Foreground="#E5A93C" />
+                    <RadioButton Content="📖  Guida Completa" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsGuideView, Mode=OneWay}" Tag="9" Checked="NavItem_Checked" Foreground="#56C2D6" />
+                    <RadioButton Content="©   Hypekagest" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAboutView, Mode=OneWay}" Tag="6" Checked="NavItem_Checked" />
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -1182,12 +1183,16 @@
                 <!-- UNLOCKED ENTHUSIAST LAB WORKSPACE -->
                 <ScrollViewer Visibility="{Binding IsEnthusiastUnlocked, Converter={StaticResource BoolToVis}}" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,0,6,8">
-                        <!-- Top Caution Strip -->
+                        <!-- Top Caution Strip + Hardware-Aware Auto-Filter Banner -->
                         <Border Background="#231D16" BorderBrush="#E5A93C" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,10">
                             <DockPanel>
-                                <TextBlock Text="⚠ MODALITÀ ENTHUSIAST ATTIVA — Controlli sperimentali sbloccati (limiti hardware RyzenSafetyEnvelope e protezione X3D sempre attivi)."
-                                           FontSize="11.5" Foreground="#E5A93C" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                <Button Content="🔒 Blocca Sezione" Style="{StaticResource SecondaryButton}" DockPanel.Dock="Right" HorizontalAlignment="Right" Padding="10,4" Click="LockEnthusiast_Click" />
+                                <Button Content="🔒 Blocca Sezione" Style="{StaticResource SecondaryButton}" DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Padding="10,4" Margin="10,0,0,0" Click="LockEnthusiast_Click" />
+                                <StackPanel>
+                                    <TextBlock Text="⚠ MODALITÀ ENTHUSIAST ATTIVA — Controlli sperimentali sbloccati (limiti hardware RyzenSafetyEnvelope e protezione X3D sempre attivi)."
+                                               FontSize="11.5" Foreground="#E5A93C" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding Capabilities.PlatformSummaryBadge}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,3,0,0" />
+                                    <TextBlock Text="{Binding Capabilities.AutoFilteredNotice}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,1,0,0" />
+                                </StackPanel>
                             </DockPanel>
                         </Border>
 
@@ -1261,7 +1266,7 @@
                             <Border Grid.Column="2" Style="{StaticResource CardBorder}">
                                 <DockPanel>
                                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-                                        <TextBlock Text="4. CURVA V/F (STOCK vs CO/OC vs ZONA CLOCK STRETCH)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" />
+                                        <TextBlock Text="4. CURVA V/F (STOCK vs TUNED)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" VerticalAlignment="Center" />
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                             <TextBlock Text="━ Stock" FontSize="10.5" Foreground="#56C2D6" Margin="0,0,8,0" VerticalAlignment="Center" />
                                             <TextBlock Text="━ Tuned CO/OC" FontSize="10.5" Foreground="#FF7B29" Margin="0,0,8,0" VerticalAlignment="Center" />
@@ -1276,80 +1281,83 @@
                             </Border>
                         </Grid>
 
-                        <!-- ROW 3: ZEN 5 CURVE SHAPER 15-PUNTI (#4) + ASYMMETRIC PER-CCD / PER-CORE OC (#3) -->
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="1.2*" />
-                                <ColumnDefinition Width="10" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
+                        <!-- ROW 3: HARDWARE-GATED MODULES (ZEN 5 CURVE SHAPER ONLY ON RYZEN 9000 + OC CCD/CORE ONLY IF UNLOCKED) -->
+                        <!-- Card 5: Zen 5 Curve Shaper 15-Point Live Matrix (SHOWN ONLY ON RYZEN 9000 / ZEN 5) -->
+                        <Border Style="{StaticResource CardBorder}"
+                                Margin="0,0,0,10"
+                                Visibility="{Binding ShowCurveShaperCard, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock Text="ZEN 5 CURVE SHAPER LIVE (MATRICE 5×3 = 15 PUNTI — RYZEN 9000)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" />
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button Content="Leggi SMU" Style="{StaticResource MiniButton}" Click="ReadCurveShaper_Click" Margin="0,0,6,0" />
+                                        <Button Content="⚡ Applica Live" Style="{StaticResource PrimaryButton}" Padding="10,4" Click="ApplyCurveShaper_Click" />
+                                    </StackPanel>
+                                </DockPanel>
+                                <TextBlock Text="Controllo live per banda frequenza × temperatura nativo per AMD Ryzen 9000 (Zen 5). Range sicuro rigido: -30..+30." FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6" />
+                                <DataGrid ItemsSource="{Binding CurveShaperBands}" AutoGenerateColumns="False" CanUserAddRows="False" Height="162">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Banda Frequenza" Binding="{Binding BandName}" IsReadOnly="True" Width="135" />
+                                        <DataGridTextColumn Header="Low Temp" Binding="{Binding LowTempMargin, UpdateSourceTrigger=PropertyChanged}" Width="80" />
+                                        <DataGridTextColumn Header="Med Temp" Binding="{Binding MedTempMargin, UpdateSourceTrigger=PropertyChanged}" Width="80" />
+                                        <DataGridTextColumn Header="High Temp" Binding="{Binding HighTempMargin, UpdateSourceTrigger=PropertyChanged}" Width="85" />
+                                        <DataGridTextColumn Header="Utilizzo" Binding="{Binding BandHint}" IsReadOnly="True" Width="*" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
 
-                            <!-- Card 5: Zen 5 Curve Shaper 15-Point Live Matrix -->
-                            <Border Grid.Column="0" Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,6">
-                                        <TextBlock Text="5. ZEN 5 CURVE SHAPER LIVE (MATRICE 5×3 = 15 PUNTI)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" />
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <Button Content="Leggi SMU" Style="{StaticResource MiniButton}" Click="ReadCurveShaper_Click" Margin="0,0,6,0" />
-                                            <Button Content="⚡ Applica Live" Style="{StaticResource PrimaryButton}" Padding="10,4" Click="ApplyCurveShaper_Click" />
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <TextBlock Text="Controllo live per banda frequenza × temperatura su Ryzen 9000 (Zen 5). Range sicuro rigido: -30..+30." FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6" />
-                                    <DataGrid ItemsSource="{Binding CurveShaperBands}" AutoGenerateColumns="False" CanUserAddRows="False" Height="162">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="Banda Frequenza" Binding="{Binding BandName}" IsReadOnly="True" Width="125" />
-                                            <DataGridTextColumn Header="Low Temp" Binding="{Binding LowTempMargin, UpdateSourceTrigger=PropertyChanged}" Width="75" />
-                                            <DataGridTextColumn Header="Med Temp" Binding="{Binding MedTempMargin, UpdateSourceTrigger=PropertyChanged}" Width="75" />
-                                            <DataGridTextColumn Header="High Temp" Binding="{Binding HighTempMargin, UpdateSourceTrigger=PropertyChanged}" Width="80" />
-                                            <DataGridTextColumn Header="Utilizzo" Binding="{Binding BandHint}" IsReadOnly="True" Width="*" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                </StackPanel>
-                            </Border>
+                        <!-- Card 6: Asymmetric Per-CCD & Per-Core OC (SHOWN ONLY ON UNLOCKED CPUs; CCD1 ONLY ON DUAL-CCD) -->
+                        <Border Style="{StaticResource CardBorder}"
+                                Margin="0,0,0,10"
+                                Visibility="{Binding ShowManualOcEnthusiastCard, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="{Binding AsymmetricOcCardTitle}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentAmber}" Margin="0,0,0,4" />
+                                <TextBlock Text="Imposta frequenze mirate su CCD o singolo core fisico (entro i limiti di sicurezza RyzenSafetyEnvelope)." TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
 
-                            <!-- Card 6: Asymmetric Per-CCD & Per-Core OC -->
-                            <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="6. OVERCLOCK ASIMMETRICO PER-CCD &amp; PER-CORE" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentAmber}" Margin="0,0,0,4" />
-                                    <TextBlock Text="Imposta frequenze indipendenti su CCD0 / CCD1 o singolo core (bloccato automaticamente su X3D protetti)." TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                        <TextBlock Text="CCD0 (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBox Text="{Binding AsymmetricCcd0FreqMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Width="140" Margin="0,0,8,0" Visibility="{Binding HasDualCcd, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="CCD1 (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBox Text="{Binding AsymmetricCcd1FreqMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Margin="0,0,10,0">
+                                        <TextBlock Text="Vcore Sicuro (V)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBox Text="{Binding AsymmetricCcdVoltageV, StringFormat=F3, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <Button Grid.Column="3" Content="⚡ Applica OC CCD" Style="{StaticResource PrimaryButton}" VerticalAlignment="Bottom" Click="ApplyCcdOc_Click" />
+                                </Grid>
 
-                                    <UniformGrid Columns="3" Margin="0,0,0,8">
-                                        <StackPanel Margin="0,0,6,0">
-                                            <TextBlock Text="CCD0 (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
-                                            <TextBox Text="{Binding AsymmetricCcd0FreqMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Margin="0,0,6,0">
-                                            <TextBlock Text="CCD1 (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
-                                            <TextBox Text="{Binding AsymmetricCcd1FreqMHz, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding HasDualCcd}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <StackPanel>
-                                            <TextBlock Text="Vcore Sicuro (V)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
-                                            <TextBox Text="{Binding AsymmetricCcdVoltageV, StringFormat=F3, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                    </UniformGrid>
-                                    <Button Content="⚡ Applica OC Asimmetrico CCD" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanUseManualAllCoreOc}" Click="ApplyCcdOc_Click" Margin="0,0,0,10" HorizontalAlignment="Left" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="130" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                        <TextBlock Text="Core #" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBox Text="{Binding SingleCoreOcTargetIndex, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Margin="0,0,10,0">
+                                        <TextBlock Text="Target Core (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBox Text="{Binding SingleCoreOcFreqMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Content="⚡ Applica Singolo Core" Style="{StaticResource SecondaryButton}" VerticalAlignment="Bottom" Click="ApplySingleCoreOc_Click" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
 
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="80" />
-                                            <ColumnDefinition Width="105" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Margin="0,0,6,0">
-                                            <TextBlock Text="Core #" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
-                                            <TextBox Text="{Binding SingleCoreOcTargetIndex, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" Margin="0,0,8,0">
-                                            <TextBlock Text="Target (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
-                                            <TextBox Text="{Binding SingleCoreOcFreqMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <Button Grid.Column="2" Content="Applica Core" Style="{StaticResource SecondaryButton}" VerticalAlignment="Bottom" IsEnabled="{Binding CanUseManualAllCoreOc}" Click="ApplySingleCoreOc_Click" />
-                                    </Grid>
-                                </StackPanel>
-                            </Border>
-                        </Grid>
-
-                        <!-- ROW 4: DCFR & IPC CLOCK STRETCH GUARD (#5/#6) + APP-AWARE SWITCHER & X3D PARKING (#7) -->
+                        <!-- ROW 4: DCFR & IPC CLOCK STRETCH GUARD + APP-AWARE SWITCHER -->
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -1360,20 +1368,20 @@
                             <!-- Card 7: DCFR Idle Tester + IPC Clock-Stretching Auto-Stop -->
                             <Border Grid.Column="0" Style="{StaticResource CardBorder}">
                                 <StackPanel>
-                                    <TextBlock Text="7. DCFR IDLE/C-STATE TESTER &amp; IPC CLOCK-STRETCH GUARD" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
+                                    <TextBlock Text="DCFR IDLE/C-STATE TESTER &amp; IPC CLOCK-STRETCH GUARD" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
                                     <CheckBox Content="Attiva Rilevatore Soglia Clock Stretching (IPC reale) nell'Auto-Tuner CO" IsChecked="{Binding IpcClockStretchGuardEnabled}" Margin="0,0,0,6" />
                                     <TextBlock Text="{Binding IpcStretchGuardStatus}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10" />
                                     <Button Content="⚡ Avvia Test DCFR Idle / C-State (Anti-WHEA-18)" Style="{StaticResource PrimaryButton}" Click="StartDcfrTest_Click" HorizontalAlignment="Left" />
                                 </StackPanel>
                             </Border>
 
-                            <!-- Card 8: App-Aware Auto Profile Switcher & Dual-CCD X3D Smart Parking -->
+                            <!-- Card 8: App-Aware Auto Profile Switcher (X3D Parking shown ONLY on Dual-CCD X3D!) -->
                             <Border Grid.Column="2" Style="{StaticResource CardBorder}">
                                 <StackPanel>
-                                    <TextBlock Text="8. APP-AWARE AUTO SWITCHER &amp; X3D SMART PARKING" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                    <TextBlock Text="APP-AWARE AUTO PROFILE SWITCHER" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                         <CheckBox Content="Auto Switch Giochi ↔ Eco" IsChecked="{Binding AppAwareSwitcherEnabled}" Margin="0,0,14,0" />
-                                        <CheckBox Content="X3D CCD0 Smart Parking (Dual-CCD)" IsChecked="{Binding X3dSmartParkingEnabled}" IsEnabled="{Binding IsDualCcdX3d}" />
+                                        <CheckBox Content="X3D CCD0 Smart Parking (Dual-CCD)" IsChecked="{Binding X3dSmartParkingEnabled}" Visibility="{Binding ShowX3dSmartParkingOption, Converter={StaticResource BoolToVis}}" />
                                     </StackPanel>
                                     <TextBlock Text="{Binding AppAwareStatusText}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
                                     <Grid>
@@ -1390,47 +1398,109 @@
                             </Border>
                         </Grid>
 
-                        <!-- ROW 5: GAMING OVERLAY & SILICON CERTIFICATE (#11/#12) + IGPU TUNER (#13) -->
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="10" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-
-                            <!-- Card 9: Gaming Micro-HUD Overlay + Silicon Lottery Certificate PNG -->
-                            <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                        <!-- ROW 5: GAMING OVERLAY & SILICON CERTIFICATE + IGPU TUNER (SHOWN ONLY IF CPU HAS iGPU!) -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="🏆 Esporta Silicon Lottery Certificate (.png)" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="14,0,0,0" Click="ExportCertificatePng_Click" />
                                 <StackPanel>
-                                    <TextBlock Text="9. GAMING MICRO-HUD OVERLAY &amp; SILICON CERTIFICATE" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
-                                    <CheckBox Content="Attiva Gaming Micro-HUD Click-Through (Zero Impatto FPS — Top-Left)" IsChecked="{Binding GamingOverlayEnabled}" Margin="0,0,0,10" />
-                                    <TextBlock Text="{Binding CertificateStatusText}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
-                                    <Button Content="🏆 Esporta Silicon Lottery Certificate (.png)" Style="{StaticResource PrimaryButton}" Click="ExportCertificatePng_Click" HorizontalAlignment="Left" />
+                                    <TextBlock Text="GAMING MICRO-HUD OVERLAY &amp; SILICON LOTTERY CERTIFICATE" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
+                                    <CheckBox Content="Attiva Gaming Micro-HUD Click-Through (Zero Impatto FPS — Top-Left)" IsChecked="{Binding GamingOverlayEnabled}" Margin="0,0,0,6" />
+                                    <TextBlock Text="{Binding CertificateStatusText}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondary}" />
                                 </StackPanel>
-                            </Border>
+                            </DockPanel>
+                        </Border>
 
-                            <!-- Card 10: iGPU Curve Optimizer & Boost Tuner -->
-                            <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <TextBlock Text="10. iGPU RADEON CURVE OPTIMIZER &amp; BOOST TUNER" FontSize="12.5" FontWeight="SemiBold" Foreground="#9E7CF0" Margin="0,0,0,6" />
-                                    <UniformGrid Columns="3" Margin="0,0,0,8">
-                                        <StackPanel Margin="0,0,6,0">
-                                            <TextBlock Text="GPU CO (-30..+15)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
-                                            <TextBox Text="{Binding IgpuCoMargin, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Margin="0,0,6,0">
-                                            <TextBlock Text="GFX Boost (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
-                                            <TextBox Text="{Binding IgpuBoostFreqMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <StackPanel>
-                                            <TextBlock Text="GFX Vcore (V)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
-                                            <TextBox Text="{Binding IgpuVoltageV, StringFormat=F3, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                    </UniformGrid>
-                                    <TextBlock Text="{Binding IgpuStatusText}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
-                                    <Button Content="⚡ Applica Tuning iGPU (SMU)" Style="{StaticResource SecondaryButton}" Click="ApplyIgpuTune_Click" HorizontalAlignment="Left" />
-                                </StackPanel>
-                            </Border>
-                        </Grid>
+                        <!-- Card 10: iGPU Curve Optimizer & Boost Tuner (SHOWN ONLY ON APUs & AM5 CPUs WITH RADEON iGPU) -->
+                        <Border Style="{StaticResource CardBorder}"
+                                Visibility="{Binding ShowIgpuTunerCard, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="iGPU RADEON CURVE OPTIMIZER &amp; BOOST TUNER" FontSize="12.5" FontWeight="SemiBold" Foreground="#9E7CF0" Margin="0,0,0,6" />
+                                <UniformGrid Columns="3" Margin="0,0,0,8">
+                                    <StackPanel Margin="0,0,6,0">
+                                        <TextBlock Text="GPU CO (-30..+15)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBox Text="{Binding IgpuCoMargin, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,6,0">
+                                        <TextBlock Text="GFX Boost (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBox Text="{Binding IgpuBoostFreqMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock Text="GFX Vcore (V)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        <TextBox Text="{Binding IgpuVoltageV, StringFormat=F3, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </UniformGrid>
+                                <TextBlock Text="{Binding IgpuStatusText}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <Button Content="⚡ Applica Tuning iGPU (SMU)" Style="{StaticResource SecondaryButton}" Click="ApplyIgpuTune_Click" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- ========================================================= -->
+            <!-- VIEW 9: GUIDA COMPLETA INTEGRATA (MANUALE SEZIONI)        -->
+            <!-- ========================================================= -->
+            <Grid Grid.Row="2" Visibility="{Binding IsGuideView, Converter={StaticResource BoolToVis}}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,6,8">
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="📖  GUIDA COMPLETA RYZENTUNER v5.0.1 — A COSA SERVE OGNI SEZIONE" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="{StaticResource TextSecondary}">
+                                    RyzenTuner adatta automaticamente i comandi alla tua CPU (Ryzen 3000/5000/7000/9000 e X3D), mantenendo sempre attivi i limiti rigidi di sicurezza RyzenSafetyEnvelope e usando esclusivamente il driver Microsoft-firmato PawnIO (Zero-WinRing0).
+                                    Per il manuale illustrato con gli screenshot di ogni schermata, apri anche il file GUIDA_COMPLETA.md incluso nella cartella del programma.
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Barra Telemetria Superiore -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="1. BARRA SUPERIORE &amp; PRO TELEMETRY (SEMPRE VISIBILE)" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,8" />
+                                <TextBlock Text="• 6 Indicatori Radiali: Clock Picco reale, Carico medio, Temperatura Tctl, Vcore SVI2 live, Potenza PPT e conteggio errori WHEA negli ultimi 14 giorni." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• VDROOP LIVE &amp; VRM LLC: caduta reale di tensione sotto carico (VID richiesto − Vcore SVI2 in mV) e impedenza VRM (mΩ). Valori 15–40 mV = LLC ottimale; sopra 65 mV conviene alzare LLC nel BIOS." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• CLOCK STRETCHING: differenza % tra clock dichiarato e clock effettivo; oltre il 5–8% stai perdendo FPS anche senza crash." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• BOTTLENECK LIMITER: mostra in tempo reale cosa sta frenando il boost della CPU (PPT, TDC, EDC, Termico, Vdroop o Libero)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• VSOC &amp; INFINITY FABRIC: tensione del controller di memoria e sincronizzazione FCLK:UCLK:MCLK (1:1 SYNC su DDR4/AM4 è fondamentale per evitare cali di FPS)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Tasto ↺: azzera i picchi della sessione (Max Vdroop, Max Temp, Min/Max Vcore)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Control Center & Auto-Tuner -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="2. CONTROL CENTER  •  3. AUTO-TUNER CO  •  4. HYBRID &amp; MANUAL OC" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,8" />
+                                <TextBlock Text="• Control Center: scegli la modalità attiva (Eco/Stock, PBO2 + CO, Hybrid OC, Manual OC), regola il Curve Optimizer per singolo core (-/+), visualizza ranking CPPC (★ Gold / ☆ Silver), VID per-core e la tabella profili in stile Hydra (1T-4T, 5T-8T, ALL GAME, ALL AVX2, CUSTOM, MANUAL OC) attivabili in 1 click." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Auto-Tuner CO: testa un core alla volta con GamingSim (o DCFR Idle/C-State) trovando il miglior undervolt stabile per singolo core. Salva automaticamente in profili dedicati ('Auto-Tuner Profile', 'Auto-Tuner Profile 2'...) nella cartella condivisa tra tutte le versioni." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Hybrid &amp; Manual OC: attiva Hybrid OC ON/OFF (PBO2 in gaming + All-Core OC controllato sotto carico pesante con watchdog termico), oppure avvia 'Auto-Tuner All-Core OC' e 'Crea Profilo Gaming OC Auto' con step 25/50 MHz, doppia verifica 2/2, checkpoint anti-crash automatico su disco e Pre-Crash Guard stile Phoenix." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Benchmark, BIOS, PawnIO, AI -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="5. BENCHMARK &amp; GRAFICI  •  6. BIOS &amp; PROFILI  •  7. PAWNIO &amp; WHEA  •  8. RYZENPILOT AI" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,8" />
+                                <TextBlock Text="• Benchmark &amp; Grafici: misura prestazioni reali Single-Core e Multi-Core con Delta % sullo storico + 3 grafici live 60s (Clock, Carico, Vdroop &amp; Temp)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• BIOS &amp; Profili: regola PPT/TDC/EDC/Boost Override, importa/esporta profili (.json) e genera la Guida BIOS/UEFI (.txt) pronta da copiare nel BIOS." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• PawnIO, Power &amp; WHEA: installazione guidata 1-click di PawnIO + ZenStates-Core, cambio Piano Energetico Windows, Avvio Automatico Windows anti-bootloop e registro errori WHEA mappati sul singolo core fisico." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• RyzenPilot AI &amp; Cloud Fleet: Machine Learning online (SGD) locale + flotta Cloud 100% anonima per predire i CO di partenza, calcolare il Silicon Score (/100) e stimare il rischio WHEA." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Enthusiast Lab -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#E5A93C">
+                            <StackPanel>
+                                <TextBlock Text="9. ENTHUSIAST LAB (PRO — ADATTATO AUTOMATICAMENTE ALLA TUA CPU)" FontSize="13" FontWeight="SemiBold" Foreground="#E5A93C" Margin="0,0,0,8" />
+                                <TextBlock Text="• BIOS / SMU Live Sync &amp; CPPC: legge i valori di Curve Optimizer, FMax, PBO Scalar e Hotspot CCD attualmente caricati nella CPU, con import 1-click nel profilo attivo." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Auto-Calibrazione LLC / VRM Advisor (10s): misura il Vdroop reale da Idle a Carico e indica il livello LLC ideale da impostare nel BIOS." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• RAM Timings &amp; Infinity Fabric Analyzer: legge timing primari/secondari reali (MHz su DDR4, MT/s su DDR5), latenza stimata e 1:1 SYNC per scovare colli di bottiglia RAM." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Curva V/F Interattiva: confronta tensione/frequenza Stock vs Tuned evidenziando in rosso la zona di Clock Stretching." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• DCFR Idle/C-State Tester &amp; IPC Clock-Stretch Guard: testa i transitori a basso carico (causa dei crash WHEA-18) e ferma l'Auto-Tuner CO appena l'IPC reale smette di crescere." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• App-Aware Auto Switcher: cambia automaticamente profilo SMU all'avvio dei giochi (ALL GAME) o sul desktop (Eco)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Gaming Micro-HUD &amp; Silicon Certificate: micro-barra click-through in-game senza calo FPS + export card PNG firmata Hypekagest con digest SHA-256." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Moduli automatici per serie CPU: Zen 5 Curve Shaper 15-punti (solo Ryzen 9000), CCD1 Asimmetrico (solo CPU 2-CCD), X3D Smart Parking (solo Dual-CCD X3D), iGPU Radeon Tuner (solo APU e CPU AM5 con iGPU)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource AccentCyan}" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

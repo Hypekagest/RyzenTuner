@@ -26,6 +26,7 @@ public sealed partial class MainViewModel
 {
     private readonly ClockStretchingIpcDetector _ipcStretchDetector = new();
     private readonly VrmLlcAdvisorService _vrmLlcAdvisor = new();
+    private CpuCapabilityProfile _capabilities = new();
     private AppAwareProfileService? _appAwareService;
     private CancellationTokenSource? _vrmLlcCts;
     private int _enthusiastTickCounter;
@@ -91,6 +92,30 @@ public sealed partial class MainViewModel
     private string _igpuStatusText = "Per APU Ryzen 8000G / iGPU Radeon su Ryzen 7000/9000 (limiti rigidi: CO -30..+15, max 3000 MHz @ 1.25V).";
 
     public bool IsEnthusiastView => ActiveNavIndex == 8;
+    public bool IsGuideView => ActiveNavIndex == 9;
+
+    public CpuCapabilityProfile Capabilities
+    {
+        get => _capabilities;
+        private set
+        {
+            _capabilities = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasDualCcd));
+            OnPropertyChanged(nameof(IsDualCcdX3d));
+            OnPropertyChanged(nameof(ShowCurveShaperCard));
+            OnPropertyChanged(nameof(ShowManualOcEnthusiastCard));
+            OnPropertyChanged(nameof(ShowIgpuTunerCard));
+            OnPropertyChanged(nameof(ShowX3dSmartParkingOption));
+            OnPropertyChanged(nameof(AsymmetricOcCardTitle));
+        }
+    }
+
+    public bool ShowCurveShaperCard => _capabilities.SupportsCurveShaper15Pt;
+    public bool ShowManualOcEnthusiastCard => _capabilities.SupportsManualOc;
+    public bool ShowIgpuTunerCard => _capabilities.HasIntegratedRadeonGpu;
+    public bool ShowX3dSmartParkingOption => _capabilities.IsDualCcdX3d;
+    public string AsymmetricOcCardTitle => _capabilities.AsymmetricOcCardTitle;
 
     public bool EnthusiastDisclaimerAccepted
     {
@@ -129,8 +154,8 @@ public sealed partial class MainViewModel
         private set { if (_ccdHotspotDisplay != value) { _ccdHotspotDisplay = value; OnPropertyChanged(); } }
     }
 
-    public bool HasDualCcd => Topology.CcdCount >= 2;
-    public bool IsDualCcdX3d => _appAwareService?.IsDualCcdX3d ?? false;
+    public bool HasDualCcd => _capabilities.HasDualCcd;
+    public bool IsDualCcdX3d => _capabilities.IsDualCcdX3d;
 
     public int AsymmetricCcd0FreqMHz
     {
@@ -312,6 +337,10 @@ public sealed partial class MainViewModel
 
     private void InitializeEnthusiastLab()
     {
+        bool? igpuLive = _smuBridge.LiveSmuWriteReady ? _smuBridge.ReadIgpuCurveOptimizer().HasValue : null;
+        // On non-APU Zen 2/3 desktop chips, ReadIgpuCurveOptimizer returns null -> false
+        Capabilities = CpuCapabilityProfile.Evaluate(Topology, igpuLive == true ? true : null);
+
         _asymmetricCcd0FreqMHz = Safety.DefaultAllCoreFreqMHz;
         _asymmetricCcd1FreqMHz = Math.Max(Safety.MinManualFreqMHz, Safety.DefaultAllCoreFreqMHz - 150);
         _asymmetricCcdVoltageV = Safety.DefaultAllCoreVoltageV;
@@ -632,7 +661,7 @@ public sealed partial class MainViewModel
             BenchmarkMultiCore = LatestMultiCoreScore,
             FleetPercentile = percentile,
             FleetTotalSamples = Math.Max(1, CloudFleetSamples),
-            RamSummary = MemoryTimings.Tcl > 0 ? $"{MemoryTimings.EffectiveMtps:F0} MT/s CL{MemoryTimings.Tcl}" : MemoryTimings.SyncRatioLabel,
+            RamSummary = MemoryTimings.Tcl > 0 ? $"{MemoryTimings.EffectiveMtps:F0} {MemoryTimings.SpeedUnit} CL{MemoryTimings.Tcl}" : MemoryTimings.SyncRatioLabel,
             IssuedAtUtc = DateTime.UtcNow
         };
 

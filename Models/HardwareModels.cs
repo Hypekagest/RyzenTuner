@@ -740,8 +740,15 @@ public sealed class MemoryTimingsSnapshot
     public string MemoryType { get; init; } = "DDR4/DDR5";
     public string TotalCapacityLabel { get; init; } = "-";
     public bool? IsExpoActive { get; init; }
+    public bool IsDdr5 { get; init; }
+    /// <summary>Physical memory clock (MCLK) in MHz (e.g., 1800 MHz for DDR4-3600, 3000 MHz for DDR5-6000).</summary>
     public double DramFreqMHz { get; init; }
+    /// <summary>Effective DDR data rate (e.g., 3600 MHz for DDR4-3600, 6000 MT/s for DDR5-6000).</summary>
     public double EffectiveMtps => DramFreqMHz > 100 ? DramFreqMHz * 2.0 : 0;
+    public string SpeedUnit => IsDdr5 ? "MT/s" : "MHz";
+    public string SpeedDisplay => EffectiveMtps > 200
+        ? $"{EffectiveMtps:F0} {SpeedUnit}"
+        : "-";
     public int Tcl { get; init; }
     public int Trcdrd { get; init; }
     public int Trcdwr { get; init; }
@@ -766,7 +773,7 @@ public sealed class MemoryTimingsSnapshot
     public string TuningAdvice { get; init; } = string.Empty;
 
     public string PrimaryTimingsDisplay => Tcl > 0
-        ? $"{EffectiveMtps:F0} MT/s  CL{Tcl}-{Trcdrd}-{Trp}-{Tras} (tRC {Trc}, tRFC {Trfc})"
+        ? $"{MemoryType} {EffectiveMtps:F0} {SpeedUnit} (MCLK {DramFreqMHz:F0} MHz)  •  CL{Tcl}-{Trcdrd}-{Trp}-{Tras} (tRC {Trc}, tRFC {Trfc})"
         : "Attiva PawnIO / Avvia lettura RAM";
 }
 

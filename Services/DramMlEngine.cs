@@ -120,9 +120,9 @@ public sealed class DramMlEngine
                 TwrwrScl = candidate.TwrwrScl,
                 GearDownMode = true,
                 CommandRate = candidate.CommandRate,
-                VdimmVolts = Math.Min(1.45, candidate.VdimmVolts + 0.02),
-                VddqVolts = candidate.VddqVolts,
-                VsocVolts = candidate.VsocVolts,
+                VdimmVolts = Math.Min(candidate.IsDdr5 ? DramPresetLibrary.HardSafeDailyDdr5VdimmV : DramPresetLibrary.HardSafeDailyDdr4VdimmV, candidate.VdimmVolts + 0.01),
+                VddqVolts = Math.Min(candidate.IsDdr5 ? DramPresetLibrary.HardSafeDailyDdr5VdimmV : DramPresetLibrary.HardSafeDailyDdr4VdimmV, candidate.VddqVolts),
+                VsocVolts = Math.Min(candidate.IsDdr5 ? DramPresetLibrary.HardSafeDailyAm5VsocV : DramPresetLibrary.HardSafeDailyAm4VsocV, candidate.VsocVolts),
                 VddioVolts = candidate.VddioVolts,
                 Notes = "Timing leggermente ammorbiditi dal modello AI DRAM per massimizzare la stabilità 24/7."
             };

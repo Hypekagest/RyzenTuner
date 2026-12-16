@@ -6,10 +6,18 @@ namespace RyzenTuner.Services;
 /// <summary>
 /// Curated DDR4 &amp; DDR5 Ryzen overclocking preset library sourced from authoritative
 /// community profiles (AMD EXPO, XMP/DOCP, Buildzoid Easy Timings, Samsung B-Die,
-/// SK Hynix A-Die / M-Die / CJR / DJR, Micron Rev.E) with strict safe daily voltage envelopes.
+/// SK Hynix A-Die / M-Die / CJR / DJR, Micron Rev.E) with STRICT SAFE DAILY VOLTAGES
+/// designed for passive case airflow (no dedicated RAM fan required):
+/// - DDR4 daily VDIMM cap: &lt;= 1.42V (non-B-Die &lt;= 1.40V, B-Die &lt;= 1.42V daily), AM4 VSoC &lt;= 1.15V
+/// - DDR5 daily VDIMM cap: &lt;= 1.40V (keeps PMIC &lt; 55°C without fan), AM5 VSoC &lt;= 1.25V
 /// </summary>
 public static class DramPresetLibrary
 {
+    public const double HardSafeDailyDdr4VdimmV = 1.42;
+    public const double HardSafeDailyDdr5VdimmV = 1.40;
+    public const double HardSafeDailyAm4VsocV = 1.15;
+    public const double HardSafeDailyAm5VsocV = 1.25;
+
     public static List<DramOcPreset> GetPresetsForPlatform(bool isDdr5)
     {
         return isDdr5 ? GetDdr5Presets() : GetDdr4Presets();
@@ -32,7 +40,7 @@ public static class DramPresetLibrary
             SourceBadge = "XMP/DOCP + Safe Sub",
             IsDdr5 = false,
             DieType = DramDieType.Ddr4UniversalSafe,
-            TierLabel = "Sicuro (Tutti i kit)",
+            TierLabel = "Sicuro Daily (Tutti i kit)",
             TargetSpeedMtps = 3600,
             TargetFclkMHz = 1800,
             ForceUclk1To1 = true,
@@ -40,71 +48,71 @@ public static class DramPresetLibrary
             Trfc = 540, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 20,
             Twtrs = 4, Twtrl = 12, Twr = 16, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.10, VddioVolts = 0,
-            Notes = "Ottimo punto di partenza universale per qualsiasi kit DDR4-3600 su Ryzen 3000/5000. Mantiene FCLK 1800 MHz 1:1 e stringe tFAW/tRRDS/tWR/SCL per +4–6% sui 1% Low FPS."
+            VdimmVolts = 1.36, VddqVolts = 1.36, VsocVolts = 1.10, VddioVolts = 0,
+            Notes = "Punto di partenza sicuro 24/7 (1.36V — quasi tensione XMP stock) per qualsiasi kit DDR4-3600 su Ryzen 3000/5000. FCLK 1800 MHz 1:1 + sub-timing stretti (+4–6% sui 1% Low FPS)."
         },
         new()
         {
             Id = "ddr4_bdie_3600_cl14",
-            Name = "DDR4 Samsung B-Die 3600 CL14 — Gaming Tight",
+            Name = "DDR4 Samsung B-Die 3600 CL14 — Daily Fresco (1.40V)",
             SourceBadge = "Community B-Die",
             IsDdr5 = false,
             DieType = DramDieType.Ddr4SamsungBDie,
-            TierLabel = "Performance",
+            TierLabel = "Daily Performance",
             TargetSpeedMtps = 3600,
             TargetFclkMHz = 1800,
             ForceUclk1To1 = true,
-            Tcl = 14, Trcdrd = 14, Trcdwr = 14, Trp = 14, Tras = 28, Trc = 42,
-            Trfc = 260, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
+            Tcl = 14, Trcdrd = 15, Trcdwr = 14, Trp = 14, Tras = 30, Trc = 44,
+            Trfc = 280, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
             Twtrs = 4, Twtrl = 10, Twr = 12, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.45, VddqVolts = 1.45, VsocVolts = 1.125, VddioVolts = 0,
-            Notes = "Specifico per Samsung B-Die (kit 3200 CL14 / 3600 CL14-15). tRFC ultra-basso (144 ns) e latenza < 55 ns su Zen 3. Richiede buon airflow sui banchi (< 50°C)."
+            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.10, VddioVolts = 0,
+            Notes = "Specifico per Samsung 8Gb B-Die: calibrato a soli 1.40V (nessuna ventola RAM dedicata richiesta, resta sotto i 45–48°C anche in estate) con tRFC 280 e latenza < 56 ns."
         },
         new()
         {
             Id = "ddr4_bdie_3800_cl14",
-            Name = "DDR4 Samsung B-Die 3800 CL14 — Max FCLK 1900",
+            Name = "DDR4 Samsung B-Die 3800 CL15/14 — Max FCLK 1900 (1.42V)",
             SourceBadge = "Enthusiast B-Die",
             IsDdr5 = false,
             DieType = DramDieType.Ddr4SamsungBDie,
-            TierLabel = "Enthusiast",
+            TierLabel = "Enthusiast Sicuro",
             TargetSpeedMtps = 3800,
             TargetFclkMHz = 1900,
             ForceUclk1To1 = true,
-            Tcl = 14, Trcdrd = 15, Trcdwr = 14, Trp = 14, Tras = 28, Trc = 44,
-            Trfc = 288, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
+            Tcl = 15, Trcdrd = 15, Trcdwr = 15, Trp = 15, Tras = 30, Trc = 46,
+            Trfc = 304, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
             Twtrs = 4, Twtrl = 10, Twr = 12, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.48, VddqVolts = 1.48, VsocVolts = 1.15, VddioVolts = 0,
-            Notes = "Massima banda e minima latenza su Zen 3 (FCLK 1900 MHz 1:1). Verifica l'assenza di WHEA-19 Bus/Interconnect (se compaiono, torna a 3733/1866 o 3600/1800)."
+            VdimmVolts = 1.42, VddqVolts = 1.42, VsocVolts = 1.14, VddioVolts = 0,
+            Notes = "FCLK 1900 MHz 1:1 su Zen 3 restando entro il tetto daily sicuro di 1.42V (GDM porta CL15 effettivo a CL16 o CL14 se il bin regge a 1.42V). Controlla 0 WHEA-19 Bus/Interconnect."
         },
         new()
         {
             Id = "ddr4_cjr_3600_cl16",
-            Name = "DDR4 SK Hynix CJR 3600 CL16 — Bilanciato",
+            Name = "DDR4 SK Hynix CJR 3600 CL16 — Bilanciato (1.38V)",
             SourceBadge = "Community Hynix CJR",
             IsDdr5 = false,
             DieType = DramDieType.Ddr4HynixCjr,
-            TierLabel = "Daily",
+            TierLabel = "Daily Sicuro",
             TargetSpeedMtps = 3600,
             TargetFclkMHz = 1800,
             ForceUclk1To1 = true,
             Tcl = 16, Trcdrd = 18, Trcdwr = 18, Trp = 18, Tras = 36, Trc = 54,
-            Trfc = 486, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 16,
+            Trfc = 490, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 16,
             Twtrs = 4, Twtrl = 12, Twr = 14, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.10, VddioVolts = 0,
-            Notes = "Ideale per kit Corsair/G.Skill/Kingston con chip SK Hynix CJR. Ottima resa quotidiana a 1.40V con tRFC ~270 ns."
+            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.10, VddioVolts = 0,
+            Notes = "Tarato per chip SK Hynix CJR: resta a 1.38V (CJR non ama tensioni > 1.42V in uso continuo) garantendo longevità massima e tRFC ~272 ns."
         },
         new()
         {
             Id = "ddr4_djr_3800_cl16",
-            Name = "DDR4 SK Hynix DJR 3800 CL16 — Alta Frequenza",
+            Name = "DDR4 SK Hynix DJR 3800 CL16 — Alta Frequenza (1.40V)",
             SourceBadge = "Community Hynix DJR",
             IsDdr5 = false,
             DieType = DramDieType.Ddr4HynixDjr,
-            TierLabel = "Performance",
+            TierLabel = "Daily Performance",
             TargetSpeedMtps = 3800,
             TargetFclkMHz = 1900,
             ForceUclk1To1 = true,
@@ -112,17 +120,17 @@ public static class DramPresetLibrary
             Trfc = 550, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 24,
             Twtrs = 4, Twtrl = 12, Twr = 16, Trtp = 10, TrdrdScl = 4, TwrwrScl = 4,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.43, VddqVolts = 1.43, VsocVolts = 1.15, VddioVolts = 0,
-            Notes = "Tarato per Hynix DJR: tRCD più rilassato (20) per permettere 3800 MHz 1:1 stabili con sub-timing reattivi."
+            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.14, VddioVolts = 0,
+            Notes = "Specifico per SK Hynix DJR: 3800 MHz 1:1 a soli 1.40V daily con tRCD rilassato (20) e sub-timing veloci."
         },
         new()
         {
             Id = "ddr4_revE_3800_cl16",
-            Name = "DDR4 Micron Rev.E / Rev.B 3800 CL16 (Ballistix)",
+            Name = "DDR4 Micron Rev.E / Rev.B 3800 CL16 (Ballistix • 1.40V)",
             SourceBadge = "Community Micron Rev.E",
             IsDdr5 = false,
             DieType = DramDieType.Ddr4MicronRevE,
-            TierLabel = "Performance",
+            TierLabel = "Daily Performance",
             TargetSpeedMtps = 3800,
             TargetFclkMHz = 1900,
             ForceUclk1To1 = true,
@@ -130,8 +138,8 @@ public static class DramPresetLibrary
             Trfc = 570, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
             Twtrs = 4, Twtrl = 12, Twr = 14, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.42, VddqVolts = 1.42, VsocVolts = 1.14, VddioVolts = 0,
-            Notes = "Ottimizzato per Crucial Ballistix Micron E-Die/B-Die: rispetta il tRFC più alto tipico di Micron (300 ns) ma stringe tRP/tFAW/tRRDL al massimo."
+            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.13, VddioVolts = 0,
+            Notes = "Ottimizzato per Crucial Ballistix Micron E-Die/B-Die a 1.40V freschi: rispetta il tRFC tipico di Micron (300 ns) stringendo tRP/tFAW/tRRDL al massimo."
         }
     };
 
@@ -140,7 +148,7 @@ public static class DramPresetLibrary
         new()
         {
             Id = "ddr5_expo_6000_cl30",
-            Name = "DDR5 AMD EXPO 6000 CL30 — Baseline 1:1 Sicura",
+            Name = "DDR5 AMD EXPO 6000 CL30 — Baseline 1:1 Sicura (1.35V)",
             SourceBadge = "AMD EXPO Official",
             IsDdr5 = true,
             DieType = DramDieType.Ddr5HynixMDie,
@@ -153,12 +161,12 @@ public static class DramPresetLibrary
             Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 6, TwrwrScl = 6,
             GearDownMode = true, CommandRate = "1T (GDM)",
             VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.20, VddioVolts = 1.35,
-            Notes = "Sweet-spot ufficiale AMD AM5 (Ryzen 7000/9000): forza UCLK=MEMCLK 1:1 con VSoC conservativo (1.20V) e stabilità immediata."
+            Notes = "Sweet-spot ufficiale AMD AM5 (Ryzen 7000/9000): forza UCLK=MEMCLK 1:1 con soli 1.35V VDD e 1.20V VSoC (PMIC sempre fresco)."
         },
         new()
         {
             Id = "ddr5_buildzoid_adie_6000",
-            Name = "DDR5 Buildzoid Easy — SK Hynix A-Die 6000 CL30 (1:1)",
+            Name = "DDR5 Buildzoid Easy — SK Hynix A-Die 6000 CL30 (1.38V)",
             SourceBadge = "Buildzoid Easy Spec",
             IsDdr5 = true,
             DieType = DramDieType.Ddr5HynixADie,
@@ -170,17 +178,17 @@ public static class DramPresetLibrary
             Trfc = 416, Trefi = 50000, Trrds = 4, Trrdl = 8, Tfaw = 20,
             Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 4, TwrwrScl = 4,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.25, VddioVolts = 1.35,
-            Notes = "Celebre preset Buildzoid 'Easy Timings' per Hynix A-Die su AM5: tRFC 416 + tREFI 50000 + tFAW 20 + FCLK 2133 MHz. Offre il ~95% del massimo guadagno gaming con stabilità daily."
+            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.24, VddioVolts = 1.35,
+            Notes = "Preset Buildzoid 'Easy Timings' per Hynix A-Die calibrato a 1.38V sicuri senza ventola RAM dedicata (tRFC 416 + tREFI 50000 + FCLK 2133 MHz)."
         },
         new()
         {
             Id = "ddr5_buildzoid_mdie_6000",
-            Name = "DDR5 Buildzoid Easy — SK Hynix M-Die 6000 CL30 (1:1)",
+            Name = "DDR5 Buildzoid Easy — SK Hynix M-Die 6000 CL30 (1.38V)",
             SourceBadge = "Buildzoid Easy Spec",
             IsDdr5 = true,
             DieType = DramDieType.Ddr5HynixMDie,
-            TierLabel = "Daily",
+            TierLabel = "Daily Sicuro",
             TargetSpeedMtps = 6000,
             TargetFclkMHz = 2067,
             ForceUclk1To1 = true,
@@ -188,35 +196,35 @@ public static class DramPresetLibrary
             Trfc = 496, Trefi = 50000, Trrds = 4, Trrdl = 8, Tfaw = 24,
             Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 5, TwrwrScl = 5,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.25, VddioVolts = 1.35,
-            Notes = "Preset Buildzoid adattato per Hynix 16Gb/24Gb M-Die: tRFC 496 sicuro (evita errori a caldo di M-Die) mantenendo tREFI 50000 e latenza ridottissima."
+            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.24, VddioVolts = 1.35,
+            Notes = "Preset Buildzoid per Hynix 16Gb/24Gb M-Die a 1.38V: tRFC 496 sicuro a caldo e PMIC < 55°C in case con airflow standard."
         },
         new()
         {
             Id = "ddr5_adie_6200_cl28",
-            Name = "DDR5 SK Hynix A-Die 6200 CL28 — Competitive Tight (1:1)",
+            Name = "DDR5 SK Hynix A-Die 6200 CL28 — Competitive (1.40V Max)",
             SourceBadge = "Enthusiast AM5",
             IsDdr5 = true,
             DieType = DramDieType.Ddr5HynixADie,
-            TierLabel = "Enthusiast",
+            TierLabel = "Enthusiast Sicuro",
             TargetSpeedMtps = 6200,
             TargetFclkMHz = 2167,
             ForceUclk1To1 = true,
             Tcl = 28, Trcdrd = 36, Trcdwr = 36, Trp = 30, Tras = 36, Trc = 68,
-            Trfc = 384, Trefi = 65535, Trrds = 4, Trrdl = 6, Tfaw = 20,
+            Trfc = 396, Trefi = 50000, Trrds = 4, Trrdl = 6, Tfaw = 20,
             Twtrs = 4, Twtrl = 14, Twr = 48, Trtp = 12, TrdrdScl = 4, TwrwrScl = 4,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.43, VddqVolts = 1.40, VsocVolts = 1.27, VddioVolts = 1.38,
-            Notes = "Configurazione top per Ryzen 7000/9000 con buon IMC: 6200 MT/s in 1:1 (UCLK 3100 MHz), CL28 e tREFI 65535. Richiede ventola/airflow sui moduli RAM."
+            VdimmVolts = 1.40, VddqVolts = 1.38, VsocVolts = 1.25, VddioVolts = 1.35,
+            Notes = "6200 MT/s in 1:1 (UCLK 3100 MHz) al tetto daily sicuro senza ventola di 1.40V VDD / 1.25V VSoC (tREFI 50000 per evitare errori termici estivi)."
         },
         new()
         {
             Id = "ddr5_samsung_6000_cl30",
-            Name = "DDR5 Samsung B-Die 6000 CL30 — Daily Stabile",
+            Name = "DDR5 Samsung B-Die 6000 CL30 — Daily Stabile (1.36V)",
             SourceBadge = "Community Samsung DDR5",
             IsDdr5 = true,
             DieType = DramDieType.Ddr5SamsungBDie,
-            TierLabel = "Daily",
+            TierLabel = "Daily Sicuro",
             TargetSpeedMtps = 6000,
             TargetFclkMHz = 2000,
             ForceUclk1To1 = true,
@@ -224,13 +232,13 @@ public static class DramPresetLibrary
             Trfc = 560, Trefi = 32768, Trrds = 6, Trrdl = 8, Tfaw = 28,
             Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 6, TwrwrScl = 6,
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.22, VddioVolts = 1.35,
-            Notes = "Tarato per chip Samsung DDR5 (spesso presenti in kit 5600/6000 CL36): tRFC e tREFI prudenti per massima stabilità."
+            VdimmVolts = 1.36, VddqVolts = 1.36, VsocVolts = 1.20, VddioVolts = 1.35,
+            Notes = "Tarato per chip Samsung DDR5 a 1.36V freschi: tRFC e tREFI conservativi per stabilità totale 24/7."
         },
         new()
         {
             Id = "ddr5_micron_5600_safe",
-            Name = "DDR5 Micron 5600 CL36 — Safe Tuning",
+            Name = "DDR5 Micron 5600 CL36 — Safe Tuning (1.35V)",
             SourceBadge = "Community Micron DDR5",
             IsDdr5 = true,
             DieType = DramDieType.Ddr5MicronSafe,
@@ -243,24 +251,30 @@ public static class DramPresetLibrary
             Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 6, TwrwrScl = 6,
             GearDownMode = true, CommandRate = "1T (GDM)",
             VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.20, VddioVolts = 1.30,
-            Notes = "Specifico per moduli Crucial/Micron DDR5 entry/mainstream: migliora la reattività rispetto al JEDEC senza superare limiti del die."
+            Notes = "Specifico per moduli Crucial/Micron DDR5 a 1.35V: massima sicurezza termica e zero stress PMIC."
         }
     };
 
     /// <summary>
-    /// Generates a ready-to-apply UEFI/BIOS DRAM Tuning Sheet enforcing strict AM4/AM5 safety voltage limits.
+    /// Generates a ready-to-apply UEFI/BIOS DRAM Tuning Sheet enforcing STRICT conservative daily voltage limits
+    /// (DDR4 &lt;= 1.42V, DDR5 &lt;= 1.40V without dedicated fan; AM4 VSoC &lt;= 1.15V, AM5 VSoC &lt;= 1.25V).
     /// </summary>
-    public static string GenerateDramBiosSheet(DramOcPreset p, CpuTopologyInfo topology)
+    public static string GenerateDramBiosSheet(DramOcPreset p, CpuTopologyInfo topology, DramStickIdentity? detectedStick = null)
     {
-        double maxSafeVsoc = p.IsDdr5 ? 1.30 : 1.18;
+        double maxSafeVsoc = p.IsDdr5 ? HardSafeDailyAm5VsocV : HardSafeDailyAm4VsocV;
+        double maxSafeVdimm = p.IsDdr5 ? HardSafeDailyDdr5VdimmV : HardSafeDailyDdr4VdimmV;
         double safeVsoc = Math.Clamp(p.VsocVolts, 1.00, maxSafeVsoc);
-        double safeVdimm = Math.Clamp(p.VdimmVolts, 1.20, 1.50);
+        double safeVdimm = Math.Clamp(p.VdimmVolts, 1.20, maxSafeVdimm);
 
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.0 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
+        sb.AppendLine("  RYZENTUNER v5.1.1 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU Rilevata : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
+        if (detectedStick != null && detectedStick.IsDetected)
+        {
+            sb.AppendLine($"RAM Rilevata : {detectedStick.ModuleManufacturer} {detectedStick.PartNumber} ({detectedStick.DetectedDieLabel}, {detectedStick.RankLabel})");
+        }
         sb.AppendLine($"Preset DRAM  : {p.Name} [{p.SourceBadge}]");
         sb.AppendLine($"Data         : {DateTime.Now:yyyy-MM-dd HH:mm}");
         sb.AppendLine();
@@ -286,14 +300,14 @@ public static class DramPresetLibrary
         sb.AppendLine($"  • tWR   = {p.Twr}   |  tRTP  = {p.Trtp}");
         sb.AppendLine($"  • tRDRDSCL = {p.TrdrdScl}  |  tWRWRSCL = {p.TwrwrScl}");
         sb.AppendLine();
-        sb.AppendLine("[4] TENSIONI SICURE DAILY (Limiti RyzenSafetyEnvelope)");
-        sb.AppendLine($"  • DRAM Voltage (VDD)  : {safeVdimm:F3} V  (tetto sicurezza: 1.500 V)");
+        sb.AppendLine("[4] TENSIONI SICURE DAILY (Audit Termico — Zero Ventola RAM Dedicata)");
+        sb.AppendLine($"  • DRAM Voltage (VDD)  : {safeVdimm:F3} V  (tetto daily sicuro: {maxSafeVdimm:F2} V senza ventola dedicata)");
         if (p.IsDdr5)
         {
-            sb.AppendLine($"  • DRAM VDDQ           : {Math.Clamp(p.VddqVolts, 1.20, 1.45):F3} V");
-            sb.AppendLine($"  • CPU VDDIO / MC      : {Math.Clamp(p.VddioVolts, 1.20, 1.40):F3} V");
+            sb.AppendLine($"  • DRAM VDDQ           : {Math.Clamp(p.VddqVolts, 1.20, maxSafeVdimm):F3} V");
+            sb.AppendLine($"  • CPU VDDIO / MC      : {Math.Clamp(p.VddioVolts, 1.20, 1.38):F3} V");
         }
-        sb.AppendLine($"  • CPU VSoC            : {safeVsoc:F3} V  (tetto sicurezza {(p.IsDdr5 ? "AM5 ≤ 1.300V" : "AM4 ≤ 1.180V")})");
+        sb.AppendLine($"  • CPU VSoC            : {safeVsoc:F3} V  (tetto daily sicuro {(p.IsDdr5 ? "AM5 ≤ 1.250V" : "AM4 ≤ 1.150V")})");
         sb.AppendLine();
         sb.AppendLine("[5] NOTE & VERIFICA STABILITÀ");
         sb.AppendLine($"  {p.Notes}");

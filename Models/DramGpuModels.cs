@@ -90,6 +90,26 @@ public sealed class DramMlPrediction
     public string Rationale { get; init; } = string.Empty;
 }
 
+public sealed class DramStickIdentity
+{
+    public bool IsDetected { get; init; }
+    public string DetectionSource { get; init; } = "In attesa lettura SPD";
+    public int StickCount { get; init; }
+    public string ModuleManufacturer { get; init; } = "-";
+    public string PartNumber { get; init; } = "-";
+    public string DramChipManufacturer { get; init; } = "Sconosciuto";
+    public int DieDensityMbit { get; init; }
+    public int DramStepping { get; init; }
+    public string RankLabel { get; init; } = "-";
+    public bool HasXmp { get; init; }
+    public bool HasExpo { get; init; }
+    public DramDieType DetectedDieType { get; init; } = DramDieType.AutoDetect;
+    public string DetectedDieLabel { get; init; } = "Non ancora rilevato";
+    public string RecommendedPresetId { get; init; } = string.Empty;
+    public string ConfidenceLabel { get; init; } = "-";
+    public string Summary { get; init; } = "Clicca 'Leggi Chip RAM (SPD)' per identificare marca, modello e die reale montato sui banchi.";
+}
+
 // =========================================================================
 // v5.1.0 — AMD RADEON GPU LAB MODELS (EXCLUSIVELY RX 6000 / 7000 / 9000)
 // =========================================================================

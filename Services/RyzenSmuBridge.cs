@@ -556,6 +556,56 @@ public sealed class RyzenSmuBridge : IDisposable
     }
 
     /// <summary>
+    /// Reads physical RAM sticks &amp; DRAM IC die from PawnIO SMBus SPD EEPROM (Samsung B-Die,
+    /// SK Hynix CJR/DJR/A-Die/M-Die, Micron Rev.E/B) with zero-WinRing0 SMBIOS Type 17 fallback.
+    /// </summary>
+    public DramStickIdentity ReadDramStickIdentity(MemoryTimingsSnapshot? currentTimings = null)
+    {
+        bool isDdr5 = _topology.Generation >= RyzenGeneration.Zen4Raphael;
+        int liveTcl = currentTimings?.Tcl ?? 0;
+        double liveTrfcNs = currentTimings?.TrfcNs ?? 0;
+
+        if (LiveSmuWriteReady)
+        {
+            string? resp = SendCommand("MEM_SPD");
+            if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
+            {
+                string[] p = resp.Split('|');
+                int sticks = ParseInt(p, 1);
+                string modMfg = p.Length > 2 ? p[2] : string.Empty;
+                string pn = p.Length > 3 ? p[3] : string.Empty;
+                string dramMfg = p.Length > 4 ? p[4] : string.Empty;
+                int density = ParseInt(p, 5);
+                int stepping = ParseInt(p, 6);
+                int ranks = ParseInt(p, 7);
+                bool hasXmp = p.Length > 8 && p[8] == "1";
+                bool hasExpo = p.Length > 9 && p[9] == "1";
+
+                if (sticks > 0 || !string.IsNullOrWhiteSpace(dramMfg) || !string.IsNullOrWhiteSpace(pn))
+                {
+                    return DramStickDetector.ClassifyFromMetadata(
+                        isDdr5: isDdr5,
+                        source: !string.IsNullOrWhiteSpace(dramMfg) ? "SPD EEPROM (PawnIO)" : "SPD / APOB (PawnIO)",
+                        stickCount: Math.Max(1, sticks),
+                        moduleManufacturer: modMfg,
+                        partNumber: pn,
+                        dramChipManufacturer: dramMfg,
+                        dieDensityMbit: density,
+                        dramStepping: stepping,
+                        ranks: ranks,
+                        hasXmp: hasXmp,
+                        hasExpo: hasExpo,
+                        liveTcl: liveTcl,
+                        liveTrfcNs: liveTrfcNs);
+                }
+            }
+        }
+
+        // Fallback: Windows SMBIOS Type 17 table (works even without PawnIO / admin!)
+        return DramStickDetector.DetectFromSmbiosFallback(isDdr5, liveTcl, liveTrfcNs);
+    }
+
+    /// <summary>
     /// Reads Zen 5 15-point Curve Shaper margins from SMU (5 frequency bands x 3 temperature tiers).
     /// </summary>
     public int[]? ReadCurveShaperMargins()

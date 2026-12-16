@@ -787,6 +787,7 @@ public partial class MainWindow : Window
 
     private void UnlockDramLab_Click(object sender, RoutedEventArgs e) => _vm.UnlockDramLab();
     private void LockDramLab_Click(object sender, RoutedEventArgs e) => _vm.LockDramLab();
+    private void DetectRamSpd_Click(object sender, RoutedEventArgs e) => _vm.DetectPhysicalRamStickAndRecommendPreset(autoSelectPreset: true);
     private void ApplyDramAiPreset_Click(object sender, RoutedEventArgs e) => _vm.SelectAiCalibratedDramPreset();
 
     private void CopyDramBiosSheet_Click(object sender, RoutedEventArgs e)
@@ -836,8 +837,44 @@ public partial class MainWindow : Window
     private void UnlockRadeonLab_Click(object sender, RoutedEventArgs e) => _vm.UnlockRadeonLab();
     private void LockRadeonLab_Click(object sender, RoutedEventArgs e) => _vm.LockRadeonLab();
     private void ApplyRadeonAiSweetSpot_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonAiSweetSpot();
-    private void MarkRadeonStable_Click(object sender, RoutedEventArgs e) => _vm.RecordRadeonStabilityOutcome(true);
-    private void MarkRadeonUnstable_Click(object sender, RoutedEventArgs e) => _vm.RecordRadeonStabilityOutcome(false);
+
+    private void ApplyRadeonLive_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _vm.ApplyRadeonProfileLive();
+        MessageBox.Show(res.Message, "Radeon GPU Lab — Applica Live", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private void ResetRadeonStock_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _vm.ResetRadeonToStockLive();
+        MessageBox.Show(res.Message, "Radeon GPU Lab — Stock", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private void DownloadGpuTool_Click(object sender, RoutedEventArgs e)
+    {
+        string url = _vm.GetSelectedGpuToolDownloadUrl();
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void BrowseGpuTool_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Seleziona eseguibile Benchmark GPU (Superposition / FurMark 2 / Heaven)",
+            Filter = "Eseguibili (*.exe)|*.exe"
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            _vm.GpuToolExecutablePath = dialog.FileName;
+        }
+    }
+
+    private async void RunRadeonStress_Click(object sender, RoutedEventArgs e) => await _vm.RunRadeonLiveStressAndTrainAiAsync();
+    private async void RunRadeonAutoTuner_Click(object sender, RoutedEventArgs e) => await _vm.RunRadeonAutoUndervoltTunerAsync();
 
     private void ExportRadeonXml_Click(object sender, RoutedEventArgs e)
     {

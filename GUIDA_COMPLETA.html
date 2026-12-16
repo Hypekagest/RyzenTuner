@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>RyzenTuner v5.1.0 — Guida Completa Illustrata (by Hypekagest)</title>
+<title>RyzenTuner v5.1.1 — Guida Completa Illustrata (by Hypekagest)</title>
 <style>
   :root {
     --bg: #121419;
@@ -78,7 +78,7 @@
 <body>
 <div class="wrap">
   <div class="hero">
-    <h1>📖 RyzenTuner v5.1.0 — Guida Completa Illustrata</h1>
+    <h1>📖 RyzenTuner v5.1.1 — Guida Completa Illustrata</h1>
     <div class="sub">by Hypekagest © 2026 • Zero-WinRing0 (PawnIO) • CPU Ryzen 3000–9000 + DRAM OC Lab + AMD Radeon RX 6000–9000</div>
     <p>Manuale visivo di tutte le sezioni del programma: a cosa serve ogni pannello, come leggere Vdroop, Clock Stretching, RAM IMC e come usare in sicurezza CPU Auto-Tuner, DRAM OC Lab e Radeon GPU Lab.</p>
     <div class="toc">
@@ -215,7 +215,7 @@
   <section id="s10">
     <h2 class="green">10. DRAM OC Lab (Sezione Separata — XMP, EXPO, Web Presets &amp; ML)</h2>
     <ul>
-      <li>Database curato di timing <strong>DDR4 (AM4)</strong> e <strong>DDR5 (AM5)</strong>: <strong>XMP/DOCP</strong>, <strong>AMD EXPO</strong>, <strong>Buildzoid Easy Timings (SK Hynix A-Die / M-Die)</strong>, <strong>Samsung B-Die</strong>, <strong>Hynix CJR / DJR</strong> e <strong>Micron Rev.E</strong>.</li>
+      <li><strong>Rilevamento Automatico Chip RAM (SPD EEPROM + SMBIOS):</strong> legge marca, Part Number e chip reale (Samsung B-Die vs C-Die, Hynix CJR/DJR/A-Die/M-Die, Micron Rev.E) e seleziona automaticamente il preset sicuro consigliato (tetti daily conservativi senza ventola dedicata: <strong>DDR4 ≤ 1.42V</strong>, <strong>DDR5 ≤ 1.40V</strong>).</li>
       <li><strong>DRAM Online ML Engine:</strong> stima probabilità di stabilità %, guadagno latenza (<code>-ns</code>) e <code>+1% Low FPS</code>, calibrando automaticamente una variante sicura e addestrandosi a ogni test.</li>
       <li><strong>Test Stabilità &amp; Banda/Latenza (128 MB fuori L3):</strong> misura Read/Write/Copy GB/s + latenza reale pointer-chasing + verifica walking-bit anti-errori + export <strong>Scheda BIOS .txt</strong> e <strong>.json</strong>.</li>
     </ul>
@@ -230,7 +230,7 @@
     <ul>
       <li><strong>Supporto rigorosamente limitato a AMD Radeon RX 6000 (RDNA 2), RX 7000 (RDNA 3) e RX 9000 (RDNA 4: RX 9070 / 9070 XT / 9060 XT).</strong> Schede NVIDIA, Intel e AMD precedenti non vengono toccate.</li>
       <li><strong>Telemetria AMD ADL Overdrive8 Live + Salute Pasta Termica (Hotspot ΔT):</strong> segnala automaticamente eventuale <em>pump-out</em> della pasta termica (<code>ΔT &gt; 25°C</code>).</li>
-      <li><strong>RDNA AI Sweet-Spot + Rilevatore VRAM ECC Regression + Export AMD Adrenalin (.xml):</strong> genera profili Undervolt/Clock/VRAM Fast Timing entro tetti rigidi e pronti da importare in 1 click in AMD Software: Adrenalin Edition.</li>
+      <li><strong>Applicazione LIVE (AMD ADL2 Overdrive8) + Test Esterno &amp; Addestramento AI Automatico:</strong> applica live frequenze/tensioni/VRAM/PL, auto-rileva o scarica in 1 click <strong>Unigine Superposition / FurMark 2 / Heaven</strong>, vigila su Hotspot e <strong>TDR Event 4101</strong> e addestra la Radeon AI automaticamente a ogni test (più export Adrenalin <code>.xml</code>).</li>
     </ul>
     <div class="shot">
       <img src="docs/screenshots/11_radeon_gpu_lab.png" alt="Radeon GPU Lab" />
@@ -239,7 +239,7 @@
   </section>
 
   <div class="footer">
-    RyzenTuner v5.1.0 — Copyright © 2026 Hypekagest. Tutti i diritti riservati. Vietata la distribuzione senza consenso.
+    RyzenTuner v5.1.1 — Copyright © 2026 Hypekagest. Tutti i diritti riservati. Vietata la distribuzione senza consenso.
   </div>
 </div>
 </body>

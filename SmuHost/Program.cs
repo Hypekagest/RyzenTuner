@@ -143,6 +143,10 @@ namespace RyzenTuner.SmuHost
                         {
                             HandleMemInfo();
                         }
+                        else if (cmd == "MEM_SPD")
+                        {
+                            HandleMemSpd();
+                        }
                         else if (cmd == "CURVE_SHAPER_GET")
                         {
                             HandleCurveShaperGet();
@@ -927,6 +931,167 @@ namespace RyzenTuner.SmuHost
                       faw.ToString(CultureInfo.InvariantCulture) + "|" +
                       refi.ToString(CultureInfo.InvariantCulture) + "|" +
                       (gdm ? "1" : "0") + "|" + cmd2t);
+        }
+
+        private static void HandleMemSpd()
+        {
+            int stickCount = 0;
+            string modMfg = "";
+            string partNum = "";
+            string dramMfg = "";
+            int density = 0;
+            int stepping = 0;
+            int ranks = 0;
+            bool hasXmp = false;
+            bool hasExpo = false;
+
+            try
+            {
+                MethodInfo mMem = _cpuType.GetMethod("GetMemoryConfig", Type.EmptyTypes);
+                object mc = mMem != null ? mMem.Invoke(_cpu, null) : null;
+                if (mc != null)
+                {
+                    Type mcType = mc.GetType();
+                    try
+                    {
+                        MethodInfo waitSpd = mcType.GetMethod("WaitForSpdInfo", new Type[] { typeof(int) });
+                        if (waitSpd != null) waitSpd.Invoke(mc, new object[] { 1200 });
+                    }
+                    catch { }
+
+                    // 1. Try DDR4 SPD Dictionary
+                    PropertyInfo pDdr4 = mcType.GetProperty("Ddr4Spd");
+                    System.Collections.IDictionary d4 = pDdr4 != null ? pDdr4.GetValue(mc, null) as System.Collections.IDictionary : null;
+                    if (d4 != null && d4.Count > 0)
+                    {
+                        foreach (System.Collections.DictionaryEntry entry in d4)
+                        {
+                            object info = entry.Value;
+                            if (info == null) continue;
+                            Type it = info.GetType();
+                            FieldInfo fValid = it.GetField("IsValid");
+                            if (fValid != null && fValid.GetValue(info) is bool && !(bool)fValid.GetValue(info)) continue;
+
+                            stickCount++;
+                            if (string.IsNullOrEmpty(dramMfg) && string.IsNullOrEmpty(partNum))
+                            {
+                                modMfg = ReadStringField(info, it, "ModuleManufacturer");
+                                partNum = ReadStringField(info, it, "ModulePartNumber");
+                                dramMfg = ReadStringField(info, it, "DramManufacturer");
+                                density = ReadIntField(info, it, "DieDensityMbit");
+                                stepping = ReadIntField(info, it, "DramStepping");
+                                ranks = ReadIntField(info, it, "PackageRanks");
+                                hasXmp = ReadBoolField(info, it, "HasXmp");
+                            }
+                        }
+                    }
+
+                    // 2. Try DDR5 SPD Dictionary (SpdInfo)
+                    if (stickCount == 0)
+                    {
+                        PropertyInfo pDdr5 = mcType.GetProperty("SpdInfo");
+                        System.Collections.IDictionary d5 = pDdr5 != null ? pDdr5.GetValue(mc, null) as System.Collections.IDictionary : null;
+                        if (d5 != null && d5.Count > 0)
+                        {
+                            foreach (System.Collections.DictionaryEntry entry in d5)
+                            {
+                                object info = entry.Value;
+                                if (info == null) continue;
+                                Type it = info.GetType();
+                                FieldInfo fValid = it.GetField("IsValid");
+                                if (fValid != null && fValid.GetValue(info) is bool && !(bool)fValid.GetValue(info)) continue;
+
+                                stickCount++;
+                                if (string.IsNullOrEmpty(dramMfg) && string.IsNullOrEmpty(partNum))
+                                {
+                                    modMfg = ReadStringField(info, it, "ModuleManufacturer");
+                                    partNum = ReadStringField(info, it, "ModulePartNumber");
+                                    dramMfg = ReadStringField(info, it, "DramManufacturer");
+                                    density = ReadIntField(info, it, "FirstDieDensityMbit");
+                                    stepping = ReadIntField(info, it, "DramStepping");
+                                    ranks = ReadIntField(info, it, "RanksPerChannel");
+                                    hasXmp = ReadBoolField(info, it, "HasXmp");
+                                    hasExpo = ReadBoolField(info, it, "HasExpo");
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Fallback to MemoryConfig.Modules list (SMBIOS / APOB populated)
+                    if (stickCount == 0)
+                    {
+                        PropertyInfo pMods = mcType.GetProperty("Modules");
+                        System.Collections.IEnumerable mods = pMods != null ? pMods.GetValue(mc, null) as System.Collections.IEnumerable : null;
+                        if (mods != null)
+                        {
+                            foreach (object mod in mods)
+                            {
+                                if (mod == null) continue;
+                                stickCount++;
+                                if (string.IsNullOrEmpty(partNum))
+                                {
+                                    Type mt = mod.GetType();
+                                    PropertyInfo pMfg = mt.GetProperty("Manufacturer");
+                                    PropertyInfo pPn = mt.GetProperty("PartNumber");
+                                    PropertyInfo pRk = mt.GetProperty("Rank");
+                                    if (pMfg != null && pMfg.GetValue(mod, null) != null) modMfg = Sanitize(pMfg.GetValue(mod, null).ToString());
+                                    if (pPn != null && pPn.GetValue(mod, null) != null) partNum = Sanitize(pPn.GetValue(mod, null).ToString());
+                                    if (pRk != null && pRk.GetValue(mod, null) != null)
+                                    {
+                                        string rkStr = pRk.GetValue(mod, null).ToString();
+                                        if (rkStr.IndexOf("SR", StringComparison.OrdinalIgnoreCase) >= 0 || rkStr == "1") ranks = 1;
+                                        else if (rkStr.IndexOf("DR", StringComparison.OrdinalIgnoreCase) >= 0 || rkStr == "2") ranks = 2;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            WriteLine("OK|" + stickCount.ToString(CultureInfo.InvariantCulture) + "|" +
+                      Sanitize(modMfg) + "|" + Sanitize(partNum) + "|" + Sanitize(dramMfg) + "|" +
+                      density.ToString(CultureInfo.InvariantCulture) + "|" +
+                      stepping.ToString(CultureInfo.InvariantCulture) + "|" +
+                      ranks.ToString(CultureInfo.InvariantCulture) + "|" +
+                      (hasXmp ? "1" : "0") + "|" + (hasExpo ? "1" : "0"));
+        }
+
+        private static string ReadStringField(object obj, Type t, string name)
+        {
+            try
+            {
+                FieldInfo f = t.GetField(name);
+                if (f != null && f.GetValue(obj) != null) return Sanitize(f.GetValue(obj).ToString());
+            }
+            catch { }
+            return "";
+        }
+
+        private static int ReadIntField(object obj, Type t, string name)
+        {
+            try
+            {
+                FieldInfo f = t.GetField(name);
+                if (f == null) return 0;
+                object v = f.GetValue(obj);
+                if (v is int) return (int)v;
+                if (v is byte) return (int)(byte)v;
+            }
+            catch { }
+            return 0;
+        }
+
+        private static bool ReadBoolField(object obj, Type t, string name)
+        {
+            try
+            {
+                FieldInfo f = t.GetField(name);
+                if (f != null && f.GetValue(obj) is bool) return (bool)f.GetValue(obj);
+            }
+            catch { }
+            return false;
         }
 
         private static void HandleCurveShaperGet()

@@ -1,4 +1,4 @@
-# 📖 RyzenTuner v5.1.0 — Guida Completa Illustrata
+# 📖 RyzenTuner v5.1.1 — Guida Completa Illustrata
 
 > **Autore:** Hypekagest © 2026 — Tutti i diritti riservati. Vietata la distribuzione senza consenso.  
 > **Compatibilità:** AMD Ryzen 3000 (Zen 2), 5000 (Zen 3), 7000 (Zen 4), 8000G, 9000 (Zen 5) e serie X3D — **100% Zero-WinRing0** (driver Microsoft-firmato **PawnIO**).
@@ -180,7 +180,8 @@ Ecco a cosa serve ogni modulo dell'Enthusiast Lab:
 
 ![DRAM OC Lab](docs/screenshots/10_dram_oc_lab.png)
 
-- **Sezione separata con Disclaimer dedicato:** supporta piattaforme **DDR4 (AM4, in `MHz`)** e **DDR5 (AM5, in `MT/s`)**.
+- **Sezione separata con Disclaimer dedicato:** supporta piattaforme **DDR4 (AM4, in `MHz`, tetto daily sicuro `≤ 1.42V`)** e **DDR5 (AM5, in `MT/s`, tetto daily sicuro `≤ 1.40V` senza ventola RAM dedicata)**.
+- **Rilevamento automatico chip RAM (SPD EEPROM via PawnIO + fallback SMBIOS):** identifica marca, Part Number, Rank (`1R`/`2R`) e chip reale (Samsung B-Die vs C-Die, SK Hynix CJR/DJR/A-Die/M-Die, Micron Rev.E/B) e **seleziona automaticamente il preset sicuro consigliato** per i tuoi banchi!
 - **Preset Web / Community + XMP / EXPO integrati:**
   - *DDR4:* XMP/DOCP Safe Sub-Timings, Samsung B-Die 3600/3800 CL14, SK Hynix CJR 3600 CL16, SK Hynix DJR 3800 CL16, Micron Rev.E/B 3800 CL16.
   - *DDR5:* AMD EXPO 6000 CL30 1:1, **Buildzoid Easy Timings (SK Hynix A-Die tRFC 416 / tREFI 50000 & M-Die tRFC 496)**, A-Die 6200 CL28 Competitive, Samsung B-Die DDR5, Micron Safe.
@@ -198,7 +199,8 @@ Ecco a cosa serve ogni modulo dell'Enthusiast Lab:
   - Telemetria live **AMD ADL Overdrive8** (`atiadlxx.dll`, Zero-WinRing0).
   - **Monitor Salute Pasta Termica (`Hotspot ΔT = Hotspot − Edge`):** avvisa se `ΔT > 25 °C` (possibile pump-out).
   - **RDNA AI Sweet-Spot & Rilevatore Regressione VRAM ECC:** calibra Undervolt (`mV` su RDNA 2/3, `-mV` offset su RDNA 4), Min/Max Clock, **VRAM Fast Timing**, Power Limit e Zero-RPM.
-  - **Export Profilo AMD Adrenalin Edition (`.xml`):** importabile in 1 click in *AMD Software: Adrenalin → Prestazioni → Ottimizzazione*.
+  - **Applicazione LIVE via AMD ADL2 Overdrive8** (`⚡ Applica Live GPU` + `↺ Ripristina Stock GPU`) + **Export Profilo AMD Adrenalin (`.xml`)**.
+  - **Test Stabilità GPU & Auto-Tuner Undervolt con Addestramento AI Automatico:** auto-rileva (o scarica in 1 click) **Unigine Superposition**, **FurMark 2** o **Unigine Heaven**, monitora **Hotspot**, **Hotspot ΔT** e **Driver Timeout TDR 4101**, ripristina Stock in caso di pericolo e addestra automaticamente la Radeon AI.
 
 ---
 

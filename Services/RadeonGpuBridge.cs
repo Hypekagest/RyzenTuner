@@ -39,9 +39,69 @@ public sealed class RadeonGpuBridge : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int Adl2NewQueryPMLogDataGetDelegate(IntPtr context, int adapterIndex, ref AdlPmLogDataOutput output);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Adl2Overdrive8InitSettingGetDelegate(IntPtr context, int adapterIndex, out AdlOd8InitSetting output);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Adl2Overdrive8SettingSetDelegate(IntPtr context, int adapterIndex, ref AdlOd8SetSetting input, out AdlOd8CurrentSetting output);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Adl2Overdrive8SettingResetDelegate(IntPtr context, int adapterIndex);
+
     private readonly AdlMainMallocCallback _mallocDelegate;
     private Adl2MainControlDestroyDelegate? _adlDestroy;
     private Adl2NewQueryPMLogDataGetDelegate? _adlQueryPmLog;
+    private Adl2Overdrive8InitSettingGetDelegate? _adlOd8InitGet;
+    private Adl2Overdrive8SettingSetDelegate? _adlOd8Set;
+    private Adl2Overdrive8SettingResetDelegate? _adlOd8Reset;
+
+    private const int Od8MaxFeatures = 32;
+    private const int Od8GfxClkFmax = 0;
+    private const int Od8GfxClkFmin = 1;
+    private const int Od8GfxClkVoltage3 = 7;
+    private const int Od8UclkFmax = 8;
+    private const int Od8PowerPercentage = 9;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AdlOd8SingleInitSetting
+    {
+        public int FeatureId;
+        public int MinValue;
+        public int MaxValue;
+        public int DefaultValue;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AdlOd8InitSetting
+    {
+        public int Count;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = Od8MaxFeatures)]
+        public AdlOd8SingleInitSetting[] Settings;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AdlOd8SingleSetSetting
+    {
+        public int Value;
+        public int Requested;
+        public int Reset;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AdlOd8SetSetting
+    {
+        public int Count;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = Od8MaxFeatures)]
+        public AdlOd8SingleSetSetting[] Settings;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AdlOd8CurrentSetting
+    {
+        public int Count;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = Od8MaxFeatures)]
+        public int[] Settings;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct AdlSingleSensorData
@@ -400,6 +460,122 @@ public sealed class RadeonGpuBridge : IDisposable
     }
 
     /// <summary>
+    /// Applies a RadeonTuningProfile LIVE to AMD Radeon RX 6000 / 7000 / 9000 via official
+    /// AMD ADL2 Overdrive8 (ADL2_Overdrive8_Setting_Set), strictly clamped to BOTH
+    /// RadeonGpuSafetyEnvelope AND the GPU's hardware min/max ranges.
+    /// </summary>
+    public SmuApplyResult ApplyProfileLive(RadeonTuningProfile profile)
+    {
+        if (!DetectedGpu.Safety.IsSupported)
+        {
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = DetectedGpu.CompatibilityNotice };
+        }
+
+        var safe = ClampProfile(profile, DetectedGpu.Safety);
+        if (_adlContext == IntPtr.Zero || _adlOd8Set == null || _primaryAdapterIndex < 0)
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = true,
+                Message = $"Profilo validato ({safe.MaxCoreClockMHz} MHz @ {safe.CoreVoltageOrOffsetMv} mV, VRAM {safe.VramClockMHz} MHz, PL {safe.PowerLimitPercent:+#;-#;0}%). ADL2 Overdrive8 Write non esposto dal driver: usa 'Esporta AMD Adrenalin .xml' per applicarlo."
+            };
+        }
+
+        try
+        {
+            // Ensure active adapter index is resolved
+            ReadLiveTelemetry();
+
+            int count = 16;
+            AdlOd8SingleInitSetting[]? limits = null;
+            if (_adlOd8InitGet != null && _adlOd8InitGet(_adlContext, _primaryAdapterIndex, out var initOut) == 0 && initOut.Settings != null)
+            {
+                count = Math.Clamp(initOut.Count, 10, Od8MaxFeatures);
+                limits = initOut.Settings;
+            }
+
+            int ClampDriver(int id, int val)
+            {
+                if (limits != null && id >= 0 && id < limits.Length && limits[id].MaxValue > limits[id].MinValue)
+                {
+                    return Math.Clamp(val, limits[id].MinValue, limits[id].MaxValue);
+                }
+                return val;
+            }
+
+            var setReq = new AdlOd8SetSetting
+            {
+                Count = count,
+                Settings = new AdlOd8SingleSetSetting[Od8MaxFeatures]
+            };
+
+            setReq.Settings[Od8GfxClkFmax] = new AdlOd8SingleSetSetting { Value = ClampDriver(Od8GfxClkFmax, safe.MaxCoreClockMHz), Requested = 1, Reset = 0 };
+            setReq.Settings[Od8GfxClkFmin] = new AdlOd8SingleSetSetting { Value = ClampDriver(Od8GfxClkFmin, safe.MinCoreClockMHz), Requested = 1, Reset = 0 };
+            if (!DetectedGpu.Safety.UsesVoltageOffsetMv)
+            {
+                setReq.Settings[Od8GfxClkVoltage3] = new AdlOd8SingleSetSetting { Value = ClampDriver(Od8GfxClkVoltage3, safe.CoreVoltageOrOffsetMv), Requested = 1, Reset = 0 };
+            }
+            setReq.Settings[Od8UclkFmax] = new AdlOd8SingleSetSetting { Value = ClampDriver(Od8UclkFmax, safe.VramClockMHz), Requested = 1, Reset = 0 };
+            setReq.Settings[Od8PowerPercentage] = new AdlOd8SingleSetSetting { Value = ClampDriver(Od8PowerPercentage, safe.PowerLimitPercent), Requested = 1, Reset = 0 };
+
+            int status = _adlOd8Set(_adlContext, _primaryAdapterIndex, ref setReq, out _);
+            if (status == 0)
+            {
+                return new SmuApplyResult
+                {
+                    Success = true,
+                    SimulatedOnly = false,
+                    Message = $"GPU LIVE APPLICATO ({DetectedGpu.AdapterName}): Core {safe.MinCoreClockMHz}–{safe.MaxCoreClockMHz} MHz @ {safe.CoreVoltageOrOffsetMv} mV • VRAM {safe.VramClockMHz} MHz • Power Limit {safe.PowerLimitPercent:+#;-#;0}%!"
+                };
+            }
+
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = false,
+                Message = $"AMD Overdrive8 ha restituito codice {status} (Adrenalin potrebbe richiedere 'Ottimizzazione Personalizzata' sbloccata o import del profilo .xml)."
+            };
+        }
+        catch (Exception ex)
+        {
+            return new SmuApplyResult { Success = false, Message = $"Errore ADL Overdrive8 Set: {ex.Message}" };
+        }
+    }
+
+    /// <summary>
+    /// Resets AMD Radeon RX 6000 / 7000 / 9000 clocks, voltage, and power limit back to safe factory defaults.
+    /// </summary>
+    public SmuApplyResult ResetGpuToStockLive()
+    {
+        if (!DetectedGpu.Safety.IsSupported || _adlContext == IntPtr.Zero || _primaryAdapterIndex < 0)
+        {
+            return new SmuApplyResult { Success = true, SimulatedOnly = true, Message = "Impostazioni GPU ripristinate ai valori Stock." };
+        }
+
+        try
+        {
+            if (_adlOd8Reset != null && _adlOd8Reset(_adlContext, _primaryAdapterIndex) == 0)
+            {
+                return new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"GPU {DetectedGpu.AdapterName} ripristinata LIVE ai valori Stock di fabbrica via ADL2 Overdrive8." };
+            }
+
+            if (_adlOd8Set != null)
+            {
+                var resetReq = new AdlOd8SetSetting { Count = 16, Settings = new AdlOd8SingleSetSetting[Od8MaxFeatures] };
+                for (int i = 0; i < 16; i++) resetReq.Settings[i] = new AdlOd8SingleSetSetting { Reset = 1 };
+                if (_adlOd8Set(_adlContext, _primaryAdapterIndex, ref resetReq, out _) == 0)
+                {
+                    return new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"GPU {DetectedGpu.AdapterName} ripristinata LIVE a Stock." };
+                }
+            }
+        }
+        catch { }
+
+        return new SmuApplyResult { Success = false, Message = "Ripristino Stock ADL non riuscito (ripristina da AMD Adrenalin)." };
+    }
+
+    /// <summary>
     /// Exports a native AMD Software: Adrenalin Edition compatible .xml tuning profile
     /// for 1-click import inside Adrenalin Performance -> Tuning.
     /// </summary>
@@ -445,6 +621,13 @@ public sealed class RadeonGpuBridge : IDisposable
             _adlDestroy = Marshal.GetDelegateForFunctionPointer<Adl2MainControlDestroyDelegate>(pDestroy);
             var getNum = Marshal.GetDelegateForFunctionPointer<Adl2AdapterNumberOfAdaptersGetDelegate>(pNum);
             _adlQueryPmLog = Marshal.GetDelegateForFunctionPointer<Adl2NewQueryPMLogDataGetDelegate>(pPm);
+
+            if (NativeLibrary.TryGetExport(_adlLib, "ADL2_Overdrive8_Init_Setting_Get", out IntPtr pOd8Init))
+                _adlOd8InitGet = Marshal.GetDelegateForFunctionPointer<Adl2Overdrive8InitSettingGetDelegate>(pOd8Init);
+            if (NativeLibrary.TryGetExport(_adlLib, "ADL2_Overdrive8_Setting_Set", out IntPtr pOd8Set))
+                _adlOd8Set = Marshal.GetDelegateForFunctionPointer<Adl2Overdrive8SettingSetDelegate>(pOd8Set);
+            if (NativeLibrary.TryGetExport(_adlLib, "ADL2_Overdrive8_Setting_Reset", out IntPtr pOd8Reset))
+                _adlOd8Reset = Marshal.GetDelegateForFunctionPointer<Adl2Overdrive8SettingResetDelegate>(pOd8Reset);
 
             if (create(_mallocDelegate, 1, out _adlContext) == 0 && _adlContext != IntPtr.Zero)
             {

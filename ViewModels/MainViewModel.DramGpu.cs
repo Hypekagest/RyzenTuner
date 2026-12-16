@@ -21,7 +21,19 @@ public sealed partial class MainViewModel
 
     private RadeonGpuBridge? _radeonBridge;
     private RadeonMlEngine? _radeonMlEngine;
+    private readonly RadeonStressAutoTuner _radeonStressTuner = new();
+    private CancellationTokenSource? _radeonTestCts;
     private int _radeonTickCounter;
+
+    // --- DRAM STICK / SPD IDENTITY ---
+    private DramStickIdentity _dramStickIdentity = new();
+
+    // --- RADEON STRESS & AUTO-TUNER STATE ---
+    private GpuStressToolKind _selectedGpuToolKind = GpuStressToolKind.UnigineSuperposition;
+    private string _gpuToolExecutablePath = string.Empty;
+    private int _gpuStressDurationSec = 30;
+    private bool _isRadeonTestRunning;
+    private string _radeonTestStatus = "Seleziona Superposition, FurMark 2 o Heaven (auto-rilevati o download 1-click): il test applica le impostazioni LIVE e addestra la Radeon AI automaticamente!";
 
     // Navigation flags
     public bool IsDramOcView => ActiveNavIndex == 10;
@@ -87,6 +99,48 @@ public sealed partial class MainViewModel
     public int DramTestDurationSec { get => _dramTestDurationSec; set { _dramTestDurationSec = Math.Clamp(value, 5, 60); OnPropertyChanged(); } }
     public string DramTestStatus { get => _dramTestStatus; private set { _dramTestStatus = value; OnPropertyChanged(); } }
     public DramStabilityTestResult? LastDramTestResult { get => _lastDramTestResult; private set { _lastDramTestResult = value; OnPropertyChanged(); } }
+    public DramStickIdentity DramStick { get => _dramStickIdentity; private set { _dramStickIdentity = value; OnPropertyChanged(); } }
+
+    public IReadOnlyList<GpuStressToolOption> AvailableGpuStressTools => RadeonStressAutoTuner.SupportedTools;
+
+    public GpuStressToolKind SelectedGpuToolKind
+    {
+        get => _selectedGpuToolKind;
+        set
+        {
+            if (_selectedGpuToolKind != value)
+            {
+                _selectedGpuToolKind = value;
+                OnPropertyChanged();
+                AutoDetectSelectedGpuToolPath();
+            }
+        }
+    }
+
+    public string GpuToolExecutablePath
+    {
+        get => _gpuToolExecutablePath;
+        set { _gpuToolExecutablePath = value; OnPropertyChanged(); OnPropertyChanged(nameof(GpuToolDetectedBadge)); }
+    }
+
+    public string GpuToolDetectedBadge => !string.IsNullOrWhiteSpace(_gpuToolExecutablePath) && File.Exists(_gpuToolExecutablePath)
+        ? $"✓ Trovato: {Path.GetFileName(_gpuToolExecutablePath)}"
+        : "Non trovato — clicca 'Scarica (1-Click)' o 'Sfoglia .exe'";
+
+    public int GpuStressDurationSec
+    {
+        get => _gpuStressDurationSec;
+        set { _gpuStressDurationSec = Math.Clamp(value, 15, 300); OnPropertyChanged(); }
+    }
+
+    public bool IsRadeonTestRunning
+    {
+        get => _isRadeonTestRunning;
+        private set { _isRadeonTestRunning = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanRunRadeonTest)); }
+    }
+
+    public bool CanRunRadeonTest => IsRadeonGpuSupported && !IsRadeonTestRunning;
+    public string RadeonTestStatus { get => _radeonTestStatus; private set { _radeonTestStatus = value; OnPropertyChanged(); } }
 
     // --- AMD RADEON GPU LAB STATE (EXCLUSIVELY RX 6000 / 7000 / 9000) ---
     private bool _radeonDisclaimerChecked;
@@ -184,6 +238,7 @@ public sealed partial class MainViewModel
     {
         _dramMlEngine = new DramMlEngine(_profileService.ProfilesDirectory);
         ReloadDramPresetsList();
+        DetectPhysicalRamStickAndRecommendPreset(autoSelectPreset: true);
 
         _radeonBridge = new RadeonGpuBridge();
         _radeonMlEngine = new RadeonMlEngine(_profileService.ProfilesDirectory);
@@ -191,10 +246,199 @@ public sealed partial class MainViewModel
         RadeonTelemetry = _radeonBridge.ReadLiveTelemetry();
         RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu);
         RadeonStatusText = RadeonGpu.CompatibilityNotice;
+        AutoDetectSelectedGpuToolPath();
         RaiseRadeonProfileChanged();
 
-        AppendLog($"[DRAM OC Lab] Caricati {DramPresets.Count} preset {(Capabilities.IsDdr5Platform ? "DDR5 (AM5 / EXPO / Buildzoid)" : "DDR4 (AM4 / XMP / B-Die / Hynix / Micron)")}.");
+        AppendLog($"[DRAM OC Lab] Caricati {DramPresets.Count} preset {(Capabilities.IsDdr5Platform ? "DDR5 (AM5 • VDIMM ≤ 1.40V)" : "DDR4 (AM4 • VDIMM ≤ 1.42V)")}.");
+        if (DramStick.IsDetected) AppendLog($"[DRAM SPD] {DramStick.Summary}");
         AppendLog($"[Radeon GPU Lab] {RadeonGpu.CompatibilityNotice}");
+    }
+
+    public void DetectPhysicalRamStickAndRecommendPreset(bool autoSelectPreset = true)
+    {
+        DramStick = _smuBridge.ReadDramStickIdentity(MemoryTimings);
+        if (DramStick.IsDetected && autoSelectPreset && !string.IsNullOrWhiteSpace(DramStick.RecommendedPresetId))
+        {
+            var match = DramPresets.FirstOrDefault(p => p.Id.Equals(DramStick.RecommendedPresetId, StringComparison.OrdinalIgnoreCase))
+                     ?? DramPresetLibrary.GetAllPresets().FirstOrDefault(p => p.Id.Equals(DramStick.RecommendedPresetId, StringComparison.OrdinalIgnoreCase));
+            if (match != null)
+            {
+                if (!DramPresets.Any(p => p.Id == match.Id)) DramPresets.Insert(0, match);
+                SelectedDramPreset = match;
+            }
+        }
+        RefreshDramMlAndBiosPreview();
+    }
+
+    private void AutoDetectSelectedGpuToolPath()
+    {
+        string? detected = RadeonStressAutoTuner.AutoDetectExecutable(SelectedGpuToolKind);
+        if (!string.IsNullOrEmpty(detected))
+        {
+            GpuToolExecutablePath = detected;
+        }
+        else if (SelectedGpuToolKind != GpuStressToolKind.CustomExecutable)
+        {
+            // Also check other supported tools automatically so user gets instant ready-to-run if any is installed
+            foreach (var fallbackKind in new[] { GpuStressToolKind.UnigineSuperposition, GpuStressToolKind.FurMark2, GpuStressToolKind.UnigineHeaven })
+            {
+                string? fb = RadeonStressAutoTuner.AutoDetectExecutable(fallbackKind);
+                if (!string.IsNullOrEmpty(fb))
+                {
+                    _selectedGpuToolKind = fallbackKind;
+                    OnPropertyChanged(nameof(SelectedGpuToolKind));
+                    GpuToolExecutablePath = fb;
+                    return;
+                }
+            }
+            GpuToolExecutablePath = string.Empty;
+        }
+    }
+
+    public string GetSelectedGpuToolDownloadUrl()
+    {
+        var opt = RadeonStressAutoTuner.SupportedTools.FirstOrDefault(t => t.Kind == SelectedGpuToolKind);
+        return opt?.OfficialDownloadUrl ?? "https://benchmark.unigine.com/superposition";
+    }
+
+    public SmuApplyResult ApplyRadeonProfileLive()
+    {
+        if (_radeonBridge == null || !IsRadeonGpuSupported)
+        {
+            return new SmuApplyResult { Success = false, Message = "Nessuna GPU AMD Radeon RX 6000–9000 supportata." };
+        }
+        var res = _radeonBridge.ApplyProfileLive(RadeonProfile);
+        RadeonStatusText = res.Message;
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Radeon GPU Lab] {res.Message}");
+        return res;
+    }
+
+    public SmuApplyResult ResetRadeonToStockLive()
+    {
+        if (_radeonBridge == null || !IsRadeonGpuSupported)
+        {
+            return new SmuApplyResult { Success = false, Message = "Nessuna GPU AMD supportata." };
+        }
+        var res = _radeonBridge.ResetGpuToStockLive();
+        RadeonStatusText = res.Message;
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Radeon GPU Lab] {res.Message}");
+        return res;
+    }
+
+    public async Task RunRadeonLiveStressAndTrainAiAsync()
+    {
+        if (_radeonBridge == null || _radeonMlEngine == null || !CanRunRadeonTest) return;
+        IsRadeonTestRunning = true;
+        _radeonTestCts = new CancellationTokenSource();
+        AppendLog($"[Radeon GPU Lab] Avvio applicazione LIVE + test stabilità GPU ({GpuStressDurationSec}s) con addestramento AI automatico...");
+
+        try
+        {
+            var res = await _radeonStressTuner.RunExternalGpuStressAsync(
+                _radeonBridge,
+                _radeonMlEngine,
+                RadeonProfile,
+                SelectedGpuToolKind,
+                GpuToolExecutablePath,
+                GpuStressDurationSec,
+                msg => RadeonTestStatus = msg,
+                _radeonTestCts.Token);
+
+            RadeonTestStatus = res.Summary;
+            RadeonStatusText = res.Summary;
+            LastSmuActionBanner = res.Summary;
+            OnPropertyChanged(nameof(RadeonMlSamples));
+            AppendLog($"[Radeon GPU Lab] {res.Summary}");
+        }
+        catch (OperationCanceledException)
+        {
+            RadeonTestStatus = "Test GPU annullato.";
+        }
+        finally
+        {
+            IsRadeonTestRunning = false;
+            _radeonTestCts?.Dispose();
+            _radeonTestCts = null;
+        }
+    }
+
+    /// <summary>
+    /// Fully automated RDNA 2/3/4 Undervolt Auto-Tuner:
+    /// steps voltage down by -15 mV while stable via external GPU benchmark, auto-detects
+    /// TDR 4101 / thermal abort / crash, backs off +20 mV, confirms stability, and trains Radeon AI automatically!
+    /// </summary>
+    public async Task RunRadeonAutoUndervoltTunerAsync()
+    {
+        if (_radeonBridge == null || _radeonMlEngine == null || !CanRunRadeonTest) return;
+        if (string.IsNullOrWhiteSpace(GpuToolExecutablePath) || !File.Exists(GpuToolExecutablePath))
+        {
+            RadeonTestStatus = "Seleziona o scarica prima un tool esterno (Unigine Superposition, FurMark 2 o Heaven) per avviare l'Auto-Tuner GPU!";
+            return;
+        }
+
+        IsRadeonTestRunning = true;
+        _radeonTestCts = new CancellationTokenSource();
+        var env = RadeonGpu.Safety;
+        int bestStableVolt = RadeonVoltageMv;
+        int currentVolt = RadeonVoltageMv;
+        int stepSec = Math.Clamp(GpuStressDurationSec, 20, 60);
+
+        AppendLog($"[Radeon Auto-Tuner] Avvio ricerca automatica undervolt su {RadeonGpu.AdapterName} (partenza {currentVolt} mV, step -15 mV)...");
+
+        try
+        {
+            for (int step = 0; step < 6; step++)
+            {
+                _radeonTestCts.Token.ThrowIfCancellationRequested();
+                RadeonVoltageMv = currentVolt;
+                RadeonTestStatus = $"Auto-Tuner GPU Step {step + 1}: test LIVE a {currentVolt} mV ({stepSec}s)...";
+
+                var res = await _radeonStressTuner.RunExternalGpuStressAsync(
+                    _radeonBridge,
+                    _radeonMlEngine,
+                    RadeonProfile,
+                    SelectedGpuToolKind,
+                    GpuToolExecutablePath,
+                    stepSec,
+                    msg => RadeonTestStatus = $"[Step {step + 1} @ {currentVolt} mV] {msg}",
+                    _radeonTestCts.Token);
+
+                OnPropertyChanged(nameof(RadeonMlSamples));
+
+                if (res.Passed)
+                {
+                    bestStableVolt = currentVolt;
+                    int nextVolt = currentVolt - 15;
+                    if (nextVolt < env.MinSafeVoltageMv)
+                    {
+                        RadeonTestStatus = $"✓ Auto-Tuner completato al pavimento sicuro: {bestStableVolt} mV stabile! (Radeon AI aggiornata automaticamente)";
+                        break;
+                    }
+                    currentVolt = nextVolt;
+                }
+                else
+                {
+                    int safeBackoff = Math.Clamp(bestStableVolt + (step == 0 ? 20 : 15), env.MinSafeVoltageMv, env.MaxSafeVoltageMv);
+                    RadeonVoltageMv = safeBackoff;
+                    _radeonBridge.ApplyProfileLive(RadeonProfile);
+                    RadeonTestStatus = $"Instabilità rilevata a {currentVolt} mV → backoff automatico a {safeBackoff} mV applicato LIVE e salvato! (Radeon AI aggiornata)";
+                    AppendLog($"[Radeon Auto-Tuner] {RadeonTestStatus}");
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            RadeonTestStatus = "Auto-Tuner GPU annullato.";
+        }
+        finally
+        {
+            IsRadeonTestRunning = false;
+            _radeonTestCts?.Dispose();
+            _radeonTestCts = null;
+        }
     }
 
     public void UnlockDramLab()
@@ -238,7 +482,7 @@ public sealed partial class MainViewModel
     {
         if (SelectedDramPreset == null || _dramMlEngine == null) return;
         DramMlPrediction = _dramMlEngine.Predict(SelectedDramPreset, MemoryTimings);
-        DramBiosSheetPreview = DramPresetLibrary.GenerateDramBiosSheet(SelectedDramPreset, Topology);
+        DramBiosSheetPreview = DramPresetLibrary.GenerateDramBiosSheet(SelectedDramPreset, Topology, DramStick);
     }
 
     public void SelectAiCalibratedDramPreset()
@@ -367,6 +611,8 @@ public sealed partial class MainViewModel
     {
         _dramTestCts?.Cancel();
         _dramTestCts?.Dispose();
+        _radeonTestCts?.Cancel();
+        _radeonTestCts?.Dispose();
         _radeonBridge?.Dispose();
     }
 }

@@ -13,25 +13,60 @@
         Left="18"
         Top="18"
         IsHitTestVisible="False">
-    <Border Background="#DC14171D"
+    <Border x:Name="RootHudBorder"
+            Background="#DC14171D"
             BorderBrush="#353B4B"
             BorderThickness="1"
             CornerRadius="8"
-            Padding="12,6">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock Text="Ht" Foreground="#FF7B29" FontWeight="SemiBold" FontSize="12" Margin="0,0,8,0"/>
-            <Border Width="1" Height="13" Background="#2E3340" Margin="0,0,8,0"/>
-            <TextBlock x:Name="TxtProfile" Text="ALL (GAME)" Foreground="#E4E7EC" FontSize="11.5" Margin="0,0,10,0"/>
-            <TextBlock Text="CLK" Foreground="#6E7687" FontSize="10.5" Margin="0,0,4,0"/>
-            <TextBlock x:Name="TxtClock" Text="4650 MHz" Foreground="#56C2D6" FontSize="11.5" Margin="0,0,10,0"/>
-            <TextBlock Text="VDROOP" Foreground="#6E7687" FontSize="10.5" Margin="0,0,4,0"/>
-            <TextBlock x:Name="TxtVdroop" Text="-22 mV" Foreground="#43C481" FontSize="11.5" Margin="0,0,10,0"/>
-            <TextBlock Text="TCTL" Foreground="#6E7687" FontSize="10.5" Margin="0,0,4,0"/>
-            <TextBlock x:Name="TxtTemp" Text="64°C" Foreground="#E5A93C" FontSize="11.5" Margin="0,0,10,0"/>
-            <TextBlock Text="PPT" Foreground="#6E7687" FontSize="10.5" Margin="0,0,4,0"/>
-            <TextBlock x:Name="TxtPpt" Text="78W" Foreground="#C8CFD8" FontSize="11.5" Margin="0,0,10,0"/>
-            <Border x:Name="LimiterBadge" Background="#1B2B23" CornerRadius="4" Padding="6,1">
-                <TextBlock x:Name="TxtLimiter" Text="LIBERO" Foreground="#43C481" FontSize="10.5"/>
+            Padding="12,7">
+        <StackPanel x:Name="MetricsHost" Orientation="Horizontal" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                <TextBlock x:Name="TxtBrand" Text="Ht" Foreground="#FF7B29" FontWeight="SemiBold" FontSize="12" Margin="0,0,6,0" />
+                <TextBlock x:Name="TxtProfile" Text="ALL (GAME)" Foreground="#E4E7EC" FontSize="11.5" FontWeight="SemiBold" />
+            </StackPanel>
+
+            <StackPanel x:Name="PillCpuClock" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="CPU " Foreground="#6E7687" FontSize="10.5" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtClock" Text="4650 MHz" Foreground="#56C2D6" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel x:Name="PillCpuLoad" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="LOAD " Foreground="#6E7687" FontSize="10.5" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtCpuLoad" Text="18%" Foreground="#43C481" FontSize="11.5" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel x:Name="PillCpuTemp" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="TCTL " Foreground="#6E7687" FontSize="10.5" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtTemp" Text="64°C" Foreground="#E5A93C" FontSize="11.5" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel x:Name="PillVdroop" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="VDROOP " Foreground="#6E7687" FontSize="10.5" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtVdroop" Text="-22 mV" Foreground="#43C481" FontSize="11.5" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel x:Name="PillCpuPower" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="PPT " Foreground="#6E7687" FontSize="10.5" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtPpt" Text="78W" Foreground="#C8CFD8" FontSize="11.5" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel x:Name="PillGpuClock" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="GPU " Foreground="#E05D66" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtGpuClockVram" Text="2450 / 2150 MHz" Foreground="#FF8C42" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel x:Name="PillGpuTemp" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="GPU° " Foreground="#E05D66" FontSize="10.5" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtGpuTemp" Text="62° / 72°C" Foreground="#E5A93C" FontSize="11.5" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel x:Name="PillGpuPower" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="TBP " Foreground="#E05D66" FontSize="10.5" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtGpuPowerFan" Text="245W • 1600 RPM" Foreground="#C8CFD8" FontSize="11.5" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <Border x:Name="LimiterBadge" Background="#1B2B23" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtLimiter" Text="LIBERO" Foreground="#43C481" FontSize="10.5" />
             </Border>
         </StackPanel>
     </Border>

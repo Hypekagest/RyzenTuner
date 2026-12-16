@@ -39,9 +39,10 @@ public partial class MainWindow : Window
         };
 
         _vm.VfCurveUpdated += (_, pts) => Dispatcher.BeginInvoke(() => RenderVfCurve(pts));
+        _vm.RadeonFanCurveChanged += (_, _) => Dispatcher.BeginInvoke(RenderRadeonFanCurve);
         _vm.GamingOverlayToggled += (_, enabled) => Dispatcher.BeginInvoke(() => ToggleGamingOverlay(enabled));
-        _vm.GamingOverlayTelemetryUpdated += (_, hud) => Dispatcher.BeginInvoke(() =>
-            _gamingOverlay?.UpdateTelemetry(hud.Profile, hud.Clock, hud.Vdroop, hud.VdroopHex, hud.Temp, hud.Ppt, hud.Limiter, hud.LimiterHex));
+        _vm.HudSettingsUpdated += (_, cfg) => Dispatcher.BeginInvoke(() => _gamingOverlay?.ApplySettings(cfg));
+        _vm.GamingOverlayTelemetryUpdated += (_, hud) => Dispatcher.BeginInvoke(() => _gamingOverlay?.UpdateTelemetry(hud));
 
         ClockChart.AddSample(_vm.AverageClockMHz, _vm.PeakClockMHz);
         LoadChart.AddSample(_vm.AverageLoadPercent);
@@ -596,12 +597,130 @@ public partial class MainWindow : Window
                 _gamingOverlay = new GamingOverlayWindow();
                 _gamingOverlay.Closed += (_, _) => _gamingOverlay = null;
             }
+            _gamingOverlay.ApplySettings(_vm.HudSettings);
             if (!_gamingOverlay.IsVisible) _gamingOverlay.Show();
+            _gamingOverlay.EnforceTopMost();
         }
         else if (_gamingOverlay != null)
         {
             try { _gamingOverlay.Close(); } catch { }
             _gamingOverlay = null;
+        }
+    }
+
+    private void OpenHudSettings_Click(object sender, RoutedEventArgs e) => _vm.ActiveNavIndex = 12;
+    private void HudPresetBar_Click(object sender, RoutedEventArgs e) => _vm.ApplyHudPreset("Bar");
+    private void HudPresetRadeon_Click(object sender, RoutedEventArgs e) => _vm.ApplyHudPreset("RadeonVertical");
+    private void HudPresetMinimal_Click(object sender, RoutedEventArgs e) => _vm.ApplyHudPreset("Minimal");
+
+    private void RadeonFanCurveCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderRadeonFanCurve();
+
+    private void RenderRadeonFanCurve()
+    {
+        if (RadeonFanCurveCanvas == null || _vm?.RadeonProfile == null) return;
+        double w = RadeonFanCurveCanvas.ActualWidth;
+        double h = RadeonFanCurveCanvas.ActualHeight;
+        if (w < 60 || h < 40) return;
+
+        RadeonFanCurveCanvas.Children.Clear();
+        const double padL = 34, padR = 12, padT = 10, padB = 22;
+        double plotW = Math.Max(20, w - padL - padR);
+        double plotH = Math.Max(20, h - padT - padB);
+
+        const double minT = 20, maxT = 100;
+        const double minS = 0, maxS = 100;
+
+        // Horizontal grid lines (25%, 50%, 75%, 100%)
+        foreach (int pct in new[] { 25, 50, 75, 100 })
+        {
+            double y = padT + plotH - ((pct - minS) / (maxS - minS)) * plotH;
+            RadeonFanCurveCanvas.Children.Add(new Line
+            {
+                X1 = padL, X2 = w - padR, Y1 = y, Y2 = y,
+                Stroke = new SolidColorBrush(Color.FromRgb(36, 42, 54)),
+                StrokeThickness = 1
+            });
+            var lbl = new TextBlock { Text = $"{pct}%", FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(123, 132, 148)) };
+            Canvas.SetLeft(lbl, 2);
+            Canvas.SetTop(lbl, y - 6);
+            RadeonFanCurveCanvas.Children.Add(lbl);
+        }
+
+        // X-axis temperature ticks (30, 50, 70, 90°C)
+        foreach (int deg in new[] { 30, 50, 70, 90 })
+        {
+            double x = padL + ((deg - minT) / (maxT - minT)) * plotW;
+            RadeonFanCurveCanvas.Children.Add(new Line
+            {
+                X1 = x, X2 = x, Y1 = padT, Y2 = padT + plotH,
+                Stroke = new SolidColorBrush(Color.FromRgb(30, 35, 46)),
+                StrokeThickness = 1
+            });
+            var lbl = new TextBlock { Text = $"{deg}°C", FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(123, 132, 148)) };
+            Canvas.SetLeft(lbl, x - 11);
+            Canvas.SetTop(lbl, h - 16);
+            RadeonFanCurveCanvas.Children.Add(lbl);
+        }
+
+        // Live GPU temperature marker
+        if (_vm.RadeonTelemetry.IsLiveData && _vm.RadeonTelemetry.EdgeTempC > 20)
+        {
+            double tx = padL + Math.Clamp((_vm.RadeonTelemetry.EdgeTempC - minT) / (maxT - minT), 0, 1) * plotW;
+            RadeonFanCurveCanvas.Children.Add(new Line
+            {
+                X1 = tx, X2 = tx, Y1 = padT, Y2 = padT + plotH,
+                Stroke = new SolidColorBrush(Color.FromRgb(86, 194, 214)),
+                StrokeThickness = 1.4,
+                StrokeDashArray = new DoubleCollection { 3, 2 }
+            });
+        }
+
+        int[] temps = _vm.RadeonProfile.FanTempsC;
+        int[] speeds = _vm.RadeonProfile.FanSpeedsPct;
+        if (temps.Length < 5 || speeds.Length < 5) return;
+
+        var fillPoly = new Polygon
+        {
+            Fill = new SolidColorBrush(Color.FromArgb(42, 232, 118, 53))
+        };
+        var curve = new Polyline
+        {
+            Stroke = new SolidColorBrush(_vm.RadeonCustomFanCurveEnabled ? Color.FromRgb(255, 123, 41) : Color.FromRgb(110, 118, 135)),
+            StrokeThickness = 2.2
+        };
+
+        double firstX = padL + Math.Clamp((temps[0] - minT) / (maxT - minT), 0, 1) * plotW;
+        fillPoly.Points.Add(new Point(firstX, padT + plotH));
+
+        for (int i = 0; i < 5; i++)
+        {
+            double x = padL + Math.Clamp((temps[i] - minT) / (maxT - minT), 0, 1) * plotW;
+            double y = padT + plotH - Math.Clamp((speeds[i] - minS) / (maxS - minS), 0, 1) * plotH;
+            curve.Points.Add(new Point(x, y));
+            fillPoly.Points.Add(new Point(x, y));
+        }
+
+        double lastX = padL + Math.Clamp((temps[4] - minT) / (maxT - minT), 0, 1) * plotW;
+        fillPoly.Points.Add(new Point(lastX, padT + plotH));
+
+        RadeonFanCurveCanvas.Children.Add(fillPoly);
+        RadeonFanCurveCanvas.Children.Add(curve);
+
+        for (int i = 0; i < 5; i++)
+        {
+            double x = padL + Math.Clamp((temps[i] - minT) / (maxT - minT), 0, 1) * plotW;
+            double y = padT + plotH - Math.Clamp((speeds[i] - minS) / (maxS - minS), 0, 1) * plotH;
+            var dot = new Ellipse
+            {
+                Width = 8,
+                Height = 8,
+                Fill = new SolidColorBrush(Color.FromRgb(86, 194, 214)),
+                Stroke = new SolidColorBrush(Color.FromRgb(20, 23, 29)),
+                StrokeThickness = 1.5
+            };
+            Canvas.SetLeft(dot, x - 4);
+            Canvas.SetTop(dot, y - 4);
+            RadeonFanCurveCanvas.Children.Add(dot);
         }
     }
 
@@ -788,6 +907,7 @@ public partial class MainWindow : Window
     private void UnlockDramLab_Click(object sender, RoutedEventArgs e) => _vm.UnlockDramLab();
     private void LockDramLab_Click(object sender, RoutedEventArgs e) => _vm.LockDramLab();
     private void DetectRamSpd_Click(object sender, RoutedEventArgs e) => _vm.DetectPhysicalRamStickAndRecommendPreset(autoSelectPreset: true);
+    private void CopyPresetToManualDram_Click(object sender, RoutedEventArgs e) => _vm.CopySelectedPresetToManualEditor();
     private void ApplyDramAiPreset_Click(object sender, RoutedEventArgs e) => _vm.SelectAiCalibratedDramPreset();
 
     private void CopyDramBiosSheet_Click(object sender, RoutedEventArgs e)
@@ -834,8 +954,16 @@ public partial class MainWindow : Window
         await _vm.RunDramStabilityTestAsync();
     }
 
-    private void UnlockRadeonLab_Click(object sender, RoutedEventArgs e) => _vm.UnlockRadeonLab();
+    private void UnlockRadeonLab_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.UnlockRadeonLab();
+        Dispatcher.BeginInvoke(RenderRadeonFanCurve);
+    }
     private void LockRadeonLab_Click(object sender, RoutedEventArgs e) => _vm.LockRadeonLab();
+    private void SyncRadeonFromDriver_Click(object sender, RoutedEventArgs e) => _vm.SyncRadeonFromDriverLive();
+    private void FanPresetQuiet_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonFanPreset("Silenziosa");
+    private void FanPresetBalanced_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonFanPreset("Bilanciata");
+    private void FanPresetGaming_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonFanPreset("Gaming");
     private void ApplyRadeonAiSweetSpot_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonAiSweetSpot();
 
     private void ApplyRadeonLive_Click(object sender, RoutedEventArgs e)

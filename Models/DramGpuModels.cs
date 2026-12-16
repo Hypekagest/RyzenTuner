@@ -174,6 +174,46 @@ public sealed class RadeonGpuLiveTelemetry
     public string SourceLabel { get; init; } = "Rilevamento WMI";
 }
 
+public sealed class RadeonFanCurvePoint
+{
+    public int TempC { get; set; }
+    public int FanPercent { get; set; }
+}
+
+public sealed class RadeonDriverReadback
+{
+    public bool IsAvailable { get; init; }
+    public bool IsAtFactory { get; init; } = true;
+    public int MinCoreClockMHz { get; init; } = 500;
+    public int MaxCoreClockMHz { get; init; } = 2400;
+    public int CoreVoltageMv { get; init; } = 1150;
+    public int VramClockMHz { get; init; } = 2000;
+    public bool VramFastTiming { get; init; }
+    public int PowerLimitPercent { get; init; }
+    public bool ZeroRpmSupported { get; init; }
+    public bool ZeroRpmEnabled { get; init; }
+    public bool HasFanCurve { get; init; }
+    public List<RadeonFanCurvePoint> FanCurvePoints { get; init; } = new();
+
+    // Real VBIOS hardware ranges reported by ADLX
+    public int HwMinCoreLo { get; init; } = 500;
+    public int HwMinCoreHi { get; init; } = 3000;
+    public int HwMaxCoreLo { get; init; } = 500;
+    public int HwMaxCoreHi { get; init; } = 3000;
+    public int HwVoltageLo { get; init; } = 825;
+    public int HwVoltageHi { get; init; } = 1200;
+    public int HwVramLo { get; init; } = 1500;
+    public int HwVramHi { get; init; } = 2750;
+    public int HwPowerLimitLo { get; init; } = -10;
+    public int HwPowerLimitHi { get; init; } = 15;
+    public int HwFanSpeedLo { get; init; } = 20;
+    public int HwFanSpeedHi { get; init; } = 100;
+    public int HwFanTempLo { get; init; } = 25;
+    public int HwFanTempHi { get; init; } = 100;
+
+    public string Summary { get; init; } = "In attesa lettura driver ADLX...";
+}
+
 public sealed class RadeonTuningProfile
 {
     public string Name { get; set; } = "Radeon Daily Undervolt";
@@ -185,7 +225,58 @@ public sealed class RadeonTuningProfile
     public int PowerLimitPercent { get; set; } = 10;
     public bool ZeroRpmEnabled { get; set; } = true;
     public int MaxFanSpeedPercent { get; set; } = 75;
+    public bool CustomFanCurveEnabled { get; set; } = true;
+    public int[] FanTempsC { get; set; } = new[] { 35, 50, 65, 78, 88 };
+    public int[] FanSpeedsPct { get; set; } = new[] { 28, 38, 52, 68, 82 };
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public enum HudPosition
+{
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomRight
+}
+
+public sealed class HudOverlaySettings
+{
+    public HudPosition Position { get; set; } = HudPosition.TopLeft;
+    public bool IsVerticalLayout { get; set; }
+    public int OpacityPercent { get; set; } = 86;
+    public int FontSize { get; set; } = 11;
+
+    // CPU metrics toggles
+    public bool ShowProfile { get; set; } = true;
+    public bool ShowCpuClock { get; set; } = true;
+    public bool ShowCpuLoad { get; set; } = true;
+    public bool ShowCpuTemp { get; set; } = true;
+    public bool ShowVdroop { get; set; } = true;
+    public bool ShowCpuPower { get; set; } = true;
+    public bool ShowLimiter { get; set; } = true;
+
+    // GPU metrics toggles (AMD Radeon RX 6000–9000)
+    public bool ShowGpuClockVram { get; set; } = true;
+    public bool ShowGpuTemp { get; set; } = true;
+    public bool ShowGpuPowerFan { get; set; } = true;
+}
+
+public sealed class HudTelemetrySnapshot
+{
+    public string Profile { get; init; } = "PBO2";
+    public string CpuClock { get; init; } = "0 MHz";
+    public string CpuLoad { get; init; } = "0%";
+    public string CpuTemp { get; init; } = "0°C";
+    public string Vdroop { get; init; } = "-";
+    public string VdroopHex { get; init; } = "#43C481";
+    public string CpuPower { get; init; } = "0W";
+    public string Limiter { get; init; } = "LIBERO";
+    public string LimiterHex { get; init; } = "#43C481";
+    public bool HasGpuData { get; init; }
+    public string GpuClockVram { get; init; } = "-";
+    public string GpuTemp { get; init; } = "-";
+    public string GpuPowerFan { get; init; } = "-";
 }
 
 public sealed class RadeonAutoTuneResult

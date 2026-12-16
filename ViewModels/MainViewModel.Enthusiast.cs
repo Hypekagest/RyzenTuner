@@ -80,7 +80,8 @@ public sealed partial class MainViewModel
 
     // #11 Gaming Micro-HUD Overlay event
     public event EventHandler<bool>? GamingOverlayToggled;
-    public event EventHandler<(string Profile, string Clock, string Vdroop, string VdroopHex, string Temp, string Ppt, string Limiter, string LimiterHex)>? GamingOverlayTelemetryUpdated;
+    public event EventHandler<HudTelemetrySnapshot>? GamingOverlayTelemetryUpdated;
+    public event EventHandler<HudOverlaySettings>? HudSettingsUpdated;
 
     // #12 Silicon Certificate status
     private string _certificateStatusText = "Esporta una card PNG 1200×675 firmata Hypekagest con Silicon Score, mappa CO, impedenza VRM e hash SHA-256.";
@@ -93,6 +94,71 @@ public sealed partial class MainViewModel
 
     public bool IsEnthusiastView => ActiveNavIndex == 8;
     public bool IsGuideView => ActiveNavIndex == 9;
+    public bool IsHudSettingsView => ActiveNavIndex == 12;
+
+    public HudOverlaySettings HudSettings => _appSettings.HudSettings ??= new HudOverlaySettings();
+    public IReadOnlyList<HudPosition> AvailableHudPositions { get; } = Enum.GetValues<HudPosition>();
+
+    public HudPosition HudPositionSetting { get => HudSettings.Position; set { HudSettings.Position = value; SaveAndNotifyHudSettings(); } }
+    public bool HudVerticalLayout { get => HudSettings.IsVerticalLayout; set { HudSettings.IsVerticalLayout = value; SaveAndNotifyHudSettings(); } }
+    public int HudOpacityPercent { get => HudSettings.OpacityPercent; set { HudSettings.OpacityPercent = Math.Clamp(value, 40, 95); SaveAndNotifyHudSettings(); } }
+    public int HudFontSize { get => HudSettings.FontSize; set { HudSettings.FontSize = Math.Clamp(value, 10, 15); SaveAndNotifyHudSettings(); } }
+    public bool HudShowProfile { get => HudSettings.ShowProfile; set { HudSettings.ShowProfile = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowCpuClock { get => HudSettings.ShowCpuClock; set { HudSettings.ShowCpuClock = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowCpuLoad { get => HudSettings.ShowCpuLoad; set { HudSettings.ShowCpuLoad = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowCpuTemp { get => HudSettings.ShowCpuTemp; set { HudSettings.ShowCpuTemp = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowVdroop { get => HudSettings.ShowVdroop; set { HudSettings.ShowVdroop = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowCpuPower { get => HudSettings.ShowCpuPower; set { HudSettings.ShowCpuPower = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowLimiter { get => HudSettings.ShowLimiter; set { HudSettings.ShowLimiter = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowGpuClockVram { get => HudSettings.ShowGpuClockVram; set { HudSettings.ShowGpuClockVram = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowGpuTemp { get => HudSettings.ShowGpuTemp; set { HudSettings.ShowGpuTemp = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowGpuPowerFan { get => HudSettings.ShowGpuPowerFan; set { HudSettings.ShowGpuPowerFan = value; SaveAndNotifyHudSettings(); } }
+
+    private void SaveAndNotifyHudSettings([System.Runtime.CompilerServices.CallerMemberName] string? propName = null)
+    {
+        _settingsService.Save(_appSettings);
+        OnPropertyChanged(propName);
+        HudSettingsUpdated?.Invoke(this, HudSettings);
+    }
+
+    public void ApplyHudPreset(string presetName)
+    {
+        var s = HudSettings;
+        if (presetName == "RadeonVertical")
+        {
+            s.Position = HudPosition.TopRight;
+            s.IsVerticalLayout = true;
+            s.OpacityPercent = 84;
+            s.FontSize = 11;
+            s.ShowProfile = true; s.ShowCpuClock = true; s.ShowCpuLoad = true; s.ShowCpuTemp = true;
+            s.ShowVdroop = true; s.ShowCpuPower = true; s.ShowLimiter = true;
+            s.ShowGpuClockVram = true; s.ShowGpuTemp = true; s.ShowGpuPowerFan = true;
+        }
+        else if (presetName == "Minimal")
+        {
+            s.Position = HudPosition.TopLeft;
+            s.IsVerticalLayout = false;
+            s.OpacityPercent = 80;
+            s.FontSize = 11;
+            s.ShowProfile = false; s.ShowCpuClock = true; s.ShowCpuLoad = false; s.ShowCpuTemp = true;
+            s.ShowVdroop = false; s.ShowCpuPower = false; s.ShowLimiter = false;
+            s.ShowGpuClockVram = true; s.ShowGpuTemp = true; s.ShowGpuPowerFan = false;
+        }
+        else
+        {
+            s.Position = HudPosition.TopCenter;
+            s.IsVerticalLayout = false;
+            s.OpacityPercent = 86;
+            s.FontSize = 11;
+            s.ShowProfile = true; s.ShowCpuClock = true; s.ShowCpuLoad = true; s.ShowCpuTemp = true;
+            s.ShowVdroop = true; s.ShowCpuPower = true; s.ShowLimiter = true;
+            s.ShowGpuClockVram = true; s.ShowGpuTemp = true; s.ShowGpuPowerFan = true;
+        }
+        _settingsService.Save(_appSettings);
+        foreach (string p in new[] { nameof(HudPositionSetting), nameof(HudVerticalLayout), nameof(HudOpacityPercent), nameof(HudFontSize), nameof(HudShowProfile), nameof(HudShowCpuClock), nameof(HudShowCpuLoad), nameof(HudShowCpuTemp), nameof(HudShowVdroop), nameof(HudShowCpuPower), nameof(HudShowLimiter), nameof(HudShowGpuClockVram), nameof(HudShowGpuTemp), nameof(HudShowGpuPowerFan) })
+            OnPropertyChanged(p);
+        HudSettingsUpdated?.Invoke(this, HudSettings);
+    }
 
     public CpuCapabilityProfile Capabilities
     {
@@ -714,15 +780,23 @@ public sealed partial class MainViewModel
         if (GamingOverlayEnabled)
         {
             string activeRowName = ProfilesTable.FirstOrDefault(r => r.IsActive)?.Name ?? ActiveProfileDisplay;
-            GamingOverlayTelemetryUpdated?.Invoke(this, (
-                Profile: activeRowName,
-                Clock: $"{PeakClockMHz:F0} MHz",
-                Vdroop: ProTelemetry.VdroopDisplay,
-                VdroopHex: ProTelemetry.VdroopColorHex,
-                Temp: LiveTempDisplay,
-                Ppt: LivePowerDisplay,
-                Limiter: ProTelemetry.ActiveLimiterLabel,
-                LimiterHex: ProTelemetry.ActiveLimiterColorHex));
+            bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
+            GamingOverlayTelemetryUpdated?.Invoke(this, new HudTelemetrySnapshot
+            {
+                Profile = activeRowName,
+                CpuClock = $"{PeakClockMHz:F0} MHz",
+                CpuLoad = $"{AverageLoadPercent:F0}%",
+                CpuTemp = LiveTempDisplay,
+                Vdroop = ProTelemetry.VdroopDisplay,
+                VdroopHex = ProTelemetry.VdroopColorHex,
+                CpuPower = LivePowerDisplay,
+                Limiter = ProTelemetry.ActiveLimiterLabel,
+                LimiterHex = ProTelemetry.ActiveLimiterColorHex,
+                HasGpuData = hasGpu,
+                GpuClockVram = hasGpu ? $"{RadeonTelemetry.CoreClockMHz} / {RadeonTelemetry.MemoryClockMHz} MHz" : "N/D",
+                GpuTemp = hasGpu ? $"{RadeonTelemetry.EdgeTempC:F0}° / {RadeonTelemetry.HotspotTempC:F0}°C" : "N/D",
+                GpuPowerFan = hasGpu ? $"{RadeonTelemetry.BoardPowerWatts:F0}W • {RadeonTelemetry.FanRpm} RPM" : "N/D"
+            });
         }
 
         if (IsEnthusiastView && (_enthusiastTickCounter % 3 == 0))

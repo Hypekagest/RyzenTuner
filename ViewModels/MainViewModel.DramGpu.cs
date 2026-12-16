@@ -87,9 +87,187 @@ public sealed partial class MainViewModel
             {
                 _selectedDramPreset = value;
                 OnPropertyChanged();
+                if (value != null && !_hasManualDramEdits)
+                {
+                    LoadManualEditorFromPreset(value, markEdited: false);
+                }
                 RefreshDramMlAndBiosPreview();
             }
         }
+    }
+
+    // --- v5.1.4 FULL MANUAL BIOS DRAM TIMING EDITOR (SIDE-BY-SIDE WITH RECOMMENDED PRESET) ---
+    private bool _hasManualDramEdits;
+    private int _manualDramSpeedMtps = 3600;
+    private int _manualDramFclkMHz = 1800;
+    private bool _manualDramUclk1To1 = true;
+    private bool _manualDramGdm = true;
+    private string _manualDramCommandRate = "1T";
+    private int _manualDramTcl = 16;
+    private int _manualDramTrcdrd = 19;
+    private int _manualDramTrcdwr = 19;
+    private int _manualDramTrp = 19;
+    private int _manualDramTras = 36;
+    private int _manualDramTrc = 56;
+    private int _manualDramTrfc = 480;
+    private int _manualDramTrefi = 0;
+    private int _manualDramTrrds = 4;
+    private int _manualDramTrrdl = 6;
+    private int _manualDramTfaw = 16;
+    private int _manualDramTwtrs = 4;
+    private int _manualDramTwtrl = 12;
+    private int _manualDramTwr = 16;
+    private int _manualDramTrtp = 8;
+    private int _manualDramTrdrdScl = 4;
+    private int _manualDramTwrwrScl = 4;
+    private double _manualDramVdimm = 1.38;
+    private double _manualDramVddq = 1.38;
+    private double _manualDramVsoc = 1.10;
+    private double _manualDramVddio = 1.05;
+
+    public IReadOnlyList<string> AvailableCommandRates { get; } = new[] { "1T", "2T" };
+    public bool HasManualDramEdits { get => _hasManualDramEdits; private set { _hasManualDramEdits = value; OnPropertyChanged(); OnPropertyChanged(nameof(ManualDramModeBadge)); } }
+    public string ManualDramModeBadge => _hasManualDramEdits
+        ? "✏ Timing Personalizzati Attivi (Scheda BIOS e AI calcolate sui tuoi valori manuali)"
+        : "✓ Allineato al Preset Consigliato (modifica qualsiasi campo come nel BIOS)";
+
+    private bool IsActiveDramDdr5 => SelectedDramPreset?.IsDdr5 ?? Capabilities.IsDdr5Platform;
+    private double MaxSafeManualVdimm => IsActiveDramDdr5 ? 1.40 : 1.42;
+    private double MaxSafeManualVsoc => IsActiveDramDdr5 ? 1.25 : 1.15;
+
+    public int ManualDramSpeedMtps { get => _manualDramSpeedMtps; set { _manualDramSpeedMtps = Math.Clamp(value, IsActiveDramDdr5 ? 4800 : 2133, IsActiveDramDdr5 ? 8000 : 4200); OnManualDramChanged(); } }
+    public int ManualDramFclkMHz { get => _manualDramFclkMHz; set { _manualDramFclkMHz = Math.Clamp(value, 1000, IsActiveDramDdr5 ? 2200 : 2000); OnManualDramChanged(); } }
+    public bool ManualDramUclk1To1 { get => _manualDramUclk1To1; set { _manualDramUclk1To1 = value; OnManualDramChanged(); } }
+    public bool ManualDramGdm { get => _manualDramGdm; set { _manualDramGdm = value; OnManualDramChanged(); } }
+    public string ManualDramCommandRate { get => _manualDramCommandRate; set { _manualDramCommandRate = value == "2T" ? "2T" : "1T"; OnManualDramChanged(); } }
+    public int ManualDramTcl { get => _manualDramTcl; set { _manualDramTcl = Math.Clamp(value, 10, 60); OnManualDramChanged(); } }
+    public int ManualDramTrcdrd { get => _manualDramTrcdrd; set { _manualDramTrcdrd = Math.Clamp(value, 10, 64); OnManualDramChanged(); } }
+    public int ManualDramTrcdwr { get => _manualDramTrcdwr; set { _manualDramTrcdwr = Math.Clamp(value, 8, 64); OnManualDramChanged(); } }
+    public int ManualDramTrp { get => _manualDramTrp; set { _manualDramTrp = Math.Clamp(value, 10, 64); OnManualDramChanged(); } }
+    public int ManualDramTras { get => _manualDramTras; set { _manualDramTras = Math.Clamp(value, 20, 120); OnManualDramChanged(); } }
+    public int ManualDramTrc { get => _manualDramTrc; set { _manualDramTrc = Math.Clamp(value, 30, 180); OnManualDramChanged(); } }
+    public int ManualDramTrfc { get => _manualDramTrfc; set { _manualDramTrfc = Math.Clamp(value, 180, 1200); OnManualDramChanged(); } }
+    public int ManualDramTrefi { get => _manualDramTrefi; set { _manualDramTrefi = Math.Clamp(value, 0, 65535); OnManualDramChanged(); } }
+    public int ManualDramTrrds { get => _manualDramTrrds; set { _manualDramTrrds = Math.Clamp(value, 4, 16); OnManualDramChanged(); } }
+    public int ManualDramTrrdl { get => _manualDramTrrdl; set { _manualDramTrrdl = Math.Clamp(value, 4, 24); OnManualDramChanged(); } }
+    public int ManualDramTfaw { get => _manualDramTfaw; set { _manualDramTfaw = Math.Clamp(value, 16, 64); OnManualDramChanged(); } }
+    public int ManualDramTwtrs { get => _manualDramTwtrs; set { _manualDramTwtrs = Math.Clamp(value, 2, 16); OnManualDramChanged(); } }
+    public int ManualDramTwtrl { get => _manualDramTwtrl; set { _manualDramTwtrl = Math.Clamp(value, 6, 32); OnManualDramChanged(); } }
+    public int ManualDramTwr { get => _manualDramTwr; set { _manualDramTwr = Math.Clamp(value, 10, 96); OnManualDramChanged(); } }
+    public int ManualDramTrtp { get => _manualDramTrtp; set { _manualDramTrtp = Math.Clamp(value, 4, 24); OnManualDramChanged(); } }
+    public int ManualDramTrdrdScl { get => _manualDramTrdrdScl; set { _manualDramTrdrdScl = Math.Clamp(value, 2, 12); OnManualDramChanged(); } }
+    public int ManualDramTwrwrScl { get => _manualDramTwrwrScl; set { _manualDramTwrwrScl = Math.Clamp(value, 2, 12); OnManualDramChanged(); } }
+    public double ManualDramVdimm { get => _manualDramVdimm; set { _manualDramVdimm = Math.Round(Math.Clamp(value, 1.10, MaxSafeManualVdimm), 2); OnManualDramChanged(); } }
+    public double ManualDramVddq { get => _manualDramVddq; set { _manualDramVddq = Math.Round(Math.Clamp(value, 1.10, MaxSafeManualVdimm), 2); OnManualDramChanged(); } }
+    public double ManualDramVsoc { get => _manualDramVsoc; set { _manualDramVsoc = Math.Round(Math.Clamp(value, 0.90, MaxSafeManualVsoc), 2); OnManualDramChanged(); } }
+    public double ManualDramVddio { get => _manualDramVddio; set { _manualDramVddio = Math.Round(Math.Clamp(value, 0.90, MaxSafeManualVdimm), 2); OnManualDramChanged(); } }
+
+    private void OnManualDramChanged([System.Runtime.CompilerServices.CallerMemberName] string? prop = null)
+    {
+        HasManualDramEdits = true;
+        OnPropertyChanged(prop);
+        RefreshDramMlAndBiosPreview();
+    }
+
+    public void CopySelectedPresetToManualEditor()
+    {
+        if (SelectedDramPreset == null) return;
+        LoadManualEditorFromPreset(SelectedDramPreset, markEdited: false);
+        RefreshDramMlAndBiosPreview();
+        LastSmuActionBanner = $"Preset '{SelectedDramPreset.Name}' copiato nell'Editor Timing BIOS manuale!";
+    }
+
+    private void LoadManualEditorFromPreset(DramOcPreset p, bool markEdited)
+    {
+        _manualDramSpeedMtps = p.TargetSpeedMtps;
+        _manualDramFclkMHz = p.TargetFclkMHz;
+        _manualDramUclk1To1 = p.ForceUclk1To1;
+        _manualDramGdm = p.GearDownMode;
+        _manualDramCommandRate = (p.CommandRate ?? "1T").Contains("2T", StringComparison.OrdinalIgnoreCase) ? "2T" : "1T";
+        _manualDramTcl = p.Tcl;
+        _manualDramTrcdrd = p.Trcdrd;
+        _manualDramTrcdwr = p.Trcdwr;
+        _manualDramTrp = p.Trp;
+        _manualDramTras = p.Tras;
+        _manualDramTrc = p.Trc;
+        _manualDramTrfc = p.Trfc;
+        _manualDramTrefi = p.Trefi;
+        _manualDramTrrds = p.Trrds;
+        _manualDramTrrdl = p.Trrdl;
+        _manualDramTfaw = p.Tfaw;
+        _manualDramTwtrs = p.Twtrs;
+        _manualDramTwtrl = p.Twtrl;
+        _manualDramTwr = p.Twr;
+        _manualDramTrtp = p.Trtp;
+        _manualDramTrdrdScl = p.TrdrdScl;
+        _manualDramTwrwrScl = p.TwrwrScl;
+        _manualDramVdimm = Math.Clamp(p.VdimmVolts, 1.10, p.IsDdr5 ? 1.40 : 1.42);
+        _manualDramVddq = Math.Clamp(p.VddqVolts, 1.10, p.IsDdr5 ? 1.40 : 1.42);
+        _manualDramVsoc = Math.Clamp(p.VsocVolts, 0.90, p.IsDdr5 ? 1.25 : 1.15);
+        _manualDramVddio = Math.Clamp(p.VddioVolts, 0.90, p.IsDdr5 ? 1.40 : 1.42);
+        HasManualDramEdits = markEdited;
+
+        foreach (string prop in new[]
+        {
+            nameof(ManualDramSpeedMtps), nameof(ManualDramFclkMHz), nameof(ManualDramUclk1To1),
+            nameof(ManualDramGdm), nameof(ManualDramCommandRate),
+            nameof(ManualDramTcl), nameof(ManualDramTrcdrd), nameof(ManualDramTrcdwr),
+            nameof(ManualDramTrp), nameof(ManualDramTras), nameof(ManualDramTrc),
+            nameof(ManualDramTrfc), nameof(ManualDramTrefi),
+            nameof(ManualDramTrrds), nameof(ManualDramTrrdl), nameof(ManualDramTfaw),
+            nameof(ManualDramTwtrs), nameof(ManualDramTwtrl), nameof(ManualDramTwr),
+            nameof(ManualDramTrtp), nameof(ManualDramTrdrdScl), nameof(ManualDramTwrwrScl),
+            nameof(ManualDramVdimm), nameof(ManualDramVddq), nameof(ManualDramVsoc), nameof(ManualDramVddio)
+        })
+        {
+            OnPropertyChanged(prop);
+        }
+    }
+
+    public DramOcPreset BuildActiveDramConfigPreset()
+    {
+        var basePreset = SelectedDramPreset;
+        bool isDdr5 = basePreset?.IsDdr5 ?? Capabilities.IsDdr5Platform;
+        return new DramOcPreset
+        {
+            Id = _hasManualDramEdits ? "manual_custom_bios" : (basePreset?.Id ?? "manual_custom_bios"),
+            Name = _hasManualDramEdits
+                ? $"Custom Manuale ({(isDdr5 ? "DDR5" : "DDR4")} {_manualDramSpeedMtps} CL{_manualDramTcl})"
+                : (basePreset?.Name ?? "Custom Manuale"),
+            SourceBadge = _hasManualDramEdits ? "Manuale Utente" : (basePreset?.SourceBadge ?? "Preset"),
+            IsDdr5 = isDdr5,
+            DieType = basePreset?.DieType ?? DramDieType.AutoDetect,
+            TierLabel = _hasManualDramEdits ? "Custom BIOS" : (basePreset?.TierLabel ?? "Daily"),
+            TargetSpeedMtps = _manualDramSpeedMtps,
+            TargetFclkMHz = _manualDramFclkMHz,
+            ForceUclk1To1 = _manualDramUclk1To1,
+            GearDownMode = _manualDramGdm,
+            CommandRate = _manualDramCommandRate,
+            Tcl = _manualDramTcl,
+            Trcdrd = _manualDramTrcdrd,
+            Trcdwr = _manualDramTrcdwr,
+            Trp = _manualDramTrp,
+            Tras = _manualDramTras,
+            Trc = _manualDramTrc,
+            Trfc = _manualDramTrfc,
+            Trefi = _manualDramTrefi,
+            Trrds = _manualDramTrrds,
+            Trrdl = _manualDramTrrdl,
+            Tfaw = _manualDramTfaw,
+            Twtrs = _manualDramTwtrs,
+            Twtrl = _manualDramTwtrl,
+            Twr = _manualDramTwr,
+            Trtp = _manualDramTrtp,
+            TrdrdScl = _manualDramTrdrdScl,
+            TwrwrScl = _manualDramTwrwrScl,
+            VdimmVolts = _manualDramVdimm,
+            VddqVolts = _manualDramVddq,
+            VsocVolts = _manualDramVsoc,
+            VddioVolts = _manualDramVddio,
+            Notes = _hasManualDramEdits
+                ? $"Timing personalizzati manualmente dall'utente (base: {basePreset?.Name ?? "Custom"}). Tensioni protette entro limiti sicuri daily."
+                : (basePreset?.Notes ?? string.Empty)
+        };
     }
 
     public DramMlPrediction DramMlPrediction { get => _dramMlPrediction; private set { _dramMlPrediction = value; OnPropertyChanged(); } }
@@ -146,9 +324,48 @@ public sealed partial class MainViewModel
     private bool _radeonDisclaimerChecked;
     private RadeonGpuInfo _radeonGpu = new();
     private RadeonGpuLiveTelemetry _radeonTelemetry = new();
+    private RadeonDriverReadback _radeonDriverReadback = new();
     private RadeonTuningProfile _radeonProfile = new();
     private string _radeonStatusText = "In attesa di inizializzazione modulo AMD Radeon RX 6000–9000.";
     private string _radeonAdrenalinXmlPreview = string.Empty;
+
+    public event EventHandler? RadeonFanCurveChanged;
+
+    public RadeonDriverReadback RadeonDriverReadback
+    {
+        get => _radeonDriverReadback;
+        private set
+        {
+            _radeonDriverReadback = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(RadeonSliderMinCoreLo));
+            OnPropertyChanged(nameof(RadeonSliderMinCoreHi));
+            OnPropertyChanged(nameof(RadeonSliderMaxCoreLo));
+            OnPropertyChanged(nameof(RadeonSliderMaxCoreHi));
+            OnPropertyChanged(nameof(RadeonSliderVoltLo));
+            OnPropertyChanged(nameof(RadeonSliderVoltHi));
+            OnPropertyChanged(nameof(RadeonSliderVramLo));
+            OnPropertyChanged(nameof(RadeonSliderVramHi));
+            OnPropertyChanged(nameof(RadeonSliderPowerLo));
+            OnPropertyChanged(nameof(RadeonSliderPowerHi));
+            OnPropertyChanged(nameof(RadeonSliderFanSpeedLo));
+            OnPropertyChanged(nameof(RadeonSliderFanSpeedHi));
+        }
+    }
+
+    // Dynamic hardware-accurate slider limits (real ADLX VBIOS ranges clamped within safety envelope!)
+    public int RadeonSliderMinCoreLo => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwMinCoreLo : 500;
+    public int RadeonSliderMinCoreHi => Math.Max(RadeonSliderMinCoreLo + 100, RadeonMaxClockMHz - 100);
+    public int RadeonSliderMaxCoreLo => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwMaxCoreLo, _radeonGpu.Safety.MinCoreClockMHz) : _radeonGpu.Safety.MinCoreClockMHz;
+    public int RadeonSliderMaxCoreHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwMaxCoreHi, _radeonGpu.Safety.HardMaxCoreClockMHz) : _radeonGpu.Safety.HardMaxCoreClockMHz;
+    public int RadeonSliderVoltLo => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwVoltageLo, _radeonGpu.Safety.MinSafeVoltageMv) : _radeonGpu.Safety.MinSafeVoltageMv;
+    public int RadeonSliderVoltHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwVoltageHi, _radeonGpu.Safety.MaxSafeVoltageMv) : _radeonGpu.Safety.MaxSafeVoltageMv;
+    public int RadeonSliderVramLo => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwVramLo : 1500;
+    public int RadeonSliderVramHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwVramHi, _radeonGpu.Safety.HardMaxVramClockMHz) : _radeonGpu.Safety.HardMaxVramClockMHz;
+    public int RadeonSliderPowerLo => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwPowerLimitLo, _radeonGpu.Safety.MinPowerLimitPct) : _radeonGpu.Safety.MinPowerLimitPct;
+    public int RadeonSliderPowerHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwPowerLimitHi, _radeonGpu.Safety.MaxPowerLimitPct) : _radeonGpu.Safety.MaxPowerLimitPct;
+    public int RadeonSliderFanSpeedLo => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwFanSpeedLo : 20;
+    public int RadeonSliderFanSpeedHi => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwFanSpeedHi : 100;
 
     public bool RadeonDisclaimerAccepted
     {
@@ -183,15 +400,78 @@ public sealed partial class MainViewModel
     public string RadeonAdrenalinXmlPreview { get => _radeonAdrenalinXmlPreview; private set { _radeonAdrenalinXmlPreview = value; OnPropertyChanged(); } }
     public int RadeonMlSamples => (_radeonMlEngine?.State.LocalSamples ?? 0) + (_radeonMlEngine?.State.FleetSamples ?? 0);
 
-    // Editable Radeon tuning properties (strictly clamped to RDNA 2/3/4 safety envelope!)
-    public int RadeonMinClockMHz { get => _radeonProfile.MinCoreClockMHz; set { _radeonProfile.MinCoreClockMHz = Math.Clamp(value, 500, Math.Max(500, _radeonProfile.MaxCoreClockMHz - 100)); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonMaxClockMHz { get => _radeonProfile.MaxCoreClockMHz; set { _radeonProfile.MaxCoreClockMHz = Math.Clamp(value, _radeonGpu.Safety.MinCoreClockMHz, _radeonGpu.Safety.HardMaxCoreClockMHz); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonVoltageMv { get => _radeonProfile.CoreVoltageOrOffsetMv; set { _radeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(value, _radeonGpu.Safety.MinSafeVoltageMv, _radeonGpu.Safety.MaxSafeVoltageMv); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonVramClockMHz { get => _radeonProfile.VramClockMHz; set { _radeonProfile.VramClockMHz = Math.Clamp(value, 1000, _radeonGpu.Safety.HardMaxVramClockMHz); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
+    // Editable Radeon tuning properties (strictly clamped to RDNA 2/3/4 safety envelope + real ADLX hardware ranges!)
+    public int RadeonMinClockMHz { get => _radeonProfile.MinCoreClockMHz; set { _radeonProfile.MinCoreClockMHz = Math.Clamp(value, RadeonSliderMinCoreLo, Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100)); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
+    public int RadeonMaxClockMHz { get => _radeonProfile.MaxCoreClockMHz; set { _radeonProfile.MaxCoreClockMHz = Math.Clamp(value, RadeonSliderMaxCoreLo, RadeonSliderMaxCoreHi); if (_radeonProfile.MinCoreClockMHz > _radeonProfile.MaxCoreClockMHz - 100) { _radeonProfile.MinCoreClockMHz = Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100); OnPropertyChanged(nameof(RadeonMinClockMHz)); } OnPropertyChanged(); OnPropertyChanged(nameof(RadeonSliderMinCoreHi)); RefreshRadeonXmlPreview(); } }
+    public int RadeonVoltageMv { get => _radeonProfile.CoreVoltageOrOffsetMv; set { _radeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(value, RadeonSliderVoltLo, RadeonSliderVoltHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
+    public int RadeonVramClockMHz { get => _radeonProfile.VramClockMHz; set { _radeonProfile.VramClockMHz = Math.Clamp(value, RadeonSliderVramLo, RadeonSliderVramHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
     public bool RadeonVramFastTiming { get => _radeonProfile.VramFastTiming; set { _radeonProfile.VramFastTiming = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonPowerLimitPct { get => _radeonProfile.PowerLimitPercent; set { _radeonProfile.PowerLimitPercent = Math.Clamp(value, _radeonGpu.Safety.MinPowerLimitPct, _radeonGpu.Safety.MaxPowerLimitPct); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
+    public int RadeonPowerLimitPct { get => _radeonProfile.PowerLimitPercent; set { _radeonProfile.PowerLimitPercent = Math.Clamp(value, RadeonSliderPowerLo, RadeonSliderPowerHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
     public bool RadeonZeroRpm { get => _radeonProfile.ZeroRpmEnabled; set { _radeonProfile.ZeroRpmEnabled = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonMaxFanPct { get => _radeonProfile.MaxFanSpeedPercent; set { _radeonProfile.MaxFanSpeedPercent = Math.Clamp(value, 35, 100); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
+    public int RadeonMaxFanPct { get => _radeonProfile.MaxFanSpeedPercent; set { _radeonProfile.MaxFanSpeedPercent = Math.Clamp(value, 35, 100); _radeonProfile.FanSpeedsPct[4] = _radeonProfile.MaxFanSpeedPercent; OnPropertyChanged(); OnPropertyChanged(nameof(FanSpeed5)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); RefreshRadeonXmlPreview(); } }
+    public bool RadeonCustomFanCurveEnabled { get => _radeonProfile.CustomFanCurveEnabled; set { _radeonProfile.CustomFanCurveEnabled = value; OnPropertyChanged(); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); } }
+
+    // 5-Point Custom Fan Curve Properties (Temp °C x Fan Speed %)
+    public int FanTemp1 { get => _radeonProfile.FanTempsC[0]; set { SetFanPoint(0, value, _radeonProfile.FanSpeedsPct[0]); } }
+    public int FanTemp2 { get => _radeonProfile.FanTempsC[1]; set { SetFanPoint(1, value, _radeonProfile.FanSpeedsPct[1]); } }
+    public int FanTemp3 { get => _radeonProfile.FanTempsC[2]; set { SetFanPoint(2, value, _radeonProfile.FanSpeedsPct[2]); } }
+    public int FanTemp4 { get => _radeonProfile.FanTempsC[3]; set { SetFanPoint(3, value, _radeonProfile.FanSpeedsPct[3]); } }
+    public int FanTemp5 { get => _radeonProfile.FanTempsC[4]; set { SetFanPoint(4, value, _radeonProfile.FanSpeedsPct[4]); } }
+    public int FanSpeed1 { get => _radeonProfile.FanSpeedsPct[0]; set { SetFanPoint(0, _radeonProfile.FanTempsC[0], value); } }
+    public int FanSpeed2 { get => _radeonProfile.FanSpeedsPct[1]; set { SetFanPoint(1, _radeonProfile.FanTempsC[1], value); } }
+    public int FanSpeed3 { get => _radeonProfile.FanSpeedsPct[2]; set { SetFanPoint(2, _radeonProfile.FanTempsC[2], value); } }
+    public int FanSpeed4 { get => _radeonProfile.FanSpeedsPct[3]; set { SetFanPoint(3, _radeonProfile.FanTempsC[3], value); } }
+    public int FanSpeed5 { get => _radeonProfile.FanSpeedsPct[4]; set { SetFanPoint(4, _radeonProfile.FanTempsC[4], value); } }
+
+    private void SetFanPoint(int idx, int tempC, int speedPct)
+    {
+        int loT = idx == 0 ? 25 : _radeonProfile.FanTempsC[idx - 1] + 2;
+        int hiT = idx == 4 ? 98 : _radeonProfile.FanTempsC[idx + 1] - 2;
+        _radeonProfile.FanTempsC[idx] = Math.Clamp(tempC, loT, Math.Max(loT, hiT));
+
+        int loS = idx == 0 ? RadeonSliderFanSpeedLo : _radeonProfile.FanSpeedsPct[idx - 1];
+        int hiS = idx == 4 ? RadeonSliderFanSpeedHi : _radeonProfile.FanSpeedsPct[idx + 1];
+        _radeonProfile.FanSpeedsPct[idx] = Math.Clamp(speedPct, loS, Math.Max(loS, hiS));
+        _radeonProfile.MaxFanSpeedPercent = _radeonProfile.FanSpeedsPct[4];
+
+        RaiseFanCurvePropsChanged();
+    }
+
+    public void ApplyRadeonFanPreset(string preset)
+    {
+        _radeonProfile.CustomFanCurveEnabled = true;
+        if (preset == "Silenziosa")
+        {
+            _radeonProfile.ZeroRpmEnabled = true;
+            _radeonProfile.FanTempsC = new[] { 40, 55, 70, 82, 92 };
+            _radeonProfile.FanSpeedsPct = new[] { Math.Max(RadeonSliderFanSpeedLo, 25), 32, 42, 55, 68 };
+        }
+        else if (preset == "Gaming")
+        {
+            _radeonProfile.ZeroRpmEnabled = false;
+            _radeonProfile.FanTempsC = new[] { 30, 45, 60, 72, 82 };
+            _radeonProfile.FanSpeedsPct = new[] { Math.Max(RadeonSliderFanSpeedLo, 35), 48, 64, 80, 95 };
+        }
+        else // Bilanciata
+        {
+            _radeonProfile.ZeroRpmEnabled = true;
+            _radeonProfile.FanTempsC = new[] { 35, 50, 65, 78, 88 };
+            _radeonProfile.FanSpeedsPct = new[] { Math.Max(RadeonSliderFanSpeedLo, 28), 38, 52, 68, 82 };
+        }
+        _radeonProfile.MaxFanSpeedPercent = _radeonProfile.FanSpeedsPct[4];
+        OnPropertyChanged(nameof(RadeonZeroRpm));
+        OnPropertyChanged(nameof(RadeonCustomFanCurveEnabled));
+        RaiseFanCurvePropsChanged();
+        RadeonStatusText = $"Curva ventole '{preset}' caricata (clicca 'Applica Live (ADLX)' per scriverla nella GPU).";
+    }
+
+    private void RaiseFanCurvePropsChanged()
+    {
+        foreach (string p in new[] { nameof(FanTemp1), nameof(FanTemp2), nameof(FanTemp3), nameof(FanTemp4), nameof(FanTemp5), nameof(FanSpeed1), nameof(FanSpeed2), nameof(FanSpeed3), nameof(FanSpeed4), nameof(FanSpeed5), nameof(RadeonMaxFanPct) })
+            OnPropertyChanged(p);
+        RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty);
+        RefreshRadeonXmlPreview();
+    }
 
     // --- IN-APP VISUAL GUIDE SCREENSHOTS ---
     public BitmapImage? GuideImgControlCenter => LoadGuideScreenshot("01_control_center.png");
@@ -244,8 +524,17 @@ public sealed partial class MainViewModel
         _radeonMlEngine = new RadeonMlEngine(_profileService.ProfilesDirectory);
         RadeonGpu = _radeonBridge.DetectedGpu;
         RadeonTelemetry = _radeonBridge.ReadLiveTelemetry();
+        RadeonDriverReadback = _radeonBridge.ReadDriverReadback();
         RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu);
-        RadeonStatusText = RadeonGpu.CompatibilityNotice;
+        // Clamp initial sliders cleanly inside real ADLX VBIOS limits!
+        if (RadeonDriverReadback.IsAvailable)
+        {
+            RadeonProfile.VramClockMHz = Math.Clamp(RadeonProfile.VramClockMHz, RadeonDriverReadback.HwVramLo, RadeonDriverReadback.HwVramHi);
+            RadeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(RadeonProfile.CoreVoltageOrOffsetMv, RadeonDriverReadback.HwVoltageLo, RadeonDriverReadback.HwVoltageHi);
+            RadeonProfile.MaxCoreClockMHz = Math.Clamp(RadeonProfile.MaxCoreClockMHz, RadeonDriverReadback.HwMaxCoreLo, RadeonDriverReadback.HwMaxCoreHi);
+            RadeonProfile.PowerLimitPercent = Math.Clamp(RadeonProfile.PowerLimitPercent, RadeonDriverReadback.HwPowerLimitLo, RadeonDriverReadback.HwPowerLimitHi);
+        }
+        RadeonStatusText = RadeonDriverReadback.IsAvailable ? RadeonDriverReadback.Summary : RadeonGpu.CompatibilityNotice;
         AutoDetectSelectedGpuToolPath();
         RaiseRadeonProfileChanged();
 
@@ -301,6 +590,33 @@ public sealed partial class MainViewModel
         return opt?.OfficialDownloadUrl ?? "https://benchmark.unigine.com/superposition";
     }
 
+    public void SyncRadeonFromDriverLive()
+    {
+        if (_radeonBridge == null || !IsRadeonGpuSupported) return;
+        var rb = _radeonBridge.ReadDriverReadback();
+        RadeonDriverReadback = rb;
+        if (!rb.IsAvailable) return;
+
+        _radeonProfile.MinCoreClockMHz = rb.MinCoreClockMHz;
+        _radeonProfile.MaxCoreClockMHz = rb.MaxCoreClockMHz;
+        _radeonProfile.CoreVoltageOrOffsetMv = rb.CoreVoltageMv;
+        _radeonProfile.VramClockMHz = rb.VramClockMHz;
+        _radeonProfile.VramFastTiming = rb.VramFastTiming;
+        _radeonProfile.PowerLimitPercent = rb.PowerLimitPercent;
+        _radeonProfile.ZeroRpmEnabled = rb.ZeroRpmEnabled;
+        if (rb.FanCurvePoints.Count >= 5)
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                _radeonProfile.FanTempsC[i] = rb.FanCurvePoints[i].TempC;
+                _radeonProfile.FanSpeedsPct[i] = rb.FanCurvePoints[i].FanPercent;
+            }
+            _radeonProfile.MaxFanSpeedPercent = _radeonProfile.FanSpeedsPct[4];
+        }
+        RaiseRadeonProfileChanged();
+        RadeonStatusText = "✓ Slider sincronizzati dai valori LIVE letti dal driver AMD ADLX.";
+    }
+
     public SmuApplyResult ApplyRadeonProfileLive()
     {
         if (_radeonBridge == null || !IsRadeonGpuSupported)
@@ -308,6 +624,7 @@ public sealed partial class MainViewModel
             return new SmuApplyResult { Success = false, Message = "Nessuna GPU AMD Radeon RX 6000–9000 supportata." };
         }
         var res = _radeonBridge.ApplyProfileLive(RadeonProfile);
+        RadeonDriverReadback = _radeonBridge.LastDriverReadback;
         RadeonStatusText = res.Message;
         LastSmuActionBanner = res.Message;
         AppendLog($"[Radeon GPU Lab] {res.Message}");
@@ -321,6 +638,8 @@ public sealed partial class MainViewModel
             return new SmuApplyResult { Success = false, Message = "Nessuna GPU AMD supportata." };
         }
         var res = _radeonBridge.ResetGpuToStockLive();
+        RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+        if (RadeonDriverReadback.IsAvailable) SyncRadeonFromDriverLive();
         RadeonStatusText = res.Message;
         LastSmuActionBanner = res.Message;
         AppendLog($"[Radeon GPU Lab] {res.Message}");
@@ -480,9 +799,10 @@ public sealed partial class MainViewModel
 
     public void RefreshDramMlAndBiosPreview()
     {
-        if (SelectedDramPreset == null || _dramMlEngine == null) return;
-        DramMlPrediction = _dramMlEngine.Predict(SelectedDramPreset, MemoryTimings);
-        DramBiosSheetPreview = DramPresetLibrary.GenerateDramBiosSheet(SelectedDramPreset, Topology, DramStick);
+        if (_dramMlEngine == null) return;
+        var activeCfg = BuildActiveDramConfigPreset();
+        DramMlPrediction = _dramMlEngine.Predict(activeCfg, MemoryTimings);
+        DramBiosSheetPreview = DramPresetLibrary.GenerateDramBiosSheet(activeCfg, Topology, DramStick);
     }
 
     public void SelectAiCalibratedDramPreset()
@@ -493,7 +813,9 @@ public sealed partial class MainViewModel
         {
             DramPresets.Insert(0, aiPreset);
         }
+        HasManualDramEdits = false;
         SelectedDramPreset = aiPreset;
+        LoadManualEditorFromPreset(aiPreset, markEdited: false);
         LastSmuActionBanner = $"Preset DRAM AI calibrato caricato: {aiPreset.Name}";
         AppendLog($"[DRAM AI] Caricato preset calibrato: {aiPreset.CompactSummary}");
     }
@@ -517,9 +839,9 @@ public sealed partial class MainViewModel
             LastSmuActionBanner = res.Summary;
             AppendLog($"[DRAM OC Lab] {res.Summary}");
 
-            if (SelectedDramPreset != null && _dramMlEngine != null)
+            if (_dramMlEngine != null)
             {
-                _dramMlEngine.ObserveStabilityTest(SelectedDramPreset, res);
+                _dramMlEngine.ObserveStabilityTest(BuildActiveDramConfigPreset(), res);
                 RefreshDramMlAndBiosPreview();
             }
         }
@@ -537,8 +859,8 @@ public sealed partial class MainViewModel
 
     public void ExportDramProfileJson(string path)
     {
-        if (SelectedDramPreset == null) return;
-        File.WriteAllText(path, JsonSerializer.Serialize(SelectedDramPreset, new JsonSerializerOptions { WriteIndented = true }));
+        var activeCfg = BuildActiveDramConfigPreset();
+        File.WriteAllText(path, JsonSerializer.Serialize(activeCfg, new JsonSerializerOptions { WriteIndented = true }));
         LastSmuActionBanner = $"Profilo DRAM salvato in {Path.GetFileName(path)}";
         AppendLog($"[DRAM OC Lab] Profilo esportato: {path}");
     }
@@ -595,13 +917,15 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(RadeonPowerLimitPct));
         OnPropertyChanged(nameof(RadeonZeroRpm));
         OnPropertyChanged(nameof(RadeonMaxFanPct));
-        RefreshRadeonXmlPreview();
+        OnPropertyChanged(nameof(RadeonCustomFanCurveEnabled));
+        OnPropertyChanged(nameof(RadeonSliderMinCoreHi));
+        RaiseFanCurvePropsChanged();
     }
 
     private void TickRadeonTelemetry()
     {
         _radeonTickCounter++;
-        if (_radeonBridge != null && IsRadeonGpuSupported && (IsRadeonGpuView || _radeonTickCounter % 5 == 0))
+        if (_radeonBridge != null && IsRadeonGpuSupported && (IsRadeonGpuView || GamingOverlayEnabled || _radeonTickCounter % 5 == 0))
         {
             RadeonTelemetry = _radeonBridge.ReadLiveTelemetry();
         }

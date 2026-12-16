@@ -23,6 +23,10 @@ public sealed class RadeonGpuBridge : IDisposable
     private IntPtr _adlContext = IntPtr.Zero;
     private int _primaryAdapterIndex = -1;
     private int _adapterCount;
+    private AdlxGpuController? _adlx;
+
+    public RadeonDriverReadback LastDriverReadback { get; private set; } = new();
+    public bool IsAdlxAvailable => _adlx?.IsAvailable == true;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr AdlMainMallocCallback(int size);
@@ -113,7 +117,36 @@ public sealed class RadeonGpuBridge : IDisposable
         if (DetectedGpu.Safety.IsSupported)
         {
             TryInitializeAdl();
+            _adlx = new AdlxGpuController(DetectedGpu.AdapterName);
+            if (_adlx.IsAvailable)
+            {
+                LastDriverReadback = _adlx.ReadDriverState();
+                DetectedGpu = new RadeonGpuInfo
+                {
+                    AdapterName = DetectedGpu.AdapterName,
+                    PnpDeviceId = DetectedGpu.PnpDeviceId,
+                    VendorName = DetectedGpu.VendorName,
+                    PciDeviceId = DetectedGpu.PciDeviceId,
+                    VramTotalGB = DetectedGpu.VramTotalGB,
+                    DriverVersion = DetectedGpu.DriverVersion,
+                    IsAdlAvailable = DetectedGpu.IsAdlAvailable || true,
+                    IsResizableBarLikely = DetectedGpu.IsResizableBarLikely,
+                    Generation = DetectedGpu.Generation,
+                    Safety = DetectedGpu.Safety,
+                    CompatibilityNotice = DetectedGpu.CompatibilityNotice + " • AMD ADLX Live Tuning pronto!"
+                };
+            }
         }
+    }
+
+    public RadeonDriverReadback ReadDriverReadback()
+    {
+        if (_adlx != null && _adlx.IsAvailable)
+        {
+            LastDriverReadback = _adlx.ReadDriverState();
+            return LastDriverReadback;
+        }
+        return LastDriverReadback;
     }
 
     public static RadeonGpuInfo ClassifyGpu(string adapterName, string pnpDeviceId, double vramGB = 0, string driverVersion = "-")
@@ -418,6 +451,16 @@ public sealed class RadeonGpuBridge : IDisposable
         int vram = Math.Clamp(profile.VramClockMHz, 1000, env.HardMaxVramClockMHz);
         int pwr = Math.Clamp(profile.PowerLimitPercent, env.MinPowerLimitPct, env.MaxPowerLimitPct);
 
+        int[] temps = profile.FanTempsC is { Length: >= 5 } ? (int[])profile.FanTempsC.Clone() : new[] { 35, 50, 65, 78, 88 };
+        int[] speeds = profile.FanSpeedsPct is { Length: >= 5 } ? (int[])profile.FanSpeedsPct.Clone() : new[] { 28, 38, 52, 68, 82 };
+        for (int i = 0; i < 5; i++)
+        {
+            temps[i] = Math.Clamp(temps[i], 25 + i, 96 + i);
+            if (i > 0 && temps[i] <= temps[i - 1]) temps[i] = Math.Min(100, temps[i - 1] + 2);
+            speeds[i] = Math.Clamp(speeds[i], 20, 100);
+            if (i > 0 && speeds[i] < speeds[i - 1]) speeds[i] = speeds[i - 1];
+        }
+
         return new RadeonTuningProfile
         {
             Name = profile.Name,
@@ -428,7 +471,10 @@ public sealed class RadeonGpuBridge : IDisposable
             VramFastTiming = profile.VramFastTiming,
             PowerLimitPercent = pwr,
             ZeroRpmEnabled = profile.ZeroRpmEnabled,
-            MaxFanSpeedPercent = Math.Clamp(profile.MaxFanSpeedPercent, 35, 100),
+            MaxFanSpeedPercent = Math.Clamp(speeds[4], 35, 100),
+            CustomFanCurveEnabled = profile.CustomFanCurveEnabled,
+            FanTempsC = temps,
+            FanSpeedsPct = speeds,
             UpdatedAtUtc = DateTime.UtcNow
         };
     }
@@ -515,6 +561,15 @@ public sealed class RadeonGpuBridge : IDisposable
         }
 
         var safe = ClampProfile(profile, DetectedGpu.Safety);
+
+        // PRIMARY ENGINE (v5.1.4): Official AMD ADLX (amdadlx64.dll) — verified live with fresh driver readback!
+        if (_adlx != null && _adlx.IsAvailable)
+        {
+            var (adlxRes, rb) = _adlx.ApplyProfileLive(safe, DetectedGpu.Safety);
+            LastDriverReadback = rb;
+            return adlxRes;
+        }
+
         if (_adlContext == IntPtr.Zero || _adlOd8Set == null || _primaryAdapterIndex < 0)
         {
             return new SmuApplyResult
@@ -638,10 +693,20 @@ public sealed class RadeonGpuBridge : IDisposable
     /// </summary>
     public SmuApplyResult ResetGpuToStockLive()
     {
-        if (!DetectedGpu.Safety.IsSupported || _adlContext == IntPtr.Zero || _primaryAdapterIndex < 0)
+        if (!DetectedGpu.Safety.IsSupported)
         {
             return new SmuApplyResult { Success = true, SimulatedOnly = true, Message = "Impostazioni GPU ripristinate ai valori Stock." };
         }
+
+        // PRIMARY ENGINE (v5.1.4): Official AMD ADLX Factory Reset + Readback!
+        if (_adlx != null && _adlx.IsAvailable)
+        {
+            var (adlxRes, rb) = _adlx.ResetToFactoryLive();
+            LastDriverReadback = rb;
+            return adlxRes;
+        }
+
+        if (_adlContext == IntPtr.Zero || _primaryAdapterIndex < 0)
 
         try
         {
@@ -682,7 +747,7 @@ public sealed class RadeonGpuBridge : IDisposable
         var safe = ClampProfile(profile, gpu.Safety);
         var sb = new StringBuilder();
         sb.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-        sb.AppendLine($"<!-- Generated by RyzenTuner v5.1.0 © Hypekagest for {gpu.AdapterName} ({gpu.Safety.ArchitectureLabel}) -->");
+        sb.AppendLine($"<!-- Generated by RyzenTuner v5.1.4 © Hypekagest for {gpu.AdapterName} ({gpu.Safety.ArchitectureLabel}) -->");
         sb.AppendLine("<GPU>");
         sb.AppendLine($"  <ASIC Name=\"{System.Security.SecurityElement.Escape(gpu.AdapterName)}\" Architecture=\"{gpu.Generation}\">");
         sb.AppendLine("    <FEATURE ID=\"100\" Enabled=\"True\">"); // GPU Core Tuning
@@ -763,6 +828,8 @@ public sealed class RadeonGpuBridge : IDisposable
 
     public void Dispose()
     {
+        try { _adlx?.Dispose(); } catch { }
+        _adlx = null;
         if (_adlContext != IntPtr.Zero && _adlDestroy != null)
         {
             try { _adlDestroy(_adlContext); } catch { }

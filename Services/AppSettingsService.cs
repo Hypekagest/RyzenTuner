@@ -20,6 +20,7 @@ public sealed class AppSettings
     public bool AppAwareSwitcherEnabled { get; set; }
     public bool X3dSmartParkingEnabled { get; set; }
     public bool GamingOverlayEnabled { get; set; }
+    public Models.HudOverlaySettings HudSettings { get; set; } = new();
     public List<Models.AppProfileRule> CustomAppRules { get; set; } = new();
 }
 

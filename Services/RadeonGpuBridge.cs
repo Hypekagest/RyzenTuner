@@ -349,14 +349,32 @@ public sealed class RadeonGpuBridge : IDisposable
 
     public RadeonGpuLiveTelemetry ReadLiveTelemetry()
     {
-        if (!DetectedGpu.Safety.IsSupported || _adlContext == IntPtr.Zero || _adlQueryPmLog == null || _primaryAdapterIndex < 0)
+        if (!DetectedGpu.Safety.IsSupported)
         {
             return new RadeonGpuLiveTelemetry
             {
                 IsLiveData = false,
-                ThermalPasteHealth = DetectedGpu.Safety.IsSupported ? "Driver Adrenalin ADL non attivo" : "GPU non RX 6000–9000",
+                ThermalPasteHealth = "GPU non RX 6000–9000",
                 ThermalPasteColorHex = "#98A2B3",
-                SourceLabel = DetectedGpu.Safety.IsSupported ? "Adrenalin XML / Safe Mode" : "Esclusa (Solo RX 6000–9000)"
+                SourceLabel = "Esclusa (Solo RX 6000–9000)"
+            };
+        }
+
+        // PRIMARY TELEMETRY ENGINE (v5.1.5): AMD ADLX GetCurrentGPUMetrics (reads real TBP/GPUPower W, Voltage mV, Fan RPM, VRAM MHz!)
+        var adlxTel = _adlx?.ReadLiveGpuMetrics(LastDriverReadback.ZeroRpmEnabled);
+        if (adlxTel != null && adlxTel.IsLiveData)
+        {
+            return adlxTel;
+        }
+
+        if (_adlContext == IntPtr.Zero || _adlQueryPmLog == null || _primaryAdapterIndex < 0)
+        {
+            return new RadeonGpuLiveTelemetry
+            {
+                IsLiveData = false,
+                ThermalPasteHealth = "Driver Adrenalin ADLX/ADL non attivo",
+                ThermalPasteColorHex = "#98A2B3",
+                SourceLabel = "Adrenalin XML / Safe Mode"
             };
         }
 

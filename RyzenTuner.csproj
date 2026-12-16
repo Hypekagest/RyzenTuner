@@ -11,7 +11,7 @@
     <RootNamespace>RyzenTuner</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>5.1.4</Version>
+    <Version>5.1.5</Version>
     <Authors>Hypekagest</Authors>
     <Company>Hypekagest</Company>
     <Product>RyzenTuner by Hypekagest</Product>
@@ -29,6 +29,11 @@
   <Target Name="BuildSmuHost" AfterTargets="Build">
     <Exec Command="&quot;$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319\csc.exe&quot; /nologo /target:exe /platform:x64 /optimize+ /out:&quot;$(TargetDir)RyzenTuner.SmuHost.exe&quot; &quot;$(MSBuildProjectDirectory)\SmuHost\Program.cs&quot;" />
     <Copy SourceFiles="$(MSBuildProjectDirectory)\SmuHost\RyzenTuner.SmuHost.exe.config" DestinationFiles="$(TargetDir)RyzenTuner.SmuHost.exe.config" OverwriteReadOnlyFiles="true" />
+  </Target>
+
+  <Target Name="CopySmuHostOnPublish" AfterTargets="Publish">
+    <Copy SourceFiles="$(TargetDir)RyzenTuner.SmuHost.exe" DestinationFiles="$(PublishDir)RyzenTuner.SmuHost.exe" OverwriteReadOnlyFiles="true" Condition="Exists('$(TargetDir)RyzenTuner.SmuHost.exe')" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\SmuHost\RyzenTuner.SmuHost.exe.config" DestinationFiles="$(PublishDir)RyzenTuner.SmuHost.exe.config" OverwriteReadOnlyFiles="true" />
   </Target>
 
 </Project>

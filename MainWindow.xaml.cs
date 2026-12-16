@@ -904,6 +904,35 @@ public partial class MainWindow : Window
         }
     }
 
+    private void GuideImage_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is not Border b || b.Child is not Image img || img.Source == null) return;
+        var viewer = new Window
+        {
+            Title = "RyzenTuner — Anteprima Screenshot (Clicca o premi ESC per chiudere)",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            WindowState = WindowState.Maximized,
+            Background = new SolidColorBrush(Color.FromRgb(12, 14, 18)),
+            WindowStyle = WindowStyle.SingleBorderWindow,
+            Content = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = new Image
+                {
+                    Source = img.Source,
+                    Stretch = Stretch.Uniform,
+                    Margin = new Thickness(18)
+                }
+            }
+        };
+        RenderOptions.SetBitmapScalingMode(viewer, BitmapScalingMode.HighQuality);
+        viewer.KeyDown += (_, ke) => { if (ke.Key == System.Windows.Input.Key.Escape) viewer.Close(); };
+        viewer.MouseLeftButtonUp += (_, _) => viewer.Close();
+        viewer.ShowDialog();
+    }
+
     private void UnlockDramLab_Click(object sender, RoutedEventArgs e) => _vm.UnlockDramLab();
     private void LockDramLab_Click(object sender, RoutedEventArgs e) => _vm.LockDramLab();
     private void DetectRamSpd_Click(object sender, RoutedEventArgs e) => _vm.DetectPhysicalRamStickAndRecommendPreset(autoSelectPreset: true);

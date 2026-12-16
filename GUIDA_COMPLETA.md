@@ -87,7 +87,7 @@ In alto, in ogni schermata, hai sempre sotto controllo i parametri vitali del pr
 - **Hybrid OC (ON / OFF 1-Click):** quando è su **ON**, mantiene PBO2 + CO in gaming (**P1**) per avere il massimo boost single-core, e quando il carico supera la soglia (es. rendering/export video) passa automaticamente a **P2** (All-Core OC efficiente). Se la temperatura supera il limite o compare un errore WHEA, il Watchdog ripristina subito P1/Stock.
 - **Auto-Tuner All-Core OC:** parte da una frequenza sicura e sale a step selezionabili di **25 MHz** o **50 MHz** finché non rileva instabilità (o intervento del **Pre-Crash Guard stile Phoenix**), poi torna indietro di **-25 MHz** ed esegue una **doppia verifica 2/2 consecutiva** prima di salvare.
 - **Crea Profilo Gaming OC Auto:** preserva i tuoi CO già certificati dall'Auto-Tuner CO (non li resetta!), testa l'overclock effettivo fino al massimo stabile con doppia verifica 2/2 e aggiorna coerentemente `ALL (GAME)`, `1T-4T`, `5T-8T`, `9T-16T` e `ALL (AVX2)`.
-- **Checkpoint Anti-Crash Atomico:** prima di ogni step, RyzenTuner salva su disco l'ultimo step stabile e quello in prova. Se il PC dovesse riavviarsi durante un test spinto, al riavvio l'app recupera automaticamente tutti i progressi e ti chiede se riprendere direttamente la verifica 2/2 da `-25 MHz` sotto il punto di crash.
+- **Checkpoint Anti-Crash Automatico:** prima di ogni step, RyzenTuner salva su disco l'ultimo step stabile e quello in prova. Se il PC dovesse riavviarsi durante un test spinto, al riavvio l'app recupera automaticamente tutti i progressi e ti chiede se riprendere direttamente la verifica 2/2 da `-25 MHz` sotto il punto di crash.
 
 ---
 

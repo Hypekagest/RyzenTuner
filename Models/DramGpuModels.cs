@@ -168,6 +168,9 @@ public sealed class RadeonGpuLiveTelemetry
     public double BoardPowerWatts { get; init; }
     public int FanRpm { get; init; }
     public int FanPercent { get; init; }
+    public string FanRpmDisplay => FanRpm > 0
+        ? $"{FanRpm} RPM"
+        : (SourceLabel.Contains("Zero-RPM", StringComparison.OrdinalIgnoreCase) ? "0 RPM (Zero-RPM)" : "0 RPM");
     public int GpuLoadPercent { get; init; }
     public string ThermalPasteHealth { get; init; } = "N/D";
     public string ThermalPasteColorHex { get; init; } = "#98A2B3";

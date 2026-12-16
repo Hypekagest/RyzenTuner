@@ -17,6 +17,7 @@ public sealed class AdlxGpuController : IDisposable
     private IntPtr _system = IntPtr.Zero;
     private IntPtr _gpu = IntPtr.Zero;
     private IntPtr _tuningSvc = IntPtr.Zero;
+    private IntPtr _perfSvc = IntPtr.Zero;
     private FnTerminate? _terminate;
     private readonly object _sync = new();
 
@@ -72,6 +73,9 @@ public sealed class AdlxGpuController : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int FnGetInt(IntPtr pThis, out int val);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int FnGetDouble(IntPtr pThis, out double val);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int FnSetInt(IntPtr pThis, int val);
@@ -200,6 +204,9 @@ public sealed class AdlxGpuController : IDisposable
                     SafeRelease(ref _gpu);
                     _tuningSvc = IntPtr.Zero;
                 }
+
+                // IADLXSystemVtbl[9] = GetPerformanceMonitoringServices (for real live TBP/Power, Voltage, Fan RPM, Clocks, Temps!)
+                V<FnGetOutPtr>(_system, 9)(_system, out _perfSvc);
             }
             catch
             {
@@ -561,8 +568,70 @@ public sealed class AdlxGpuController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reads real-time live GPU sensors directly from AMD ADLX IADLXPerformanceMonitoringServices::GetCurrentGPUMetrics.
+    /// Verified live on RX 6900 XT (fixes 0W TBP, 0 mV voltage, and fan RPM on modern Adrenalin drivers!).
+    /// </summary>
+    public RadeonGpuLiveTelemetry? ReadLiveGpuMetrics(bool zeroRpmEnabled = false)
+    {
+        lock (_sync)
+        {
+            if (_perfSvc == IntPtr.Zero || _gpu == IntPtr.Zero) return null;
+
+            IntPtr pMet = IntPtr.Zero;
+            try
+            {
+                // IADLXPerformanceMonitoringServicesVtbl[18] = GetCurrentGPUMetrics
+                if (V<FnGpuGetOutPtr>(_perfSvc, 18)(_perfSvc, _gpu, out pMet) != 0 || pMet == IntPtr.Zero)
+                    return null;
+
+                int rUsage = V<FnGetDouble>(pMet, 4)(pMet, out double usage);
+                int rClk = V<FnGetInt>(pMet, 5)(pMet, out int gfxClk);
+                int rVram = V<FnGetInt>(pMet, 6)(pMet, out int vramClk);
+                int rEdge = V<FnGetDouble>(pMet, 7)(pMet, out double edge);
+                int rHot = V<FnGetDouble>(pMet, 8)(pMet, out double hot);
+                int rPwr = V<FnGetDouble>(pMet, 9)(pMet, out double gpuPwr);
+                int rTbp = V<FnGetDouble>(pMet, 10)(pMet, out double tbp);
+                int rFan = V<FnGetInt>(pMet, 11)(pMet, out int fanRpm);
+                int rVolt = V<FnGetInt>(pMet, 13)(pMet, out int voltMv);
+
+                double powerW = (rTbp == 0 && tbp > 0.1) ? tbp : (rPwr == 0 && gpuPwr >= 0 ? gpuPwr : 0);
+                double edgeC = rEdge == 0 ? edge : 0;
+                double hotC = (rHot == 0 && hot > 10) ? hot : edgeC;
+                double delta = (hotC > 10 && edgeC > 10) ? Math.Max(0, hotC - edgeC) : 0;
+                var (pasteText, pasteHex) = RadeonGpuBridge.EvaluateThermalPasteHealth(delta, hotC);
+
+                return new RadeonGpuLiveTelemetry
+                {
+                    IsLiveData = true,
+                    CoreClockMHz = rClk == 0 ? Math.Max(0, gfxClk) : 0,
+                    MemoryClockMHz = rVram == 0 ? Math.Max(0, vramClk) : 0,
+                    CoreVoltageMv = rVolt == 0 ? Math.Max(0, voltMv) : 0,
+                    EdgeTempC = edgeC,
+                    HotspotTempC = hotC,
+                    BoardPowerWatts = Math.Round(powerW, 1),
+                    FanRpm = rFan == 0 ? Math.Max(0, fanRpm) : 0,
+                    FanPercent = 0,
+                    GpuLoadPercent = rUsage == 0 ? Math.Clamp((int)Math.Round(usage), 0, 100) : 0,
+                    ThermalPasteHealth = pasteText,
+                    ThermalPasteColorHex = pasteHex,
+                    SourceLabel = (rFan == 0 && fanRpm == 0 && zeroRpmEnabled) ? "AMD ADLX Live (Zero-RPM)" : "AMD ADLX Live"
+                };
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                SafeRelease(ref pMet);
+            }
+        }
+    }
+
     private void CleanupLocked()
     {
+        SafeRelease(ref _perfSvc);
         SafeRelease(ref _tuningSvc);
         SafeRelease(ref _gpu);
         _system = IntPtr.Zero;

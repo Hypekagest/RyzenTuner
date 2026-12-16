@@ -484,6 +484,7 @@ public sealed partial class MainViewModel
     public BitmapImage? GuideImgEnthusiast => LoadGuideScreenshot("08b_enthusiast_lab.png");
     public BitmapImage? GuideImgDramLab => LoadGuideScreenshot("10_dram_oc_lab.png");
     public BitmapImage? GuideImgRadeonLab => LoadGuideScreenshot("11_radeon_gpu_lab.png");
+    public BitmapImage? GuideImgHudSettings => LoadGuideScreenshot("12_impostazioni_hud.png");
 
     private static BitmapImage? LoadGuideScreenshot(string fileName)
     {
@@ -503,7 +504,7 @@ public sealed partial class MainViewModel
             bmp.BeginInit();
             bmp.CacheOption = BitmapCacheOption.OnLoad;
             bmp.UriSource = new Uri(Path.GetFullPath(found), UriKind.Absolute);
-            bmp.DecodePixelWidth = 1040;
+            bmp.DecodePixelWidth = 1340;
             bmp.EndInit();
             bmp.Freeze();
             return bmp;

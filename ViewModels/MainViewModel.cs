@@ -637,7 +637,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v4.6.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v4.6.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -744,7 +744,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             targetManualFreqMHz: ActiveManualFreqMHz,
             targetManualVoltV: ActiveManualVoltageV,
             activeMode: ActiveMode,
-            safety: Safety);
+            safety: Safety,
+            smuLiveReady: _smuBridge.LiveSmuWriteReady);
 
         // Tick Hybrid OC Watchdog if enabled
         if (HybridOcEnabled && SelectedProfile != null)
@@ -1433,7 +1434,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.6.0",
+            AppVersion = "4.6.1",
             TimestampUtc = DateTime.UtcNow
         };
     }

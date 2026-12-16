@@ -84,7 +84,8 @@ public sealed class ProTelemetryAnalyzer
         int targetManualFreqMHz,
         double targetManualVoltV,
         OperatingMode activeMode,
-        RyzenSafetyEnvelope safety)
+        RyzenSafetyEnvelope safety,
+        bool smuLiveReady = false)
     {
         if (peakClockMHz > _sessionPeakClockMHz) _sessionPeakClockMHz = peakClockMHz;
 
@@ -136,7 +137,7 @@ public sealed class ProTelemetryAnalyzer
             vrmImpedanceMohm = Math.Round(vdroopMv / sensors.TdcAmps.Value, 2);
         }
 
-        string llcGrade = !hasVdroopSensor ? "Richiede PawnIO"
+        string llcGrade = !hasVdroopSensor ? (smuLiveReady ? "Sensore SVI2 N/D" : "Richiede PawnIO")
             : _peakVdroopMv <= 15.0 ? "LLC Aggressivo"
             : _peakVdroopMv <= 40.0 ? "LLC Ottimale"
             : _peakVdroopMv <= 65.0 ? "Moderato (Alza LLC)"
@@ -151,7 +152,7 @@ public sealed class ProTelemetryAnalyzer
         string vdroopDisplay = hasVdroopSensor ? $"-{vdroopMv:F0} mV" : "N/D";
         string vdroopSub = hasVdroopSensor
             ? $"Picco: -{_peakVdroopMv:F0} mV • {llcGrade}{impText} ({vdroopSource})"
-            : "Attiva PawnIO per Vdroop SVI2";
+            : (smuLiveReady ? "SMU attivo — in attesa lettura SVI2" : "Attiva PawnIO per Vdroop SVI2");
 
         // 3. Ryzen Clock Stretching Index (%)
         double stretchPct = 0;
@@ -242,7 +243,7 @@ public sealed class ProTelemetryAnalyzer
 
         // 6. VSoC & Infinity Fabric (FCLK / UCLK / MCLK 1:1 Sync)
         string vsocDisp = "N/D";
-        string vsocSub = "Richiede SMU Live";
+        string vsocSub = smuLiveReady ? "SMU attivo — sensore non esposto" : "Richiede SMU Live";
         string vsocColor = "#56C2D6";
         if (sensors.VsocVolts.HasValue || sensors.FclkMHz.HasValue)
         {

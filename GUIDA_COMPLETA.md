@@ -1,4 +1,4 @@
-# 📖 RyzenTuner v5.0.1 — Guida Completa Illustrata
+# 📖 RyzenTuner v5.1.0 — Guida Completa Illustrata
 
 > **Autore:** Hypekagest © 2026 — Tutti i diritti riservati. Vietata la distribuzione senza consenso.  
 > **Compatibilità:** AMD Ryzen 3000 (Zen 2), 5000 (Zen 3), 7000 (Zen 4), 8000G, 9000 (Zen 5) e serie X3D — **100% Zero-WinRing0** (driver Microsoft-firmato **PawnIO**).
@@ -176,7 +176,33 @@ Ecco a cosa serve ogni modulo dell'Enthusiast Lab:
 
 ---
 
-## 10. Guida Integrata & Percorso Consigliato Passo-Passo
+## 10. DRAM OC Lab — Overclock RAM, Timing, XMP / EXPO & Machine Learning
+
+![DRAM OC Lab](docs/screenshots/10_dram_oc_lab.png)
+
+- **Sezione separata con Disclaimer dedicato:** supporta piattaforme **DDR4 (AM4, in `MHz`)** e **DDR5 (AM5, in `MT/s`)**.
+- **Preset Web / Community + XMP / EXPO integrati:**
+  - *DDR4:* XMP/DOCP Safe Sub-Timings, Samsung B-Die 3600/3800 CL14, SK Hynix CJR 3600 CL16, SK Hynix DJR 3800 CL16, Micron Rev.E/B 3800 CL16.
+  - *DDR5:* AMD EXPO 6000 CL30 1:1, **Buildzoid Easy Timings (SK Hynix A-Die tRFC 416 / tREFI 50000 & M-Die tRFC 496)**, A-Die 6200 CL28 Competitive, Samsung B-Die DDR5, Micron Safe.
+- **DRAM AI (Online SGD ML):** calcola stabilità stimata %, guadagno in latenza (`-ns`) e `+1% Low FPS`, proponendo una variante calibrata e apprendendo dai tuoi test locali.
+- **Test Stabilità & Benchmark Banda/Latenza (128 MB fuori L3):** misura Read/Write/Copy GB/s, latenza reale pointer-chasing (`ns`) e verifica walking-bit anti-errori + export **Scheda BIOS `.txt`** e **`.json`**.
+
+---
+
+## 11. AMD Radeon GPU Lab — Esclusivo RX 6000 / 7000 / 9000 (RDNA 2 / 3 / 4)
+
+![AMD Radeon GPU Lab](docs/screenshots/11_radeon_gpu_lab.png)
+
+- **Supporto rigorosamente limitato a:** **AMD Radeon RX 6000 (RDNA 2)**, **RX 7000 (RDNA 3)** e **RX 9000 (RDNA 4: RX 9060 / 9070 / 9070 XT)**. Schede NVIDIA, Intel o AMD precedenti non vengono toccate.
+- **Funzioni Cutting-Edge:**
+  - Telemetria live **AMD ADL Overdrive8** (`atiadlxx.dll`, Zero-WinRing0).
+  - **Monitor Salute Pasta Termica (`Hotspot ΔT = Hotspot − Edge`):** avvisa se `ΔT > 25 °C` (possibile pump-out).
+  - **RDNA AI Sweet-Spot & Rilevatore Regressione VRAM ECC:** calibra Undervolt (`mV` su RDNA 2/3, `-mV` offset su RDNA 4), Min/Max Clock, **VRAM Fast Timing**, Power Limit e Zero-RPM.
+  - **Export Profilo AMD Adrenalin Edition (`.xml`):** importabile in 1 click in *AMD Software: Adrenalin → Prestazioni → Ottimizzazione*.
+
+---
+
+## 12. Guida Integrata & Percorso Consigliato Passo-Passo
 
 ![Guida Completa Integrata](docs/screenshots/09_guida_completa.png)
 

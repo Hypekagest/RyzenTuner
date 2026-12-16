@@ -14,6 +14,8 @@ public sealed class AppSettings
     public bool CloudFleetOptIn { get; set; } = true;
     public string CloudCollectorUrl { get; set; } = string.Empty;
     public bool EnthusiastLabDisclaimerAccepted { get; set; }
+    public bool DramLabDisclaimerAccepted { get; set; }
+    public bool RadeonLabDisclaimerAccepted { get; set; }
     public bool IpcClockStretchGuardEnabled { get; set; } = true;
     public bool AppAwareSwitcherEnabled { get; set; }
     public bool X3dSmartParkingEnabled { get; set; }

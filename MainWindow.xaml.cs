@@ -760,4 +760,97 @@ public partial class MainWindow : Window
         var res = _vm.ApplyIgpuTuningLive();
         MessageBox.Show(res.Message, "iGPU Radeon Tuner", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
+
+    // =========================================================================
+    // v5.1.0 — DRAM OC LAB, AMD RADEON GPU LAB & HTML GUIDE HANDLERS
+    // =========================================================================
+
+    private void OpenHtmlGuide_Click(object sender, RoutedEventArgs e)
+    {
+        string[] candidates =
+        {
+            System.IO.Path.Combine(AppContext.BaseDirectory, "GUIDA_COMPLETA.html"),
+            System.IO.Path.Combine(AppContext.BaseDirectory, "..", "GUIDA_COMPLETA.html"),
+            @"f:\src\RyzenTuner\GUIDA_COMPLETA.html"
+        };
+        string? htmlPath = candidates.FirstOrDefault(File.Exists);
+        if (htmlPath != null)
+        {
+            try { Process.Start(new ProcessStartInfo { FileName = System.IO.Path.GetFullPath(htmlPath), UseShellExecute = true }); }
+            catch { }
+        }
+        else
+        {
+            MessageBox.Show("GUIDA_COMPLETA.html non trovato nella cartella del programma.", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void UnlockDramLab_Click(object sender, RoutedEventArgs e) => _vm.UnlockDramLab();
+    private void LockDramLab_Click(object sender, RoutedEventArgs e) => _vm.LockDramLab();
+    private void ApplyDramAiPreset_Click(object sender, RoutedEventArgs e) => _vm.SelectAiCalibratedDramPreset();
+
+    private void CopyDramBiosSheet_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(_vm.DramBiosSheetPreview))
+        {
+            Clipboard.SetText(_vm.DramBiosSheetPreview);
+            MessageBox.Show("Scheda DRAM BIOS copiata negli appunti!", "DRAM OC Lab", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void ExportDramBiosSheet_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Scheda BIOS DRAM",
+            Filter = "File di testo (*.txt)|*.txt",
+            FileName = $"RyzenTuner_DRAM_BIOS_{DateTime.Now:yyyyMMdd_HHmm}.txt"
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            File.WriteAllText(dialog.FileName, _vm.DramBiosSheetPreview);
+            MessageBox.Show($"Scheda DRAM BIOS salvata in:\n{dialog.FileName}", "DRAM OC Lab", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void ExportDramJson_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Profilo DRAM (.json)",
+            Filter = "Profilo JSON (*.json)|*.json",
+            FileName = $"RyzenTuner_DRAM_{DateTime.Now:yyyyMMdd_HHmm}.json"
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            _vm.ExportDramProfileJson(dialog.FileName);
+            MessageBox.Show($"Profilo DRAM salvato in:\n{dialog.FileName}", "DRAM OC Lab", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private async void RunDramTest_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.RunDramStabilityTestAsync();
+    }
+
+    private void UnlockRadeonLab_Click(object sender, RoutedEventArgs e) => _vm.UnlockRadeonLab();
+    private void LockRadeonLab_Click(object sender, RoutedEventArgs e) => _vm.LockRadeonLab();
+    private void ApplyRadeonAiSweetSpot_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonAiSweetSpot();
+    private void MarkRadeonStable_Click(object sender, RoutedEventArgs e) => _vm.RecordRadeonStabilityOutcome(true);
+    private void MarkRadeonUnstable_Click(object sender, RoutedEventArgs e) => _vm.RecordRadeonStabilityOutcome(false);
+
+    private void ExportRadeonXml_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Profilo AMD Software: Adrenalin Edition (.xml)",
+            Filter = "Profilo Adrenalin XML (*.xml)|*.xml",
+            FileName = $"RyzenTuner_Radeon_Adrenalin_{DateTime.Now:yyyyMMdd_HHmm}.xml"
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            _vm.ExportRadeonAdrenalinXml(dialog.FileName);
+            MessageBox.Show($"Profilo AMD Adrenalin salvato in:\n{dialog.FileName}\n\nImportalo in AMD Software: Adrenalin → Prestazioni → Ottimizzazione → Importa Profilo.", "Radeon GPU Lab", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
 }

@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v5.0.1 © Hypekagest — RyzenPilot AI &amp; Enthusiast Lab"
+        Title="RyzenTuner v5.1.0 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v5.0.1 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v5.1.0 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource CaptionButton}" Click="WindowMinimize_Click" ToolTip="Riduci a icona">
@@ -75,7 +75,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v5.0.1 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v5.1.0 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -102,6 +102,8 @@
                     <RadioButton Content="🛡  PawnIO, Power &amp; WHEA" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsSystemView, Mode=OneWay}" Tag="5" Checked="NavItem_Checked" />
                     <RadioButton Content="🧠  RyzenPilot AI &amp; Cloud" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAiCloudView, Mode=OneWay}" Tag="7" Checked="NavItem_Checked" />
                     <RadioButton Content="🧪  Enthusiast Lab (PRO)" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsEnthusiastView, Mode=OneWay}" Tag="8" Checked="NavItem_Checked" Foreground="#E5A93C" />
+                    <RadioButton Content="🧬  DRAM OC Lab" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsDramOcView, Mode=OneWay}" Tag="10" Checked="NavItem_Checked" Foreground="#43C481" />
+                    <RadioButton Content="🎮  Radeon GPU Lab" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsRadeonGpuView, Mode=OneWay}" Tag="11" Checked="NavItem_Checked" Foreground="#E05D66" />
                     <RadioButton Content="📖  Guida Completa" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsGuideView, Mode=OneWay}" Tag="9" Checked="NavItem_Checked" Foreground="#56C2D6" />
                     <RadioButton Content="©   Hypekagest" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAboutView, Mode=OneWay}" Tag="6" Checked="NavItem_Checked" />
                 </StackPanel>
@@ -1438,71 +1440,316 @@
             </Grid>
 
             <!-- ========================================================= -->
-            <!-- VIEW 9: GUIDA COMPLETA INTEGRATA (MANUALE SEZIONI)        -->
+            <!-- VIEW 9: GUIDA COMPLETA INTEGRATA CON SCREENSHOT REALI     -->
             <!-- ========================================================= -->
             <Grid Grid.Row="2" Visibility="{Binding IsGuideView, Converter={StaticResource BoolToVis}}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,0,6,8">
                         <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6" Margin="0,0,0,10">
-                            <StackPanel>
-                                <TextBlock Text="📖  GUIDA COMPLETA RYZENTUNER v5.0.1 — A COSA SERVE OGNI SEZIONE" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
-                                <TextBlock TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="{StaticResource TextSecondary}">
-                                    RyzenTuner adatta automaticamente i comandi alla tua CPU (Ryzen 3000/5000/7000/9000 e X3D), mantenendo sempre attivi i limiti rigidi di sicurezza RyzenSafetyEnvelope e usando esclusivamente il driver Microsoft-firmato PawnIO (Zero-WinRing0).
-                                    Per il manuale illustrato con gli screenshot di ogni schermata, apri anche il file GUIDA_COMPLETA.md incluso nella cartella del programma.
-                                </TextBlock>
-                            </StackPanel>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="🌐 Apri Guida Illustrata (Browser)" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="14,0,0,0" Click="OpenHtmlGuide_Click" />
+                                <StackPanel>
+                                    <TextBlock Text="📖  GUIDA COMPLETA ILLUSTRATA RYZENTUNER v5.1.0" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}"
+                                               Text="Scorri qui sotto per vedere la spiegazione di ogni singola sezione con gli screenshot reali integrati, oppure aprila nel browser in formato HTML." />
+                                </StackPanel>
+                            </DockPanel>
                         </Border>
 
-                        <!-- Barra Telemetria Superiore -->
+                        <!-- Sezione 1: Control Center + Pro Telemetry -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
                             <StackPanel>
-                                <TextBlock Text="1. BARRA SUPERIORE &amp; PRO TELEMETRY (SEMPRE VISIBILE)" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,8" />
-                                <TextBlock Text="• 6 Indicatori Radiali: Clock Picco reale, Carico medio, Temperatura Tctl, Vcore SVI2 live, Potenza PPT e conteggio errori WHEA negli ultimi 14 giorni." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• VDROOP LIVE &amp; VRM LLC: caduta reale di tensione sotto carico (VID richiesto − Vcore SVI2 in mV) e impedenza VRM (mΩ). Valori 15–40 mV = LLC ottimale; sopra 65 mV conviene alzare LLC nel BIOS." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• CLOCK STRETCHING: differenza % tra clock dichiarato e clock effettivo; oltre il 5–8% stai perdendo FPS anche senza crash." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• BOTTLENECK LIMITER: mostra in tempo reale cosa sta frenando il boost della CPU (PPT, TDC, EDC, Termico, Vdroop o Libero)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• VSOC &amp; INFINITY FABRIC: tensione del controller di memoria e sincronizzazione FCLK:UCLK:MCLK (1:1 SYNC su DDR4/AM4 è fondamentale per evitare cali di FPS)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Tasto ↺: azzera i picchi della sessione (Max Vdroop, Max Temp, Min/Max Vcore)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                                <TextBlock Text="1. BARRA PRO TELEMETRY &amp; CONTROL CENTER" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Barra Superiore (sempre visibile): 6 indicatori radiali (Clock Picco, Carico, Temp Tctl, Vcore SVI2, PPT, WHEA 14gg) + Vdroop reale (VID − Vcore in mV) e impedenza VRM (mΩ), Clock Stretching %, Bottleneck Limiter, VSoC &amp; Infinity Fabric 1:1 SYNC e tasto ↺ reset picchi." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Control Center: scegli modalità (Eco, PBO2 + CO, Hybrid OC, Manual OC), regola ogni core con -/+, controlla CPPC ★ Gold / ☆ Silver, VID per-core, Hotspot CCD e attiva in 1 click i profili Hydra-style (1T-4T, ALL GAME, ALL AVX2, CUSTOM, MANUAL OC)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4">
+                                    <Image Source="{Binding GuideImgControlCenter}" Stretch="Uniform" MaxHeight="340" RenderOptions.BitmapScalingMode="HighQuality" />
+                                </Border>
                             </StackPanel>
                         </Border>
 
-                        <!-- Control Center & Auto-Tuner -->
+                        <!-- Sezione 2: Auto-Tuner CO -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
                             <StackPanel>
-                                <TextBlock Text="2. CONTROL CENTER  •  3. AUTO-TUNER CO  •  4. HYBRID &amp; MANUAL OC" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,8" />
-                                <TextBlock Text="• Control Center: scegli la modalità attiva (Eco/Stock, PBO2 + CO, Hybrid OC, Manual OC), regola il Curve Optimizer per singolo core (-/+), visualizza ranking CPPC (★ Gold / ☆ Silver), VID per-core e la tabella profili in stile Hydra (1T-4T, 5T-8T, ALL GAME, ALL AVX2, CUSTOM, MANUAL OC) attivabili in 1 click." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Auto-Tuner CO: testa un core alla volta con GamingSim (o DCFR Idle/C-State) trovando il miglior undervolt stabile per singolo core. Salva automaticamente in profili dedicati ('Auto-Tuner Profile', 'Auto-Tuner Profile 2'...) nella cartella condivisa tra tutte le versioni." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Hybrid &amp; Manual OC: attiva Hybrid OC ON/OFF (PBO2 in gaming + All-Core OC controllato sotto carico pesante con watchdog termico), oppure avvia 'Auto-Tuner All-Core OC' e 'Crea Profilo Gaming OC Auto' con step 25/50 MHz, doppia verifica 2/2, checkpoint anti-crash automatico su disco e Pre-Crash Guard stile Phoenix." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                                <TextBlock Text="2. AUTO-TUNER CO (UNDERVOLT ADATTIVO PER-CORE + IPC GUARD)" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Testa un core alla volta con GamingSim (o DCFR Idle/C-State per scovare crash WHEA-18 a basso carico), rileva la soglia IPC di Clock Stretching e salva profili sequenziali ('Auto-Tuner Profile', 'Auto-Tuner Profile 2'...) nella cartella condivisa tra versioni." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4">
+                                    <Image Source="{Binding GuideImgAutoTuner}" Stretch="Uniform" MaxHeight="340" RenderOptions.BitmapScalingMode="HighQuality" />
+                                </Border>
                             </StackPanel>
                         </Border>
 
-                        <!-- Benchmark, BIOS, PawnIO, AI -->
+                        <!-- Sezione 3: Hybrid & Manual OC -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
                             <StackPanel>
-                                <TextBlock Text="5. BENCHMARK &amp; GRAFICI  •  6. BIOS &amp; PROFILI  •  7. PAWNIO &amp; WHEA  •  8. RYZENPILOT AI" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,8" />
-                                <TextBlock Text="• Benchmark &amp; Grafici: misura prestazioni reali Single-Core e Multi-Core con Delta % sullo storico + 3 grafici live 60s (Clock, Carico, Vdroop &amp; Temp)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• BIOS &amp; Profili: regola PPT/TDC/EDC/Boost Override, importa/esporta profili (.json) e genera la Guida BIOS/UEFI (.txt) pronta da copiare nel BIOS." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• PawnIO, Power &amp; WHEA: installazione guidata 1-click di PawnIO + ZenStates-Core, cambio Piano Energetico Windows, Avvio Automatico Windows anti-bootloop e registro errori WHEA mappati sul singolo core fisico." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• RyzenPilot AI &amp; Cloud Fleet: Machine Learning online (SGD) locale + flotta Cloud 100% anonima per predire i CO di partenza, calcolare il Silicon Score (/100) e stimare il rischio WHEA." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                                <TextBlock Text="3. HYBRID OC, ALL-CORE OC &amp; GAMING OC AUTO (2/2 + CRASH RECOVERY)" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Hybrid OC ON/OFF passa tra PBO2 in gaming e All-Core OC controllato sotto carico. Auto-Tuner All-Core OC e Gaming OC Auto salgono a step 25/50 MHz con Pre-Crash Guard stile Phoenix, backoff -25 MHz, doppia verifica 2/2 e salvataggio atomico anti-crash." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4">
+                                    <Image Source="{Binding GuideImgHybridOc}" Stretch="Uniform" MaxHeight="340" RenderOptions.BitmapScalingMode="HighQuality" />
+                                </Border>
                             </StackPanel>
                         </Border>
 
-                        <!-- Enthusiast Lab -->
-                        <Border Style="{StaticResource CardBorder}" BorderBrush="#E5A93C">
+                        <!-- Sezione 4: Benchmark, BIOS, PawnIO, AI -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
                             <StackPanel>
-                                <TextBlock Text="9. ENTHUSIAST LAB (PRO — ADATTATO AUTOMATICAMENTE ALLA TUA CPU)" FontSize="13" FontWeight="SemiBold" Foreground="#E5A93C" Margin="0,0,0,8" />
-                                <TextBlock Text="• BIOS / SMU Live Sync &amp; CPPC: legge i valori di Curve Optimizer, FMax, PBO Scalar e Hotspot CCD attualmente caricati nella CPU, con import 1-click nel profilo attivo." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Auto-Calibrazione LLC / VRM Advisor (10s): misura il Vdroop reale da Idle a Carico e indica il livello LLC ideale da impostare nel BIOS." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• RAM Timings &amp; Infinity Fabric Analyzer: legge timing primari/secondari reali (MHz su DDR4, MT/s su DDR5), latenza stimata e 1:1 SYNC per scovare colli di bottiglia RAM." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Curva V/F Interattiva: confronta tensione/frequenza Stock vs Tuned evidenziando in rosso la zona di Clock Stretching." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• DCFR Idle/C-State Tester &amp; IPC Clock-Stretch Guard: testa i transitori a basso carico (causa dei crash WHEA-18) e ferma l'Auto-Tuner CO appena l'IPC reale smette di crescere." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• App-Aware Auto Switcher: cambia automaticamente profilo SMU all'avvio dei giochi (ALL GAME) o sul desktop (Eco)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Gaming Micro-HUD &amp; Silicon Certificate: micro-barra click-through in-game senza calo FPS + export card PNG firmata Hypekagest con digest SHA-256." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Moduli automatici per serie CPU: Zen 5 Curve Shaper 15-punti (solo Ryzen 9000), CCD1 Asimmetrico (solo CPU 2-CCD), X3D Smart Parking (solo Dual-CCD X3D), iGPU Radeon Tuner (solo APU e CPU AM5 con iGPU)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource AccentCyan}" />
+                                <TextBlock Text="4. BENCHMARK, BIOS &amp; PROFILI, PAWNIO/WHEA &amp; RYZENPILOT AI" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Benchmark SC/MC con Delta % e 3 grafici live 60s (Clock, Carico, Vdroop &amp; Temp) • Export profili .json e Guida BIOS .txt • Installazione 1-click PawnIO + Avvio Automatico anti-bootloop + WHEA Inspector per-core • RyzenPilot AI (Online SGD) &amp; Cloud Fleet anonimo." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <UniformGrid Columns="2">
+                                    <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,0,5,5">
+                                        <Image Source="{Binding GuideImgBenchmark}" Stretch="Uniform" MaxHeight="240" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    </Border>
+                                    <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="5,0,0,5">
+                                        <Image Source="{Binding GuideImgBios}" Stretch="Uniform" MaxHeight="240" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    </Border>
+                                    <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,5,5,0">
+                                        <Image Source="{Binding GuideImgPawnIo}" Stretch="Uniform" MaxHeight="240" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    </Border>
+                                    <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="5,5,0,0">
+                                        <Image Source="{Binding GuideImgAiCloud}" Stretch="Uniform" MaxHeight="240" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    </Border>
+                                </UniformGrid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Sezione 5: Enthusiast Lab -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#E5A93C" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="5. ENTHUSIAST LAB (PRO — FILTRATO AUTOMATICAMENTE PER SERIE CPU)" FontSize="13" FontWeight="SemiBold" Foreground="#E5A93C" Margin="0,0,0,6" />
+                                <TextBlock Text="• Include BIOS/SMU Live Sync, Auto-Calibrazione LLC/VRM 10s, RAM IMC Analyzer (MHz DDR4 / MT/s DDR5), Curva V/F Interattiva, DCFR Idle Tester, App-Aware Auto Switcher, Gaming Micro-HUD Click-Through e Silicon Lottery Certificate PNG (SHA-256). Nasconde automaticamente i moduli non supportati dalla CPU installata (es. Zen 5 Curve Shaper solo su Ryzen 9000)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4">
+                                    <Image Source="{Binding GuideImgEnthusiast}" Stretch="Uniform" MaxHeight="340" RenderOptions.BitmapScalingMode="HighQuality" />
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Sezione 6: DRAM OC Lab + Radeon GPU Lab -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#43C481">
+                            <StackPanel>
+                                <TextBlock Text="6. DRAM OC LAB (XMP/EXPO + AI) &amp; AMD RADEON GPU LAB (SOLO RX 6000–9000)" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
+                                <TextBlock Text="• DRAM OC Lab: sezione separata con database web DDR4/DDR5 (XMP, EXPO, Buildzoid Easy A-Die/M-Die, Samsung B-Die, Hynix CJR/DJR, Micron Rev.E), Machine Learning DRAM dedicato, benchmark Banda/Latenza + test stabilità bit-error e export scheda BIOS." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Radeon GPU Lab: sezione separata dedicata ESCLUSIVAMENTE ad AMD Radeon RX 6000 (RDNA 2), RX 7000 (RDNA 3) e RX 9000 (RDNA 4) — telemetria ADL Overdrive8, Monitor Pasta Termica Hotspot ΔT, RDNA AI Sweet-Spot, VRAM Fast Timing &amp; export Adrenalin .xml." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <UniformGrid Columns="2">
+                                    <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,0,5,0">
+                                        <Image Source="{Binding GuideImgDramLab}" Stretch="Uniform" MaxHeight="260" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    </Border>
+                                    <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="5,0,0,0">
+                                        <Image Source="{Binding GuideImgRadeonLab}" Stretch="Uniform" MaxHeight="260" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    </Border>
+                                </UniformGrid>
                             </StackPanel>
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
+            </Grid>
+
+            <!-- ========================================================= -->
+            <!-- VIEW 10: DRAM OC LAB (SEZIONE SEPARATA CON ML + XMP/EXPO) -->
+            <!-- ========================================================= -->
+            <Grid Grid.Row="2" Visibility="{Binding IsDramOcView, Converter={StaticResource BoolToVis}}">
+                <!-- DRAM SAFETY DISCLAIMER GATE -->
+                <Border Visibility="{Binding IsDramLocked, Converter={StaticResource BoolToVis}}"
+                        Style="{StaticResource CardBorder}" BorderBrush="#43C481" VerticalAlignment="Center" MaxWidth="780" Padding="24">
+                    <StackPanel>
+                        <TextBlock Text="🧬  DRAM OC LAB — OVERCLOCK MEMORIA RAM, TIMING &amp; MACHINE LEARNING" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,10" />
+                        <TextBlock TextWrapping="Wrap" FontSize="12.5" LineHeight="20" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,12"
+                                   Text="Sezione dedicata all'overclock e al tuning dei timing DDR4 (AM4) e DDR5 (AM5) con profili XMP, AMD EXPO, preset community (Buildzoid Easy A-Die/M-Die, Samsung B-Die, Hynix CJR/DJR, Micron Rev.E), Machine Learning adattivo e test stabilità + banda/latenza fuori dalla cache L3." />
+                        <Border Background="#1A241E" BorderBrush="#43C481" BorderThickness="1" CornerRadius="6" Padding="14" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="DISCLAIMER DI SICUREZZA OVERCLOCK DRAM" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Timing troppo stretti possono impedire il POST (richiedendo un Clear CMOS sulla scheda madre) o causare errori silenziosi in memoria / corruzione file di sistema se non verificati." TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Tutte le schede BIOS generate rispettano i limiti di tensione daily sicuri (VDIMM ≤ 1.50V, VSoC ≤ 1.18V AM4 / ≤ 1.30V AM5). Testa sempre la stabilità prima dell'uso quotidiano." TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                            </StackPanel>
+                        </Border>
+                        <CheckBox Content="Ho compreso i rischi dell'overclock DRAM e so come fare Clear CMOS in caso di mancato POST." IsChecked="{Binding DramDisclaimerChecked}" FontSize="12" Margin="0,0,0,14" />
+                        <Button Content="🔓  Sblocca DRAM OC Lab" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding DramDisclaimerChecked}" Click="UnlockDramLab_Click" HorizontalAlignment="Left" Padding="16,9" />
+                    </StackPanel>
+                </Border>
+
+                <!-- UNLOCKED DRAM OC LAB -->
+                <Grid Visibility="{Binding IsDramUnlocked, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Top Live IMC & Platform Bar -->
+                    <Border Grid.Row="0" Style="{StaticResource CardBorder}" BorderBrush="#43C481" Margin="0,0,0,10" Padding="12,9">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <CheckBox Content="Mostra tutti (DDR4 + DDR5)" IsChecked="{Binding ShowAllDramPlatforms}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                <Button Content="🔄 Leggi IMC Live" Style="{StaticResource SecondaryButton}" Click="RefreshRamTimings_Click" Margin="0,0,8,0" />
+                                <Button Content="🔒 Blocca" Style="{StaticResource MiniButton}" Click="LockDramLab_Click" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="🧬 DRAM OC LAB — XMP / EXPO / WEB PRESETS &amp; ONLINE ML" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" />
+                                <TextBlock Text="{Binding MemoryTimings.PrimaryTimingsDisplay}" FontSize="12" Foreground="{StaticResource TextPrimary}" Margin="0,2,0,0" />
+                                <TextBlock Text="{Binding MemoryTimings.SyncRatioLabel, StringFormat=IMC Live: {0}}" FontSize="11" Foreground="{StaticResource AccentCyan}" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Middle Row: Preset + AI Prediction (Left) & Stability Benchmarker (Right) -->
+                    <Grid Grid.Row="1" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.2*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Preset Selector + DRAM ML Prediction -->
+                        <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock Text="PRESET WEB / XMP / EXPO &amp; PREDIZIONE DRAM AI" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" />
+                                    <TextBlock Text="{Binding DramMlPrediction.PredictedStabilityPercent, StringFormat=Stabilità AI: {0:F0}%}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" HorizontalAlignment="Right" />
+                                </DockPanel>
+                                <ComboBox ItemsSource="{Binding DramPresets}" SelectedItem="{Binding SelectedDramPreset}" Margin="0,0,0,6" />
+                                <TextBlock Text="{Binding SelectedDramPreset.CompactSummary}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                <TextBlock Text="{Binding DramMlPrediction.Rationale}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                <WrapPanel>
+                                    <Button Content="🧠 Usa Preset Calibrato AI" Style="{StaticResource PrimaryButton}" Click="ApplyDramAiPreset_Click" Margin="0,0,8,0" />
+                                    <Button Content="📋 Copia Scheda BIOS" Style="{StaticResource SecondaryButton}" Click="CopyDramBiosSheet_Click" Margin="0,0,8,0" />
+                                    <Button Content="⬇ Esporta .TXT" Style="{StaticResource SecondaryButton}" Click="ExportDramBiosSheet_Click" Margin="0,0,8,0" />
+                                    <Button Content="💾 Esporta .JSON" Style="{StaticResource SecondaryButton}" Click="ExportDramJson_Click" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Built-in DRAM Stability & Bandwidth/Latency Benchmarker -->
+                        <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="TEST STABILITÀ DRAM + BANDA &amp; LATENZA (ADDESTRA AI)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock Text="Durata test (s):" VerticalAlignment="Center" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,8,0" />
+                                    <TextBox Text="{Binding DramTestDurationSec, UpdateSourceTrigger=PropertyChanged}" Width="55" Margin="0,0,10,0" />
+                                    <Button Content="⚡ Avvia Test Stabilità &amp; Latenza" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanRunDramTest}" Click="RunDramTest_Click" />
+                                </DockPanel>
+                                <TextBlock Text="{Binding DramTestStatus}" FontSize="11.5" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" Margin="0,2,0,4" />
+                                <TextBlock Text="Alloca 128 MB fuori dalla cache L3, esegue pattern walking-bit anti-errori + misura Read/Write/Copy GB/s e Pointer-Chasing ns aggiornando i pesi Online SGD della DRAM AI." FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- Bottom: Full Ready-to-Apply DRAM BIOS Tuning Sheet -->
+                    <Border Grid.Row="2" Style="{StaticResource CardBorder}">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="SCHEDA TIMING DRAM &amp; TENSIONI SICURE PRONTA PER IL BIOS / UEFI" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
+                            <TextBox Text="{Binding DramBiosSheetPreview, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- ========================================================= -->
+            <!-- VIEW 11: AMD RADEON GPU LAB (SOLO RX 6000 / 7000 / 9000)  -->
+            <!-- ========================================================= -->
+            <Grid Grid.Row="2" Visibility="{Binding IsRadeonGpuView, Converter={StaticResource BoolToVis}}">
+                <!-- RADEON SAFETY DISCLAIMER GATE -->
+                <Border Visibility="{Binding IsRadeonLocked, Converter={StaticResource BoolToVis}}"
+                        Style="{StaticResource CardBorder}" BorderBrush="#E05D66" VerticalAlignment="Center" MaxWidth="780" Padding="24">
+                    <StackPanel>
+                        <TextBlock Text="🎮  AMD RADEON GPU LAB — RX 6000 / 7000 / 9000 (RDNA 2 / 3 / 4)" FontSize="16" FontWeight="SemiBold" Foreground="#E05D66" Margin="0,0,0,10" />
+                        <TextBlock TextWrapping="Wrap" FontSize="12.5" LineHeight="20" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,12"
+                                   Text="Sezione dedicata al tuning avanzato stile Hydra RX-Tuner per GPU AMD Radeon RX 6000 (RDNA 2), RX 7000 (RDNA 3) e RX 9000 (RDNA 4: RX 9070 / 9070 XT / 9060 XT): telemetria ADL Overdrive8, Monitor Salute Pasta Termica (Hotspot ΔT), Rilevatore Regressione VRAM ECC, RDNA AI Sweet-Spot ed export diretto profili AMD Adrenalin (.xml)." />
+                        <Border Background="#26181A" BorderBrush="#E05D66" BorderThickness="1" CornerRadius="6" Padding="14" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="LIMITAZIONE HARDWARE &amp; DISCLAIMER DI SICUREZZA" FontSize="12" FontWeight="SemiBold" Foreground="#E05D66" Margin="0,0,0,6" />
+                                <TextBlock Text="• Supporto ESCLUSIVO per AMD Radeon RX 6000, RX 7000 e RX 9000. Schede NVIDIA, Intel o AMD precedenti (RX 5000 / Vega / Polaris) non vengono modificate." TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Undervolt eccessivo o VRAM troppo spinta possono causare timeout del driver AMD Adrenalin (schermata nera temporanea e ripristino automatico ai default). Tutti i profili rispettano tetti rigidi di frequenza, tensione e Power Limit." TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                            </StackPanel>
+                        </Border>
+                        <CheckBox Content="Ho compreso i rischi del tuning GPU Radeon e accetto la responsabilità nell'uso di Radeon GPU Lab." IsChecked="{Binding RadeonDisclaimerChecked}" FontSize="12" Margin="0,0,0,14" />
+                        <Button Content="🔓  Sblocca Radeon GPU Lab" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding RadeonDisclaimerChecked}" Click="UnlockRadeonLab_Click" HorizontalAlignment="Left" Padding="16,9" />
+                    </StackPanel>
+                </Border>
+
+                <!-- UNLOCKED RADEON GPU LAB -->
+                <Grid Visibility="{Binding IsRadeonUnlocked, Converter={StaticResource BoolToVis}}">
+                    <!-- UNSUPPORTED GPU NOTICE (NVIDIA / INTEL / OLDER AMD) -->
+                    <Border Visibility="{Binding IsRadeonGpuUnsupported, Converter={StaticResource BoolToVis}}"
+                            Style="{StaticResource CardBorder}" BorderBrush="#E5A93C" VerticalAlignment="Center" MaxWidth="760" Padding="24">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,10">
+                                <TextBlock Text="🛡  NESSUNA GPU AMD RADEON RX 6000 / 7000 / 9000 RILEVATA" FontSize="15" FontWeight="SemiBold" Foreground="#E5A93C" />
+                                <Button Content="🔒 Blocca" Style="{StaticResource MiniButton}" HorizontalAlignment="Right" Click="LockRadeonLab_Click" />
+                            </DockPanel>
+                            <TextBlock Text="{Binding RadeonGpu.CompatibilityNotice}" TextWrapping="Wrap" FontSize="12.5" LineHeight="20" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,10" />
+                            <TextBlock Text="Architetture supportate in questa versione:" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                            <TextBlock Text="• AMD Radeon RX 6000 Series (RDNA 2: RX 6400 → RX 6950 XT)" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="• AMD Radeon RX 7000 Series (RDNA 3: RX 7600 → RX 7900 XTX)" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="• AMD Radeon RX 9000 Series (RDNA 4: RX 9060 / 9070 / 9070 XT)" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10" />
+                            <TextBlock Text="Nessun registro GPU è stato toccato. Il supporto resta disattivato in sicurezza fino al rilevamento di una Radeon RX 6000–9000." FontSize="11.5" Foreground="{StaticResource AccentGreen}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- SUPPORTED AMD RX 6000 / 7000 / 9000 WORKSPACE -->
+                    <Grid Visibility="{Binding IsRadeonGpuSupported, Converter={StaticResource BoolToVis}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <!-- GPU Header & Live ADL Telemetry Strip -->
+                        <Border Grid.Row="0" Style="{StaticResource CardBorder}" BorderBrush="#E05D66" Margin="0,0,0,10">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding RadeonGpu.AdapterName}" FontSize="15" FontWeight="SemiBold" Foreground="#E05D66" />
+                                        <TextBlock Text="{Binding RadeonGpu.Safety.ArchitectureLabel}" FontSize="11.5" Foreground="{StaticResource AccentCyan}" />
+                                    </StackPanel>
+                                    <Button DockPanel.Dock="Right" Content="🔒 Blocca" Style="{StaticResource MiniButton}" HorizontalAlignment="Right" VerticalAlignment="Top" Click="LockRadeonLab_Click" />
+                                </DockPanel>
+                                <UniformGrid Columns="5">
+                                    <StackPanel><TextBlock Text="CORE / VRAM CLK" FontSize="9.5" Foreground="#7B8494" /><TextBlock Text="{Binding RadeonTelemetry.CoreClockMHz, StringFormat={}{0} MHz}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" /><TextBlock Text="{Binding RadeonTelemetry.MemoryClockMHz, StringFormat=VRAM: {0} MHz}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /></StackPanel>
+                                    <StackPanel><TextBlock Text="EDGE / HOTSPOT" FontSize="9.5" Foreground="#7B8494" /><TextBlock Text="{Binding RadeonTelemetry.HotspotTempC, StringFormat={}{0:F0}°C Hot}" FontSize="13.5" FontWeight="SemiBold" Foreground="#E5A93C" /><TextBlock Text="{Binding RadeonTelemetry.EdgeTempC, StringFormat=Edge: {0:F0}°C}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /></StackPanel>
+                                    <StackPanel><TextBlock Text="SALUTE PASTA (ΔT)" FontSize="9.5" Foreground="#7B8494" /><TextBlock Text="{Binding RadeonTelemetry.HotspotDeltaC, StringFormat=ΔT {0:F0}°C}" FontSize="13.5" FontWeight="SemiBold" Foreground="{Binding RadeonTelemetry.ThermalPasteColorHex}" /><TextBlock Text="{Binding RadeonTelemetry.ThermalPasteHealth}" FontSize="10" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis" /></StackPanel>
+                                    <StackPanel><TextBlock Text="TBP POWER &amp; VOLT" FontSize="9.5" Foreground="#7B8494" /><TextBlock Text="{Binding RadeonTelemetry.BoardPowerWatts, StringFormat={}{0:F0} W}" FontSize="13.5" FontWeight="SemiBold" Foreground="#9E7CF0" /><TextBlock Text="{Binding RadeonTelemetry.CoreVoltageMv, StringFormat={}{0} mV}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /></StackPanel>
+                                    <StackPanel><TextBlock Text="VENTOLE &amp; CARICO" FontSize="9.5" Foreground="#7B8494" /><TextBlock Text="{Binding RadeonTelemetry.FanRpm, StringFormat={}{0} RPM}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" /><TextBlock Text="{Binding RadeonTelemetry.GpuLoadPercent, StringFormat=Load: {0}%}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /></StackPanel>
+                                </UniformGrid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Tuning Controls & RDNA AI Sweet-Spot -->
+                        <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <TextBlock Text="TUNING SICURO RDNA 2 / 3 / 4 &amp; RADEON AI SWEET-SPOT" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" />
+                                    <TextBlock Text="{Binding RadeonMlSamples, StringFormat=Radeon AI: {0} campioni}" FontSize="11" Foreground="{StaticResource AccentCyan}" HorizontalAlignment="Right" />
+                                </DockPanel>
+                                <UniformGrid Columns="4" Margin="0,0,0,8">
+                                    <StackPanel Margin="0,0,8,0"><TextBlock Text="Min Core (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /><TextBox Text="{Binding RadeonMinClockMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" /></StackPanel>
+                                    <StackPanel Margin="0,0,8,0"><TextBlock Text="Max Core (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /><TextBox Text="{Binding RadeonMaxClockMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" /></StackPanel>
+                                    <StackPanel Margin="0,0,8,0"><TextBlock Text="{Binding RadeonVoltageLabel}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /><TextBox Text="{Binding RadeonVoltageMv, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" /></StackPanel>
+                                    <StackPanel><TextBlock Text="VRAM Clock (MHz)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /><TextBox Text="{Binding RadeonVramClockMHz, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" /></StackPanel>
+                                </UniformGrid>
+                                <UniformGrid Columns="4" Margin="0,0,0,8">
+                                    <StackPanel Margin="0,0,8,0"><TextBlock Text="Power Limit (%)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /><TextBox Text="{Binding RadeonPowerLimitPct, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" /></StackPanel>
+                                    <StackPanel Margin="0,0,8,0"><TextBlock Text="Max Fan (%)" FontSize="10.5" Foreground="{StaticResource TextSecondary}" /><TextBox Text="{Binding RadeonMaxFanPct, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,0" /></StackPanel>
+                                    <CheckBox Content="VRAM Fast Timing" IsChecked="{Binding RadeonVramFastTiming}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
+                                    <CheckBox Content="Zero-RPM Silenzioso" IsChecked="{Binding RadeonZeroRpm}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
+                                </UniformGrid>
+                                <TextBlock Text="{Binding RadeonStatusText}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                <WrapPanel>
+                                    <Button Content="🧠 Calcola Sweet-Spot RDNA AI" Style="{StaticResource PrimaryButton}" Click="ApplyRadeonAiSweetSpot_Click" Margin="0,0,8,0" />
+                                    <Button Content="⬇ Esporta Profilo AMD Adrenalin (.xml)" Style="{StaticResource SecondaryButton}" Click="ExportRadeonXml_Click" Margin="0,0,8,0" />
+                                    <Button Content="✓ Segna Stabile (Addestra AI)" Style="{StaticResource SecondaryButton}" Click="MarkRadeonStable_Click" Margin="0,0,8,0" />
+                                    <Button Content="✗ Segna Instabile (Ammorbidisci AI)" Style="{StaticResource SecondaryButton}" Click="MarkRadeonUnstable_Click" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Native Adrenalin XML Preview -->
+                        <Border Grid.Row="2" Style="{StaticResource CardBorder}">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="ANTEPRIMA PROFILO AMD SOFTWARE: ADRENALIN EDITION (.XML)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                <TextBox Text="{Binding RadeonAdrenalinXmlPreview, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" />
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
             </Grid>
 
             <!-- BOTTOM STATUS BANNER -->

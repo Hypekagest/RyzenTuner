@@ -220,6 +220,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsAiCloudView));
                 OnPropertyChanged(nameof(IsEnthusiastView));
                 OnPropertyChanged(nameof(IsGuideView));
+                OnPropertyChanged(nameof(IsDramOcView));
+                OnPropertyChanged(nameof(IsRadeonGpuView));
             }
         }
     }
@@ -640,7 +642,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.0.1 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.0 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -648,6 +650,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         RefreshAiPredictions();
         RefreshAutoTunerProfileCards();
         InitializeEnthusiastLab();
+        InitializeDramAndRadeonLabs();
 
         _telemetryService.SamplePerLogicalProcessor();
         SampleTelemetry();
@@ -762,6 +765,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         UptimeText = $"Uptime {(int)mem.Uptime.TotalHours}h {mem.Uptime.Minutes:D2}m";
 
         TickEnthusiastTelemetry(sensors);
+        TickRadeonTelemetry();
 
         TelemetrySampled?.Invoke(this, (AverageClockMHz, PeakClockMHz, AverageLoadPercent, ProTelemetry.CurrentVdroopMv, LiveTempValue));
     }
@@ -2293,6 +2297,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcCts?.Cancel();
         _perCoreOcCts?.Dispose();
         DisposeEnthusiastLab();
+        DisposeDramAndRadeonLabs();
         _telemetryService.Dispose();
         _smuBridge.Dispose();
     }

@@ -229,6 +229,8 @@ public sealed class RadeonTuningProfile
     public bool ZeroRpmEnabled { get; set; } = true;
     public int MaxFanSpeedPercent { get; set; } = 75;
     public bool CustomFanCurveEnabled { get; set; } = true;
+    public bool FixedFanSpeedEnabled { get; set; }
+    public int FixedFanSpeedPercent { get; set; } = 55;
     public int[] FanTempsC { get; set; } = new[] { 35, 50, 65, 78, 88 };
     public int[] FanSpeedsPct { get; set; } = new[] { 28, 38, 52, 68, 82 };
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;

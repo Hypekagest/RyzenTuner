@@ -409,7 +409,63 @@ public sealed partial class MainViewModel
     public int RadeonPowerLimitPct { get => _radeonProfile.PowerLimitPercent; set { _radeonProfile.PowerLimitPercent = Math.Clamp(value, RadeonSliderPowerLo, RadeonSliderPowerHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
     public bool RadeonZeroRpm { get => _radeonProfile.ZeroRpmEnabled; set { _radeonProfile.ZeroRpmEnabled = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
     public int RadeonMaxFanPct { get => _radeonProfile.MaxFanSpeedPercent; set { _radeonProfile.MaxFanSpeedPercent = Math.Clamp(value, 35, 100); _radeonProfile.FanSpeedsPct[4] = _radeonProfile.MaxFanSpeedPercent; OnPropertyChanged(); OnPropertyChanged(nameof(FanSpeed5)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); RefreshRadeonXmlPreview(); } }
-    public bool RadeonCustomFanCurveEnabled { get => _radeonProfile.CustomFanCurveEnabled; set { _radeonProfile.CustomFanCurveEnabled = value; OnPropertyChanged(); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); } }
+    public bool RadeonCustomFanCurveEnabled { get => _radeonProfile.CustomFanCurveEnabled; set { _radeonProfile.CustomFanCurveEnabled = value; OnPropertyChanged(); OnPropertyChanged(nameof(RadeonFanModeSummary)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); } }
+    public bool RadeonFixedFanEnabled
+    {
+        get => _radeonProfile.FixedFanSpeedEnabled;
+        set
+        {
+            if (_radeonProfile.FixedFanSpeedEnabled != value)
+            {
+                _radeonProfile.FixedFanSpeedEnabled = value;
+                if (value) _radeonProfile.ZeroRpmEnabled = false;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(RadeonZeroRpm));
+                OnPropertyChanged(nameof(RadeonFanModeSummary));
+                RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty);
+                RefreshRadeonXmlPreview();
+            }
+        }
+    }
+
+    public int RadeonFixedFanPercent
+    {
+        get => _radeonProfile.FixedFanSpeedPercent;
+        set
+        {
+            int clamped = Math.Clamp(value, RadeonSliderFanSpeedLo, RadeonSliderFanSpeedHi);
+            _radeonProfile.FixedFanSpeedPercent = clamped;
+            if (!_radeonProfile.FixedFanSpeedEnabled)
+            {
+                _radeonProfile.FixedFanSpeedEnabled = true;
+                _radeonProfile.ZeroRpmEnabled = false;
+                OnPropertyChanged(nameof(RadeonFixedFanEnabled));
+                OnPropertyChanged(nameof(RadeonZeroRpm));
+            }
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(RadeonFanModeSummary));
+            RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty);
+            RefreshRadeonXmlPreview();
+        }
+    }
+
+    public string RadeonFanModeSummary => _radeonProfile.FixedFanSpeedEnabled
+        ? $"🔒 Velocità Ventola Fissa: {_radeonProfile.FixedFanSpeedPercent}% (Zero-RPM disattivato) — premi 'Applica Live (ADLX)'"
+        : $"📈 Curva Interattiva 5 Punti (trascina i pallini sul grafico): P1 {_radeonProfile.FanTempsC[0]}°/{_radeonProfile.FanSpeedsPct[0]}% • P2 {_radeonProfile.FanTempsC[1]}°/{_radeonProfile.FanSpeedsPct[1]}% • P3 {_radeonProfile.FanTempsC[2]}°/{_radeonProfile.FanSpeedsPct[2]}% • P4 {_radeonProfile.FanTempsC[3]}°/{_radeonProfile.FanSpeedsPct[3]}% • P5 {_radeonProfile.FanTempsC[4]}°/{_radeonProfile.FanSpeedsPct[4]}%";
+
+    // Public point setter called smoothly by direct-drag on the interactive Fan Curve Canvas!
+    public void SetFanCurvePoint(int idx, int tempC, int speedPct)
+    {
+        if (idx < 0 || idx > 4) return;
+        if (_radeonProfile.FixedFanSpeedEnabled)
+        {
+            _radeonProfile.FixedFanSpeedEnabled = false;
+            OnPropertyChanged(nameof(RadeonFixedFanEnabled));
+        }
+        _radeonProfile.CustomFanCurveEnabled = true;
+        OnPropertyChanged(nameof(RadeonCustomFanCurveEnabled));
+        SetFanPoint(idx, tempC, speedPct);
+    }
 
     // 5-Point Custom Fan Curve Properties (Temp °C x Fan Speed %)
     public int FanTemp1 { get => _radeonProfile.FanTempsC[0]; set { SetFanPoint(0, value, _radeonProfile.FanSpeedsPct[0]); } }
@@ -439,6 +495,7 @@ public sealed partial class MainViewModel
 
     public void ApplyRadeonFanPreset(string preset)
     {
+        _radeonProfile.FixedFanSpeedEnabled = false;
         _radeonProfile.CustomFanCurveEnabled = true;
         if (preset == "Silenziosa")
         {
@@ -459,15 +516,16 @@ public sealed partial class MainViewModel
             _radeonProfile.FanSpeedsPct = new[] { Math.Max(RadeonSliderFanSpeedLo, 28), 38, 52, 68, 82 };
         }
         _radeonProfile.MaxFanSpeedPercent = _radeonProfile.FanSpeedsPct[4];
+        OnPropertyChanged(nameof(RadeonFixedFanEnabled));
         OnPropertyChanged(nameof(RadeonZeroRpm));
         OnPropertyChanged(nameof(RadeonCustomFanCurveEnabled));
         RaiseFanCurvePropsChanged();
-        RadeonStatusText = $"Curva ventole '{preset}' caricata (clicca 'Applica Live (ADLX)' per scriverla nella GPU).";
+        RadeonStatusText = $"Curva ventole '{preset}' caricata (trascina i punti sul grafico o clicca 'Applica Live (ADLX)').";
     }
 
     private void RaiseFanCurvePropsChanged()
     {
-        foreach (string p in new[] { nameof(FanTemp1), nameof(FanTemp2), nameof(FanTemp3), nameof(FanTemp4), nameof(FanTemp5), nameof(FanSpeed1), nameof(FanSpeed2), nameof(FanSpeed3), nameof(FanSpeed4), nameof(FanSpeed5), nameof(RadeonMaxFanPct) })
+        foreach (string p in new[] { nameof(FanTemp1), nameof(FanTemp2), nameof(FanTemp3), nameof(FanTemp4), nameof(FanTemp5), nameof(FanSpeed1), nameof(FanSpeed2), nameof(FanSpeed3), nameof(FanSpeed4), nameof(FanSpeed5), nameof(RadeonMaxFanPct), nameof(RadeonFanModeSummary) })
             OnPropertyChanged(p);
         RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty);
         RefreshRadeonXmlPreview();
@@ -919,6 +977,8 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(RadeonZeroRpm));
         OnPropertyChanged(nameof(RadeonMaxFanPct));
         OnPropertyChanged(nameof(RadeonCustomFanCurveEnabled));
+        OnPropertyChanged(nameof(RadeonFixedFanEnabled));
+        OnPropertyChanged(nameof(RadeonFixedFanPercent));
         OnPropertyChanged(nameof(RadeonSliderMinCoreHi));
         RaiseFanCurvePropsChanged();
     }

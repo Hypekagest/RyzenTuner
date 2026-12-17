@@ -488,9 +488,11 @@ public sealed class RadeonGpuBridge : IDisposable
             VramClockMHz = vram,
             VramFastTiming = profile.VramFastTiming,
             PowerLimitPercent = pwr,
-            ZeroRpmEnabled = profile.ZeroRpmEnabled,
-            MaxFanSpeedPercent = Math.Clamp(speeds[4], 35, 100),
+            ZeroRpmEnabled = profile.FixedFanSpeedEnabled ? false : profile.ZeroRpmEnabled,
+            MaxFanSpeedPercent = profile.FixedFanSpeedEnabled ? Math.Clamp(profile.FixedFanSpeedPercent, 25, 100) : Math.Clamp(speeds[4], 35, 100),
             CustomFanCurveEnabled = profile.CustomFanCurveEnabled,
+            FixedFanSpeedEnabled = profile.FixedFanSpeedEnabled,
+            FixedFanSpeedPercent = Math.Clamp(profile.FixedFanSpeedPercent, 25, 100),
             FanTempsC = temps,
             FanSpeedsPct = speeds,
             UpdatedAtUtc = DateTime.UtcNow

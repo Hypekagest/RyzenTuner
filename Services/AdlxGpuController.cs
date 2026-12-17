@@ -459,33 +459,38 @@ public sealed class AdlxGpuController : IDisposable
                     finally { SafeRelease(ref pIfc); SafeRelease(ref pRaw); }
                 }
 
-                // 4. FAN (Zero-RPM + Custom 5-Point Curve) — acquire -> set -> release
+                // 4. FAN (Zero-RPM + Fixed Speed OR Custom 5-Point Curve) — acquire -> set -> release
                 if (V<FnGpuGetOutPtr>(_tuningSvc, 16)(_tuningSvc, _gpu, out pRaw) == 0 && pRaw != IntPtr.Zero)
                 {
                     try
                     {
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualFanTuning", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
+                            bool desiredZeroRpm = !safe.FixedFanSpeedEnabled && safe.ZeroRpmEnabled;
                             if (rbBefore.ZeroRpmSupported)
                             {
-                                if (V<FnSetBool>(pIfc, 10)(pIfc, (byte)(safe.ZeroRpmEnabled ? 1 : 0)) == 0)
-                                    applied.Add($"ZeroRPM {(safe.ZeroRpmEnabled ? "ON" : "OFF")}");
+                                if (V<FnSetBool>(pIfc, 10)(pIfc, (byte)(desiredZeroRpm ? 1 : 0)) == 0)
+                                    applied.Add($"ZeroRPM {(desiredZeroRpm ? "ON" : "OFF")}");
                             }
 
-                            if (safe.CustomFanCurveEnabled && safe.FanTempsC.Length >= 5 && safe.FanSpeedsPct.Length >= 5)
+                            if (safe.FixedFanSpeedEnabled || (safe.CustomFanCurveEnabled && safe.FanTempsC.Length >= 5 && safe.FanSpeedsPct.Length >= 5))
                             {
                                 if (V<FnGetOutPtr>(pIfc, 4)(pIfc, out IntPtr pStates) == 0 && pStates != IntPtr.Zero)
                                 {
                                     try
                                     {
                                         uint n = V<FnGetUInt>(pStates, 3)(pStates);
+                                        int fixedSpd = Math.Clamp(safe.FixedFanSpeedPercent, rbBefore.HwFanSpeedLo, rbBefore.HwFanSpeedHi);
+                                        int[] flatTemps = { 30, 45, 60, 75, 90 };
                                         int prevT = rbBefore.HwFanTempLo;
                                         int prevS = rbBefore.HwFanSpeedLo;
 
                                         for (uint i = 0; i < n && i < 5; i++)
                                         {
-                                            int t = Math.Clamp(safe.FanTempsC[i], prevT + (i == 0 ? 0 : 1), rbBefore.HwFanTempHi - (int)(4 - i));
-                                            int s = Math.Clamp(safe.FanSpeedsPct[i], prevS, rbBefore.HwFanSpeedHi);
+                                            int rawT = safe.FixedFanSpeedEnabled ? flatTemps[i] : safe.FanTempsC[i];
+                                            int rawS = safe.FixedFanSpeedEnabled ? fixedSpd : safe.FanSpeedsPct[i];
+                                            int t = Math.Clamp(rawT, prevT + (i == 0 ? 0 : 1), rbBefore.HwFanTempHi - (int)(4 - i));
+                                            int s = Math.Clamp(rawS, prevS, rbBefore.HwFanSpeedHi);
                                             prevT = t;
                                             prevS = s;
 
@@ -503,7 +508,7 @@ public sealed class AdlxGpuController : IDisposable
                                         if (V<FnIsValidStates>(pIfc, 6)(pIfc, pStates, out int errIdx) == 0 &&
                                             V<FnSetPtr>(pIfc, 7)(pIfc, pStates) == 0)
                                         {
-                                            applied.Add("Curva Ventole 5pt");
+                                            applied.Add(safe.FixedFanSpeedEnabled ? $"Ventola Fissa {fixedSpd}%" : "Curva Ventole 5pt");
                                         }
                                         else
                                         {

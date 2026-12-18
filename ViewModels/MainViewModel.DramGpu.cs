@@ -421,6 +421,9 @@ public sealed partial class MainViewModel
     public string RadeonStatusText { get => _radeonStatusText; private set { _radeonStatusText = value; OnPropertyChanged(); } }
     public string RadeonAdrenalinXmlPreview { get => _radeonAdrenalinXmlPreview; private set { _radeonAdrenalinXmlPreview = value; OnPropertyChanged(); } }
     public int RadeonMlSamples => (_radeonMlEngine?.State.LocalSamples ?? 0) + (_radeonMlEngine?.State.FleetSamples ?? 0);
+    public string RadeonLearnedLimitsSummary => (_radeonMlEngine != null && IsRadeonGpuSupported)
+        ? _radeonMlEngine.GetLearnedLimitsSummary(RadeonGpu)
+        : "AI pronta.";
 
     // Editable Radeon tuning properties (strictly clamped to RDNA 2/3/4 safety envelope + real ADLX hardware ranges!)
     public int RadeonMinClockMHz { get => _radeonProfile.MinCoreClockMHz; set { _radeonProfile.MinCoreClockMHz = Math.Clamp(value, RadeonSliderMinCoreLo, Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100)); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
@@ -752,6 +755,7 @@ public sealed partial class MainViewModel
             RadeonStatusText = res.Summary;
             LastSmuActionBanner = res.Summary;
             OnPropertyChanged(nameof(RadeonMlSamples));
+            OnPropertyChanged(nameof(RadeonLearnedLimitsSummary));
             AppendLog($"[Radeon GPU Lab] {res.Summary}");
         }
         catch (OperationCanceledException)
@@ -809,6 +813,15 @@ public sealed partial class MainViewModel
                     _radeonTestCts.Token);
 
                 OnPropertyChanged(nameof(RadeonMlSamples));
+                OnPropertyChanged(nameof(RadeonLearnedLimitsSummary));
+
+                if (res.ToolFailedToLaunch)
+                {
+                    RadeonTestStatus = res.Summary;
+                    RadeonStatusText = res.Summary;
+                    AppendLog($"[Radeon Auto-Tuner] {res.Summary}");
+                    return;
+                }
 
                 if (res.Passed)
                 {
@@ -1012,7 +1025,7 @@ public sealed partial class MainViewModel
         if (_radeonMlEngine == null || !IsRadeonGpuSupported) return;
         RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
         RaiseRadeonProfileChanged();
-        RadeonStatusText = $"Profilo Gaming-Safe RDNA AI generato per {RadeonGpu.AdapterName}: Core {RadeonMinClockMHz}–{RadeonMaxClockMHz} MHz @ {RadeonVoltageMv} mV, VRAM {RadeonVramClockMHz} MHz (Fast Timing {(RadeonVramFastTiming ? "ON" : "OFF")}), PL {RadeonPowerLimitPct:+#;-#;0}%.";
+        RadeonStatusText = $"Profilo Gaming-Safe RDNA AI generato per {RadeonGpu.AdapterName}: Core {RadeonMinClockMHz}–{RadeonMaxClockMHz} MHz @ {RadeonVoltageMv} mV, VRAM {RadeonVramClockMHz} MHz (Fast Timing {(RadeonVramFastTiming ? "ON" : "OFF")}), PL {RadeonPowerLimitPct:+#;-#;0}% • {RadeonLearnedLimitsSummary}";
         LastSmuActionBanner = RadeonStatusText;
         AppendLog($"[Radeon AI] {RadeonStatusText}");
     }
@@ -1021,11 +1034,36 @@ public sealed partial class MainViewModel
     {
         if (_radeonMlEngine == null || !IsRadeonGpuSupported) return;
         double hot = RadeonTelemetry.HotspotTempC > 10 ? RadeonTelemetry.HotspotTempC : 75.0;
-        _radeonMlEngine.ObserveGpuTest(RadeonProfile, RadeonGpu.Safety, stable, hot);
+        _radeonMlEngine.ObserveGpuTest(RadeonGpu, RadeonProfile, stable, hot, RadeonDriverReadback);
         OnPropertyChanged(nameof(RadeonMlSamples));
-        RadeonStatusText = stable
-            ? $"Feedback STABILE registrato nella Radeon AI ({RadeonMlSamples} campioni) — profilo salvato!"
-            : $"Feedback INSTABILE registrato nella Radeon AI: il prossimo Sweet-Spot sarà automaticamente più conservativo.";
+        OnPropertyChanged(nameof(RadeonLearnedLimitsSummary));
+
+        if (!stable && _radeonBridge != null)
+        {
+            var (healed, details) = GameCrashGuardService.HealGpuProfileAfterTdr(RadeonProfile, RadeonGpu.Safety, RadeonDriverReadback);
+            RadeonProfile = healed;
+            _radeonBridge.ApplyProfileLive(healed);
+            RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+            _crashGuard.ArmBaselineNow();
+            RaiseRadeonProfileChanged();
+            RadeonStatusText = $"✓ Crash memorizzato dalla Radeon AI! Limiti aggiornati ({RadeonLearnedLimitsSummary}) → Profilo ammorbidito: {details}";
+        }
+        else
+        {
+            RadeonStatusText = stable
+                ? $"Feedback STABILE registrato nella Radeon AI ({RadeonLearnedLimitsSummary})!"
+                : $"Feedback INSTABILE registrato nella Radeon AI ({RadeonLearnedLimitsSummary}).";
+        }
+        LastSmuActionBanner = RadeonStatusText;
+        AppendLog($"[Radeon AI] {RadeonStatusText}");
+    }
+
+    public void ResetRadeonLearnedLimits()
+    {
+        if (_radeonMlEngine == null || !IsRadeonGpuSupported) return;
+        _radeonMlEngine.ResetLearnedLimits(RadeonGpu);
+        OnPropertyChanged(nameof(RadeonLearnedLimitsSummary));
+        RadeonStatusText = $"Memoria crash AI azzerata per {RadeonGpu.AdapterName}. Limiti conservativi universali ripristinati.";
         AppendLog($"[Radeon AI] {RadeonStatusText}");
     }
 
@@ -1086,6 +1124,7 @@ public sealed partial class MainViewModel
                     RadeonDriverReadback = _radeonBridge.LastDriverReadback;
                     RaiseRadeonProfileChanged();
                     OnPropertyChanged(nameof(RadeonMlSamples));
+                    OnPropertyChanged(nameof(RadeonLearnedLimitsSummary));
                     RadeonStatusText = gpuHeal.Summary;
                     GameCrashGuardStatus = gpuHeal.Summary;
                     LastSmuActionBanner = gpuHeal.Summary;

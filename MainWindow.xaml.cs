@@ -1162,6 +1162,7 @@ public partial class MainWindow : Window
     private void FanPresetBalanced_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonFanPreset("Bilanciata");
     private void FanPresetGaming_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonFanPreset("Gaming");
     private void ApplyRadeonAiSweetSpot_Click(object sender, RoutedEventArgs e) => _vm.ApplyRadeonAiSweetSpot();
+    private void ReportGpuCrash_Click(object sender, RoutedEventArgs e) => _vm.RecordRadeonStabilityOutcome(stable: false);
 
     private void ApplyRadeonLive_Click(object sender, RoutedEventArgs e)
     {

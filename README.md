@@ -1,4 +1,4 @@
-# RyzenTuner v5.1.9 — by Hypekagest © 2026
+# RyzenTuner v5.1.10 — by Hypekagest © 2026
 
 > **Copyright © 2026 Hypekagest — Tutti i diritti riservati. È vietata la distribuzione, copia o modifica senza il consenso dell'autore.**
 

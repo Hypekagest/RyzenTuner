@@ -25,6 +25,7 @@ public sealed class GpuStressToolOption
 public sealed class GpuStressRunResult
 {
     public bool Passed { get; init; }
+    public bool ToolFailedToLaunch { get; init; }
     public bool DriverTimeoutTdr4101 { get; init; }
     public bool ThermalAbortTriggered { get; init; }
     public bool ProcessCrashed { get; init; }
@@ -32,19 +33,21 @@ public sealed class GpuStressRunResult
     public double PeakEdgeTempC { get; init; }
     public double PeakHotspotDeltaC { get; init; }
     public int PeakCoreClockMHz { get; init; }
+    public int PeakGpuLoadPercent { get; init; }
     public double PeakBoardPowerW { get; init; }
     public double DurationSeconds { get; init; }
+    public double ActiveLoadSeconds { get; init; }
     public string Summary { get; init; } = string.Empty;
 }
 
 /// <summary>
 /// Automated External GPU Stress Runner &amp; Auto-Tuner for AMD Radeon RX 6000 / 7000 / 9000:
-/// - Auto-detects or offers 1-click official download of Unigine Superposition, Unigine Heaven, or FurMark 2
-/// - Applies tuning LIVE via ADL2 Overdrive8 before starting the load
-/// - Monitors live Hotspot Temp, Hotspot ΔT (paste health), Windows Display Driver TDR (Event ID 4101),
-///   and process exit code every 500ms
-/// - Automatically reverts to Stock on thermal abort or driver timeout
-/// - AUTOMATICALLY trains RadeonMlEngine (Online SGD) after EVERY test run (zero manual feedback needed!)
+/// - Prefers Superposition.exe (works in FREE Edition!) over bin\superposition_cli.exe (Pro-only!).
+/// - If a user explicitly selects superposition_cli.exe without a Pro license, detects the instant exit
+///   and automatically falls back to launching the sibling Superposition.exe GUI launcher.
+/// - NEVER marks a 0-second / early-exiting tool as PASSED and NEVER poisons RadeonMlEngine with fake successes!
+/// - Tracks spawned child processes (launcher.exe -> bin\superposition.exe) properly.
+/// - Monitors live Hotspot Temp, Hotspot ΔT, GPU Load %, and Windows Display Driver TDR (Event ID 4101).
 /// </summary>
 public sealed class RadeonStressAutoTuner
 {
@@ -53,16 +56,16 @@ public sealed class RadeonStressAutoTuner
         new()
         {
             Kind = GpuStressToolKind.UnigineSuperposition,
-            DisplayName = "Unigine Superposition (Consigliato — Shader/Gaming reale)",
+            DisplayName = "Unigine Superposition (Launcher — premi RUN nel benchmark)",
             OfficialDownloadUrl = "https://benchmark.unigine.com/superposition",
-            Description = "Simula carichi 3D gaming pesanti + VRAM: il miglior test per verificare undervolt RDNA 2/3/4."
+            Description = "Simula carichi 3D gaming pesanti + VRAM. La versione Free usa il launcher (superposition_cli.exe è solo Pro)."
         },
         new()
         {
             Kind = GpuStressToolKind.FurMark2,
-            DisplayName = "FurMark 2 (Stress Termico VRM / Hotspot & Power Limit)",
+            DisplayName = "FurMark 2 (Automatico 100% — Stress Termico & Power Limit)",
             OfficialDownloadUrl = "https://geeks3d.com/furmark/downloads/",
-            Description = "Leggero (~18 MB), perfetto per testare Power Limit, Hotspot ΔT e salute pasta termica in 30–60s."
+            Description = "Leggero (~18 MB), si avvia e si chiude automaticamente via CLI anche nella versione gratuita!"
         },
         new()
         {
@@ -84,18 +87,23 @@ public sealed class RadeonStressAutoTuner
     {
         string[] candidates = kind switch
         {
+            // IMPORTANT: Prefer the FREE GUI launcher Superposition.exe FIRST!
+            // bin\superposition_cli.exe requires a paid Superposition PRO license and exits silently without it!
             GpuStressToolKind.UnigineSuperposition => new[]
             {
-                @"C:\Program Files\Unigine\Superposition Benchmark\bin\superposition_cli.exe",
                 @"C:\Program Files\Unigine\Superposition Benchmark\Superposition.exe",
-                @"C:\Program Files (x86)\Unigine\Superposition Benchmark\bin\superposition_cli.exe",
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"RyzenTuner\GpuTools\Superposition\bin\superposition_cli.exe")
+                @"C:\Program Files (x86)\Unigine\Superposition Benchmark\Superposition.exe",
+                @"C:\Program Files\Unigine\Superposition Benchmark\bin\launcher.exe",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"RyzenTuner\GpuTools\Superposition\Superposition.exe"),
+                @"C:\Program Files\Unigine\Superposition Benchmark\bin\superposition_cli.exe"
             },
             GpuStressToolKind.UnigineHeaven => new[]
             {
+                @"C:\Program Files (x86)\Unigine\Heaven Benchmark 4.0\Heaven.exe",
+                @"C:\Program Files\Unigine\Heaven Benchmark 4.0\Heaven.exe",
                 @"C:\Program Files (x86)\Unigine\Heaven Benchmark 4.0\bin\heaven.exe",
                 @"C:\Program Files\Unigine\Heaven Benchmark 4.0\bin\heaven.exe",
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"RyzenTuner\GpuTools\Heaven\bin\heaven.exe")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"RyzenTuner\GpuTools\Heaven\Heaven.exe")
             },
             GpuStressToolKind.FurMark2 => new[]
             {
@@ -111,24 +119,100 @@ public sealed class RadeonStressAutoTuner
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    /// <summary>
+    /// Resolves the best launchable Superposition executable: if the caller passed bin\superposition_cli.exe,
+    /// returns the sibling root Superposition.exe launcher (or bin\launcher.exe) as a fallback that works
+    /// without a paid PRO license.
+    /// </summary>
+    public static string? ResolveSuperpositionLauncherFallback(string exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return null;
+        string file = Path.GetFileName(exePath);
+        if (!file.Equals("superposition_cli.exe", StringComparison.OrdinalIgnoreCase)) return null;
+
+        string? binDir = Path.GetDirectoryName(exePath);
+        if (string.IsNullOrEmpty(binDir)) return null;
+
+        string rootDir = Path.GetFullPath(Path.Combine(binDir, ".."));
+        string rootExe = Path.Combine(rootDir, "Superposition.exe");
+        if (File.Exists(rootExe)) return rootExe;
+
+        string launcherExe = Path.Combine(binDir, "launcher.exe");
+        if (File.Exists(launcherExe)) return launcherExe;
+
+        return null;
+    }
+
     public static string BuildArguments(GpuStressToolKind kind, string exePath, int durationSeconds)
     {
         string file = Path.GetFileName(exePath).ToLowerInvariant();
-        return kind switch
+        if (kind == GpuStressToolKind.FurMark2 && file == "furmark.exe")
         {
-            GpuStressToolKind.FurMark2 when file == "furmark.exe" =>
-                $"--demo furmark-gl --width 1920 --height 1080 --max-time {durationSeconds} --benchmark",
-            GpuStressToolKind.UnigineSuperposition when file.Contains("cli") =>
-                "-mode default -preset high -api directx",
-            _ => string.Empty
-        };
+            return $"--demo furmark-gl --width 1920 --height 1080 --max-time {durationSeconds} --benchmark";
+        }
+
+        // Unigine Superposition CLI v1.1 ONLY supports: superposition_cli -xml <file_name>
+        // (Passing "-mode default -preset high -api directx" is invalid and fails!)
+        if (kind == GpuStressToolKind.UnigineSuperposition && file == "superposition_cli.exe")
+        {
+            string? binDir = Path.GetDirectoryName(exePath);
+            if (!string.IsNullOrEmpty(binDir))
+            {
+                string sampleXml = Path.Combine(binDir, "pro_xml_samples", "single_run_high.xml");
+                if (File.Exists(sampleXml))
+                {
+                    return $"-xml \"{sampleXml}\"";
+                }
+            }
+            return string.Empty;
+        }
+
+        // GUI launchers (Superposition.exe, launcher.exe, Heaven.exe) run cleanly with no arguments
+        return string.Empty;
     }
 
-    /// <summary>
-    /// Runs a live GPU stability test using the selected external tool, monitors ADL2 Overdrive8
-    /// Hotspot/Edge/Power + Windows Display TDR Event ID 4101, auto-reverts on danger,
-    /// and AUTOMATICALLY trains RadeonMlEngine on the outcome!
-    /// </summary>
+    private static bool IsToolFamilyRunning(GpuStressToolKind kind, Process? rootProc)
+    {
+        try { if (rootProc != null && !rootProc.HasExited) return true; } catch { }
+
+        string[] watchNames = kind switch
+        {
+            GpuStressToolKind.UnigineSuperposition => new[] { "superposition", "launcher", "Superposition" },
+            GpuStressToolKind.UnigineHeaven => new[] { "heaven", "Heaven", "browser_x86" },
+            GpuStressToolKind.FurMark2 => new[] { "furmark", "FurMark_GUI" },
+            _ => Array.Empty<string>()
+        };
+
+        foreach (string name in watchNames)
+        {
+            try
+            {
+                if (Process.GetProcessesByName(name).Length > 0) return true;
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    private static bool IsSuperpositionEngineRunning()
+    {
+        try
+        {
+            // bin\superposition.exe is the 3D engine (distinct from launcher.exe)
+            foreach (var p in Process.GetProcessesByName("superposition"))
+            {
+                try
+                {
+                    if (p.MainModule?.FileName?.Contains(@"\bin\superposition.exe", StringComparison.OrdinalIgnoreCase) == true)
+                        return true;
+                }
+                catch { return true; }
+            }
+        }
+        catch { }
+        return false;
+    }
+
     public async Task<GpuStressRunResult> RunExternalGpuStressAsync(
         RadeonGpuBridge bridge,
         RadeonMlEngine mlEngine,
@@ -145,45 +229,91 @@ public sealed class RadeonStressAutoTuner
             return new GpuStressRunResult
             {
                 Passed = false,
-                Summary = "Tool GPU esterno non trovato: clicca 'Scarica Tool (1-Click)' o seleziona l'eseguibile (.exe) di Superposition / FurMark 2 / Heaven."
+                ToolFailedToLaunch = true,
+                Summary = "Tool GPU esterno non trovato: clicca 'Scarica (1-Click)' o seleziona Superposition.exe / FurMark 2 / Heaven."
             };
         }
 
-        // 1. Apply profile LIVE via ADL2 Overdrive8
+        string effectiveExe = executablePath;
+        bool isSuperpositionCli = toolKind == GpuStressToolKind.UnigineSuperposition &&
+                                  Path.GetFileName(effectiveExe).Equals("superposition_cli.exe", StringComparison.OrdinalIgnoreCase);
+
+        // 1. Apply profile LIVE via AMD ADLX
         var applyRes = bridge.ApplyProfileLive(profile);
         onProgress?.Invoke(applyRes.Message);
 
         DateTime startUtc = DateTime.UtcNow;
         var sw = Stopwatch.StartNew();
         double peakHot = 0, peakEdge = 0, peakDelta = 0, peakPower = 0;
-        int peakClk = 0;
+        int peakClk = 0, peakLoad = 0;
+        double activeLoadSeconds = 0;
         bool tdrDetected = false;
         bool thermalAbort = false;
         bool procCrashed = false;
+        bool toolFailed = false;
+        string launchNote = string.Empty;
 
-        var psi = new ProcessStartInfo
+        Process? proc = StartToolProcess(toolKind, effectiveExe, sec, out string? startError);
+        if (proc == null)
         {
-            FileName = executablePath,
-            Arguments = BuildArguments(toolKind, executablePath, sec),
-            WorkingDirectory = Path.GetDirectoryName(executablePath) ?? AppContext.BaseDirectory,
-            UseShellExecute = false
-        };
-
-        using var proc = new Process { StartInfo = psi };
-        try
-        {
-            proc.Start();
-        }
-        catch (Exception ex)
-        {
-            return new GpuStressRunResult { Passed = false, Summary = $"Impossibile avviare {Path.GetFileName(executablePath)}: {ex.Message}" };
+            return new GpuStressRunResult
+            {
+                Passed = false,
+                ToolFailedToLaunch = true,
+                Summary = $"Impossibile avviare {Path.GetFileName(effectiveExe)}: {startError}"
+            };
         }
 
+        // If user explicitly picked superposition_cli.exe (Pro-only!), check if it exits instantly without launching 3D
+        if (isSuperpositionCli)
+        {
+            await Task.Delay(2500, ct);
+            if (proc.HasExited && !IsSuperpositionEngineRunning())
+            {
+                string? fallback = ResolveSuperpositionLauncherFallback(effectiveExe);
+                proc.Dispose();
+                if (fallback != null)
+                {
+                    effectiveExe = fallback;
+                    launchNote = " (superposition_cli.exe richiede licenza Pro → avviato launcher Superposition.exe)";
+                    onProgress?.Invoke("⚠ superposition_cli.exe richiede Superposition Pro: avvio automatico del launcher Superposition.exe — premi RUN!");
+                    proc = StartToolProcess(toolKind, effectiveExe, sec, out startError);
+                    if (proc == null)
+                    {
+                        return new GpuStressRunResult
+                        {
+                            Passed = false,
+                            ToolFailedToLaunch = true,
+                            Summary = $"superposition_cli.exe richiede licenza Pro e fallback launcher fallito: {startError}"
+                        };
+                    }
+                }
+                else
+                {
+                    return new GpuStressRunResult
+                    {
+                        Passed = false,
+                        ToolFailedToLaunch = true,
+                        Summary = "superposition_cli.exe è uscito subito (richiede licenza Superposition PRO). Seleziona Superposition.exe oppure usa FurMark 2!"
+                    };
+                }
+            }
+        }
+
+        bool isGuiLauncher = toolKind == GpuStressToolKind.UnigineSuperposition &&
+                             !Path.GetFileName(effectiveExe).Equals("superposition_cli.exe", StringComparison.OrdinalIgnoreCase);
+
         try
         {
-            while (sw.Elapsed.TotalSeconds < sec && !ct.IsCancellationRequested)
+            double maxWallSeconds = isGuiLauncher ? sec + 60 : sec; // give user up to 60s to click RUN in free launcher
+            DateTime lastTick = DateTime.UtcNow;
+
+            while (sw.Elapsed.TotalSeconds < maxWallSeconds && activeLoadSeconds < sec && !ct.IsCancellationRequested)
             {
                 await Task.Delay(500, ct);
+                double dt = Math.Clamp((DateTime.UtcNow - lastTick).TotalSeconds, 0.1, 2.0);
+                lastTick = DateTime.UtcNow;
+
                 var tel = bridge.ReadLiveTelemetry();
                 if (tel.IsLiveData)
                 {
@@ -191,10 +321,21 @@ public sealed class RadeonStressAutoTuner
                     if (tel.EdgeTempC > peakEdge) peakEdge = tel.EdgeTempC;
                     if (tel.HotspotDeltaC > peakDelta) peakDelta = tel.HotspotDeltaC;
                     if (tel.CoreClockMHz > peakClk) peakClk = tel.CoreClockMHz;
+                    if (tel.GpuLoadPercent > peakLoad) peakLoad = tel.GpuLoadPercent;
                     if (tel.BoardPowerWatts > peakPower) peakPower = tel.BoardPowerWatts;
                 }
 
-                onProgress?.Invoke($"Stress GPU ({Path.GetFileName(executablePath)}) {sw.Elapsed.TotalSeconds:F0}/{sec}s • Core {tel.CoreClockMHz} MHz • Hotspot {tel.HotspotTempC:F0}°C (ΔT {tel.HotspotDeltaC:F0}°C) • {tel.BoardPowerWatts:F0}W");
+                // Count active GPU load seconds (for GUI launchers, don't burn test time while sitting idle in menu!)
+                bool underLoad = !isGuiLauncher || IsSuperpositionEngineRunning() || tel.GpuLoadPercent >= 40;
+                if (underLoad)
+                {
+                    activeLoadSeconds += dt;
+                }
+
+                string statusPrefix = isGuiLauncher && activeLoadSeconds < 1.0
+                    ? "Launcher aperto — premi RUN in Superposition per avviare il test 3D"
+                    : $"Stress GPU ({Path.GetFileName(effectiveExe)}) {activeLoadSeconds:F0}/{sec}s";
+                onProgress?.Invoke($"{statusPrefix} • Load {tel.GpuLoadPercent}% • Core {tel.CoreClockMHz} MHz • Hotspot {tel.HotspotTempC:F0}°C (ΔT {peakDelta:F0}°C) • {tel.BoardPowerWatts:F0}W");
 
                 // Thermal Watchdog Abort
                 if (tel.HotspotTempC >= bridge.DetectedGpu.Safety.MaxSafeHotspotC)
@@ -214,11 +355,16 @@ public sealed class RadeonStressAutoTuner
                     break;
                 }
 
-                if (proc.HasExited)
+                if (!IsToolFamilyRunning(toolKind, proc))
                 {
-                    if (proc.ExitCode != 0)
+                    if (proc.HasExited && proc.ExitCode != 0)
                     {
                         procCrashed = true;
+                    }
+                    else if (activeLoadSeconds < Math.Min(8.0, sec * 0.4))
+                    {
+                        // Tool exited before performing real GPU stress! NEVER treat as PASSED!
+                        toolFailed = true;
                     }
                     break;
                 }
@@ -226,7 +372,15 @@ public sealed class RadeonStressAutoTuner
         }
         finally
         {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            if (isGuiLauncher && activeLoadSeconds < 1.0)
+            {
+                // Keep launcher open if user didn't click RUN yet so they can see what happened
+            }
+            else
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            }
+            proc.Dispose();
         }
 
         sw.Stop();
@@ -236,22 +390,36 @@ public sealed class RadeonStressAutoTuner
             bridge.ResetGpuToStockLive();
         }
 
-        bool passed = !tdrDetected && !thermalAbort && !procCrashed && !ct.IsCancellationRequested;
+        // Strict verification: if a GUI launcher timed out with < 5s active 3D load, don't poison AI!
+        if (!tdrDetected && !thermalAbort && !procCrashed && activeLoadSeconds < Math.Min(8.0, sec * 0.4))
+        {
+            toolFailed = true;
+        }
 
-        // AUTOMATIC RDNA AI TRAINING (Online SGD — zero manual feedback needed!)
-        mlEngine.ObserveGpuTest(profile, bridge.DetectedGpu.Safety, passed, peakHot > 10 ? peakHot : 75.0);
+        bool passed = !toolFailed && !tdrDetected && !thermalAbort && !procCrashed && !ct.IsCancellationRequested;
 
-        string summary = passed
-            ? $"GPU STABILE ({sw.Elapsed.TotalSeconds:F0}s, 0 TDR) • Picco {peakClk} MHz • Hotspot {peakHot:F0}°C (ΔT {peakDelta:F0}°C) • {peakPower:F0}W — Radeon AI addestrata automaticamente!"
-            : (thermalAbort
-                ? $"ABORT TERMICO (Hotspot {peakHot:F0}°C) — GPU ripristinata Stock e AI aggiornata automaticamente."
-                : (tdrDetected
-                    ? $"INSTABILE: Driver Timeout TDR 4101 rilevato! GPU ripristinata Stock e Radeon AI ammorbidita automaticamente."
-                    : $"INSTABILE: {Path.GetFileName(executablePath)} terminato con errore — Radeon AI aggiornata automaticamente."));
+        // ONLY train RadeonMlEngine when a real test completed or a real crash/TDR/thermal fault happened!
+        // NEVER poison the ML model when the launcher/CLI failed to start!
+        if (!toolFailed && !ct.IsCancellationRequested)
+        {
+            mlEngine.ObserveGpuTest(bridge.DetectedGpu, profile, passed, peakHot > 10 ? peakHot : 75.0, bridge.LastDriverReadback);
+        }
+
+        string learned = mlEngine.GetLearnedLimitsSummary(bridge.DetectedGpu);
+        string summary = toolFailed
+            ? $"⚠ Nessun carico 3D rilevato da {Path.GetFileName(effectiveExe)} ({activeLoadSeconds:F0}s attivi){launchNote}. Premi RUN nel launcher oppure usa FurMark 2 (automatico CLI)! (AI non modificata)"
+            : (passed
+                ? $"✓ GPU STABILE ({activeLoadSeconds:F0}s carico reale, 0 TDR) • Load max {peakLoad}% • Picco {peakClk} MHz • Hotspot {peakHot:F0}°C (ΔT {peakDelta:F0}°C) • {peakPower:F0}W • {learned}"
+                : (thermalAbort
+                    ? $"ABORT TERMICO (Hotspot {peakHot:F0}°C) — GPU ripristinata Stock • {learned}"
+                    : (tdrDetected
+                        ? $"INSTABILE: Driver Timeout TDR 4101 rilevato! GPU ripristinata Stock • {learned}"
+                        : $"INSTABILE: {Path.GetFileName(effectiveExe)} terminato con errore • {learned}")));
 
         return new GpuStressRunResult
         {
             Passed = passed,
+            ToolFailedToLaunch = toolFailed,
             DriverTimeoutTdr4101 = tdrDetected,
             ThermalAbortTriggered = thermalAbort,
             ProcessCrashed = procCrashed,
@@ -259,10 +427,38 @@ public sealed class RadeonStressAutoTuner
             PeakEdgeTempC = peakEdge,
             PeakHotspotDeltaC = peakDelta,
             PeakCoreClockMHz = peakClk,
+            PeakGpuLoadPercent = peakLoad,
             PeakBoardPowerW = peakPower,
             DurationSeconds = Math.Round(sw.Elapsed.TotalSeconds, 1),
+            ActiveLoadSeconds = Math.Round(activeLoadSeconds, 1),
             Summary = summary
         };
+    }
+
+    private static Process? StartToolProcess(GpuStressToolKind kind, string executablePath, int sec, out string? error)
+    {
+        error = null;
+        string args = BuildArguments(kind, executablePath, sec);
+        string workDir = Path.GetDirectoryName(executablePath) ?? AppContext.BaseDirectory;
+        bool useShell = kind == GpuStressToolKind.UnigineSuperposition &&
+                        !Path.GetFileName(executablePath).Equals("superposition_cli.exe", StringComparison.OrdinalIgnoreCase);
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = executablePath,
+                Arguments = args,
+                WorkingDirectory = workDir,
+                UseShellExecute = useShell
+            };
+            return Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return null;
+        }
     }
 
     private const uint EvtQueryChannelPath = 0x1;

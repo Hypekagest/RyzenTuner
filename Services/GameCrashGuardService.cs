@@ -59,16 +59,16 @@ public sealed class GameCrashGuardService
             changes.Add("VRAM Fast Timing → OFF");
         }
 
-        int newVolt = Math.Clamp(current.CoreVoltageOrOffsetMv + 15, env.MinSafeVoltageMv, voltHi);
+        int newVolt = Math.Clamp(current.CoreVoltageOrOffsetMv + 25, env.MinSafeVoltageMv, voltHi);
         if (newVolt != current.CoreVoltageOrOffsetMv)
         {
-            changes.Add($"Voltaggio {current.CoreVoltageOrOffsetMv} → {newVolt} mV (+15 mV)");
+            changes.Add($"Voltaggio {current.CoreVoltageOrOffsetMv} → {newVolt} mV (+25 mV)");
         }
 
-        int newVram = Math.Clamp(current.VramClockMHz - 25, vramLo, env.HardMaxVramClockMHz);
+        int newVram = Math.Clamp(current.VramClockMHz - 50, vramLo, env.HardMaxVramClockMHz);
         if (newVram != current.VramClockMHz)
         {
-            changes.Add($"VRAM {current.VramClockMHz} → {newVram} MHz (-25 MHz)");
+            changes.Add($"VRAM {current.VramClockMHz} → {newVram} MHz (-50 MHz)");
         }
 
         int newMaxClk = Math.Clamp(current.MaxCoreClockMHz - 25, env.MinCoreClockMHz, env.HardMaxCoreClockMHz);
@@ -140,8 +140,8 @@ public sealed class GameCrashGuardService
         _lastGpuHealUtc = now;
         TotalGpuAutoHeals++;
 
-        // Train Radeon AI with the real in-game crash immediately!
-        mlEngine.ObserveGpuTest(currentProfile, bridge.DetectedGpu.Safety, passed: false, hotspotC: currentHotspotC > 10 ? currentHotspotC : 80.0);
+        // Train Radeon AI with exact per-GPU hard limits from the real in-game crash immediately!
+        mlEngine.ObserveGpuTest(bridge.DetectedGpu, currentProfile, passed: false, hotspotC: currentHotspotC > 10 ? currentHotspotC : 80.0, driverReadback: bridge.LastDriverReadback);
 
         var (healed, details) = HealGpuProfileAfterTdr(currentProfile, bridge.DetectedGpu.Safety, bridge.LastDriverReadback);
         bridge.ApplyProfileLive(healed);

@@ -4,6 +4,26 @@ using RyzenTuner.Models;
 
 namespace RyzenTuner.Services;
 
+/// <summary>
+/// Hard, persistent per-GPU stability boundaries learned from real tests, TDR crashes,
+/// and user crash reports. Unlike a tiny sigmoid bias drift, these hard bounds IMMEDIATELY
+/// prevent the AI from ever recommending a VRAM clock or undervolt that already crashed this GPU!
+/// </summary>
+public sealed class RadeonPerGpuLearnedLimits
+{
+    public string GpuKey { get; set; } = string.Empty;
+    public int? LowestFailedVramMHz { get; set; }
+    public int? MaxProvenStableVramMHz { get; set; }
+    public int? HighestFailedVoltageMv { get; set; }
+    public int? MinProvenStableVoltageMv { get; set; }
+    public int? LowestFailedMaxCoreMHz { get; set; }
+    public int? MaxProvenStableCoreMHz { get; set; }
+    public bool FastTimingCausedFailure { get; set; }
+    public int PassedTests { get; set; }
+    public int FailedTests { get; set; }
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class RadeonMlState
 {
     public double WeightUndervolt { get; set; } = -0.45;
@@ -11,18 +31,25 @@ public sealed class RadeonMlState
     public double Bias { get; set; } = 1.40;
     public int LocalSamples { get; set; }
     public int FleetSamples { get; set; } = 480; // Seeded community RDNA 2/3/4 baseline
+    public Dictionary<string, RadeonPerGpuLearnedLimits> PerGpuLimits { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
 /// <summary>
-/// Cutting-Edge RDNA 2/3/4 Machine Learning &amp; Automated RX-Tuner Advisor:
-/// - Predicts safe sweet-spot Undervolt, Min/Max GFX Clock, VRAM Clock + Fast Timing &amp; Power Limit
-///   specifically for AMD Radeon RX 6000 (RDNA 2), RX 7000 (RDNA 3), and RX 9000 (RDNA 4).
-/// - Includes a VRAM ECC Silent Error-Correction Regression Detector: detects when pushing GDDR6
-///   VRAM too high causes hidden ECC retries that reduce real throughput despite zero visual artifacts!
+/// RDNA 2/3/4 Machine Learning &amp; Real Per-GPU Hard-Bounded Sweet-Spot Advisor:
+/// - Conservative universal defaults on first run (-20 mV RDNA 2/3, -15 mV offset RDNA 4,
+///   factory Core Max, relaxed Min Core, VRAM ~+40 MHz capped at HwVramHi - 50, Fast Timing OFF).
+/// - REAL persistent learning per GPU: if a VRAM clock crashes (e.g. 2150 MHz), it IMMEDIATELY
+///   locks future AI predictions to &lt;= 2100 MHz (or MaxProvenStableVramMHz).
+///   If a Core Voltage crashes (e.g. 1140 mV), it IMMEDIATELY floors future AI predictions
+///   to &gt;= 1165 mV (never repeating the same failing undervolt!).
 /// </summary>
 public sealed class RadeonMlEngine
 {
+    private const int VramFailBackoffMHz = 50;
+    private const int VoltageFailBackoffMv = 25;
+    private const int CoreFailBackoffMHz = 25;
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly string _modelPath;
 
@@ -34,6 +61,32 @@ public sealed class RadeonMlEngine
         State = Load();
     }
 
+    private static string NormalizeGpuKey(RadeonGpuInfo? gpu)
+    {
+        if (gpu == null || string.IsNullOrWhiteSpace(gpu.AdapterName)) return "UNKNOWN_RADEON";
+        return gpu.AdapterName.Trim().ToUpperInvariant();
+    }
+
+    private RadeonPerGpuLearnedLimits GetOrCreateGpuLimits(RadeonGpuInfo? gpu)
+    {
+        string key = NormalizeGpuKey(gpu);
+        State.PerGpuLimits ??= new Dictionary<string, RadeonPerGpuLearnedLimits>(StringComparer.OrdinalIgnoreCase);
+        if (!State.PerGpuLimits.TryGetValue(key, out var limits))
+        {
+            limits = new RadeonPerGpuLearnedLimits { GpuKey = key };
+            State.PerGpuLimits[key] = limits;
+        }
+        return limits;
+    }
+
+    private RadeonPerGpuLearnedLimits? TryGetGpuLimits(RadeonGpuInfo? gpu)
+    {
+        string key = NormalizeGpuKey(gpu);
+        if (State.PerGpuLimits != null && State.PerGpuLimits.TryGetValue(key, out var limits))
+            return limits;
+        return null;
+    }
+
     private RadeonMlState Load()
     {
         try
@@ -41,7 +94,11 @@ public sealed class RadeonMlEngine
             if (File.Exists(_modelPath))
             {
                 var loaded = JsonSerializer.Deserialize<RadeonMlState>(File.ReadAllText(_modelPath), JsonOptions);
-                if (loaded != null) return loaded;
+                if (loaded != null)
+                {
+                    loaded.PerGpuLimits ??= new Dictionary<string, RadeonPerGpuLearnedLimits>(StringComparer.OrdinalIgnoreCase);
+                    return loaded;
+                }
             }
         }
         catch { }
@@ -60,12 +117,43 @@ public sealed class RadeonMlEngine
         catch { }
     }
 
+    public string GetLearnedLimitsSummary(RadeonGpuInfo gpu)
+    {
+        var l = TryGetGpuLimits(gpu);
+        if (l == null || (l.PassedTests == 0 && l.FailedTests == 0))
+        {
+            return "AI pronta (nessun crash registrato — limiti conservativi universali attivi)";
+        }
+
+        var parts = new List<string>();
+        if (l.LowestFailedVramMHz.HasValue)
+            parts.Add($"VRAM ≤ {l.LowestFailedVramMHz.Value - VramFailBackoffMHz} MHz (crash @{l.LowestFailedVramMHz.Value})");
+        else if (l.MaxProvenStableVramMHz.HasValue)
+            parts.Add($"VRAM provata {l.MaxProvenStableVramMHz.Value} MHz");
+
+        if (l.HighestFailedVoltageMv.HasValue)
+            parts.Add($"Volt ≥ {l.HighestFailedVoltageMv.Value + VoltageFailBackoffMv} mV (crash @{l.HighestFailedVoltageMv.Value})");
+        else if (l.MinProvenStableVoltageMv.HasValue)
+            parts.Add($"Volt provato {l.MinProvenStableVoltageMv.Value} mV");
+
+        if (l.FastTimingCausedFailure) parts.Add("FastTiming bloccato OFF");
+        parts.Add($"Test: {l.PassedTests} OK / {l.FailedTests} Fail");
+
+        return "AI Appresa: " + string.Join(" • ", parts);
+    }
+
+    public void ResetLearnedLimits(RadeonGpuInfo gpu)
+    {
+        string key = NormalizeGpuKey(gpu);
+        if (State.PerGpuLimits != null && State.PerGpuLimits.Remove(key))
+        {
+            Save();
+        }
+    }
+
     /// <summary>
-    /// Generates a universal Gaming-Safe AI Sweet-Spot profile tailored to ANY AMD Radeon RX 6000 / 7000 / 9000 SKU.
-    /// Uses real ADLX hardware ranges when available to ensure:
-    /// - Relaxed Min Core Clock (never chokes DX12 / menu load transients!)
-    /// - Moderate real-game Undervolt (-35 mV vs factory on RDNA 2/3, -25 mV offset on RDNA 4)
-    /// - Safe VRAM headroom (+60..80 MHz below VBIOS ceiling) with Fast Timing OFF by default
+    /// Generates a universal Gaming-Safe AI Sweet-Spot profile tailored to ANY AMD Radeon RX 6000 / 7000 / 9000 SKU,
+    /// STRICTLY obeying hard per-GPU bounds learned from every past crash/TDR and stability test!
     /// </summary>
     public RadeonTuningProfile PredictSweetSpotProfile(RadeonGpuInfo gpu, RadeonDriverReadback? driverReadback = null)
     {
@@ -75,41 +163,79 @@ public sealed class RadeonMlEngine
             return new RadeonTuningProfile { Name = "Non supportata (Solo RX 6000–9000)" };
         }
 
-        // Learned aggressiveness factor from local stability feedback (bounded conservatively for real games!)
-        double safetyBias = Math.Clamp((State.Bias - 1.40) * 0.22, -0.35, 0.20);
+        var learned = TryGetGpuLimits(gpu);
 
-        int baseVolt = env.DefaultVoltageMv;
-        if (!env.UsesVoltageOffsetMv && driverReadback is { IsAvailable: true, HwVoltageHi: >= 1000 })
-        {
-            // Relative to this specific GPU's real VBIOS factory ceiling (-35 mV safe universal undervolt!)
-            baseVolt = Math.Max(env.MinSafeVoltageMv, driverReadback.HwVoltageHi - 35);
-        }
+        int hwVoltHi = (!env.UsesVoltageOffsetMv && driverReadback is { IsAvailable: true, HwVoltageHi: >= 1000 })
+            ? Math.Min(driverReadback.HwVoltageHi, env.MaxSafeVoltageMv)
+            : env.MaxSafeVoltageMv;
+        int hwVoltLo = (!env.UsesVoltageOffsetMv && driverReadback is { IsAvailable: true, HwVoltageLo: >= 700 })
+            ? Math.Max(driverReadback.HwVoltageLo, env.MinSafeVoltageMv)
+            : env.MinSafeVoltageMv;
 
+        // 1. CONSERVATIVE UNIVERSAL CORE VOLTAGE (-20 mV on RDNA 2/3, -15 mV offset on RDNA 4!)
         int targetVolt = env.UsesVoltageOffsetMv
-            ? Math.Clamp((int)Math.Round(baseVolt - safetyBias * 15), env.MinSafeVoltageMv, env.MaxSafeVoltageMv)
-            : Math.Clamp((int)Math.Round(baseVolt - safetyBias * 20), env.MinSafeVoltageMv, driverReadback?.IsAvailable == true ? driverReadback.HwVoltageHi : env.MaxSafeVoltageMv);
+            ? Math.Clamp(-15, env.MinSafeVoltageMv, env.MaxSafeVoltageMv)
+            : Math.Clamp(hwVoltHi - 20, hwVoltLo, hwVoltHi);
 
-        int baseMaxClk = (driverReadback is { IsAvailable: true, IsAtFactory: true, MaxCoreClockMHz: >= 1800 })
-            ? driverReadback.MaxCoreClockMHz + 20
-            : env.DefaultMaxCoreClockMHz;
-        int maxClkHi = driverReadback?.IsAvailable == true ? Math.Min(driverReadback.HwMaxCoreHi, env.HardMaxCoreClockMHz) : env.HardMaxCoreClockMHz;
-        int targetMaxClk = Math.Clamp((int)Math.Round(baseMaxClk + safetyBias * 35), env.MinCoreClockMHz, maxClkHi);
-
-        // CRITICAL FOR GAMING STABILITY: Keep Min Core relaxed (at least 600 MHz below Max or VBIOS min)
-        // so RDNA 2/3/4 GPUs never suffer TDR 4101 crashes on sudden DX12 load/menu transitions!
-        int hwMinLo = driverReadback?.IsAvailable == true ? driverReadback.HwMinCoreLo : 500;
-        int targetMinClk = Math.Clamp(targetMaxClk - 700, hwMinLo, Math.Max(hwMinLo, targetMaxClk - 500));
-
-        // Safe VRAM margin: +60..80 MHz above floor, NEVER slamming the VBIOS ceiling by default!
-        int targetVram = env.DefaultVramClockMHz;
-        if (driverReadback is { IsAvailable: true, HwVramLo: >= 1500, HwVramHi: > 1600 })
+        // Hard learning override: NEVER recommend a voltage at or below a known crash voltage!
+        if (learned?.HighestFailedVoltageMv is int failedVolt)
         {
-            int span = driverReadback.HwVramHi - driverReadback.HwVramLo;
-            int safePush = Math.Min(80, (int)Math.Round(span * 0.50));
-            targetVram = Math.Clamp(driverReadback.HwVramLo + safePush, driverReadback.HwVramLo, driverReadback.HwVramHi - Math.Min(30, span / 4));
+            int safeFloorVolt = Math.Clamp(failedVolt + VoltageFailBackoffMv, hwVoltLo, hwVoltHi);
+            if (targetVolt < safeFloorVolt) targetVolt = safeFloorVolt;
+        }
+        else if (learned?.MinProvenStableVoltageMv is int provenVolt && provenVolt < targetVolt)
+        {
+            // Keep a +15 mV cushion above proven benchmark edge
+            targetVolt = Math.Clamp(provenVolt + 15, hwVoltLo, hwVoltHi);
         }
 
-        int targetPl = Math.Min(driverReadback?.IsAvailable == true ? driverReadback.HwPowerLimitHi : env.MaxPowerLimitPct, 8);
+        // 2. CONSERVATIVE CORE MAX CLOCK (stay at factory max by default; NEVER push beyond proven limit!)
+        int hwMaxClkHi = driverReadback?.IsAvailable == true
+            ? Math.Min(driverReadback.HwMaxCoreHi, env.HardMaxCoreClockMHz)
+            : env.HardMaxCoreClockMHz;
+        int targetMaxClk = (driverReadback is { IsAvailable: true, IsAtFactory: true, MaxCoreClockMHz: >= 1800 })
+            ? Math.Clamp(driverReadback.MaxCoreClockMHz, env.MinCoreClockMHz, hwMaxClkHi)
+            : Math.Clamp(env.DefaultMaxCoreClockMHz, env.MinCoreClockMHz, hwMaxClkHi);
+
+        if (learned?.LowestFailedMaxCoreMHz is int failedCore)
+        {
+            targetMaxClk = Math.Clamp(Math.Min(targetMaxClk, failedCore - CoreFailBackoffMHz), env.MinCoreClockMHz, hwMaxClkHi);
+        }
+
+        // Relaxed Min Core Clock (never chokes DX12 / menu load transitions!)
+        int hwMinLo = driverReadback?.IsAvailable == true ? driverReadback.HwMinCoreLo : 500;
+        int targetMinClk = Math.Clamp(targetMaxClk - 800, hwMinLo, Math.Max(hwMinLo, targetMaxClk - 600));
+
+        // 3. CONSERVATIVE VRAM CLOCK (NEVER slam VBIOS ceiling; hard-respect learned crash ceiling!)
+        int hwVramLo = driverReadback is { IsAvailable: true, HwVramLo: >= 1500 } ? driverReadback.HwVramLo : Math.Max(1800, env.DefaultVramClockMHz - 40);
+        int hwVramHi = driverReadback is { IsAvailable: true, HwVramHi: > 1600 } ? Math.Min(driverReadback.HwVramHi, env.HardMaxVramClockMHz) : env.HardMaxVramClockMHz;
+
+        // Default: +25% of range capped at +40 MHz (on RX 6900 XT 2000..2150 -> 2038 MHz!),
+        // and NEVER higher than HwVramHi - 50 MHz (2100 MHz max on RX 6900 XT!) unless manually overridden.
+        int span = Math.Max(0, hwVramHi - hwVramLo);
+        int safeVramPush = span > 0 ? Math.Min(40, (int)Math.Round(span * 0.25)) : 0;
+        int safeVramCeil = Math.Max(hwVramLo, hwVramHi - 50);
+        int targetVram = driverReadback is { IsAvailable: true, HwVramLo: >= 1500 }
+            ? Math.Clamp(hwVramLo + safeVramPush, hwVramLo, safeVramCeil)
+            : Math.Clamp(env.DefaultVramClockMHz, hwVramLo, safeVramCeil);
+
+        // HARD LEARNING OVERRIDE: if GPU ever crashed at VRAM X (e.g. 2150), NEVER recommend > X - 50 (e.g. 2100)!
+        if (learned?.LowestFailedVramMHz is int failedVram)
+        {
+            int hardLearnedVramCeil = Math.Clamp(failedVram - VramFailBackoffMHz, hwVramLo, hwVramHi);
+            if (targetVram > hardLearnedVramCeil) targetVram = hardLearnedVramCeil;
+            if (learned.MaxProvenStableVramMHz is int provenVram && provenVram <= hardLearnedVramCeil && provenVram > targetVram)
+            {
+                targetVram = Math.Clamp(provenVram, hwVramLo, hardLearnedVramCeil);
+            }
+        }
+        else if (learned?.MaxProvenStableVramMHz is int provenStableVram && provenStableVram > targetVram)
+        {
+            targetVram = Math.Clamp(provenStableVram, hwVramLo, safeVramCeil);
+        }
+
+        // Moderate Power Limit (+5% universal headroom)
+        int targetPl = Math.Min(driverReadback?.IsAvailable == true ? driverReadback.HwPowerLimitHi : env.MaxPowerLimitPct, 5);
 
         return RadeonGpuBridge.ClampProfile(new RadeonTuningProfile
         {
@@ -118,7 +244,7 @@ public sealed class RadeonMlEngine
             MaxCoreClockMHz = targetMaxClk,
             CoreVoltageOrOffsetMv = targetVolt,
             VramClockMHz = targetVram,
-            VramFastTiming = false, // OFF by default for rock-solid universal gaming stability!
+            VramFastTiming = false, // Always OFF by default for universal crash-free gaming!
             PowerLimitPercent = targetPl,
             ZeroRpmEnabled = true,
             MaxFanSpeedPercent = 75
@@ -126,8 +252,7 @@ public sealed class RadeonMlEngine
     }
 
     /// <summary>
-    /// Evaluates a VRAM clock escalation curve to detect silent GDDR6 ECC error-correction regression:
-    /// if a higher VRAM clock yields lower real throughput (&gt;= 1.5% drop vs peak), stops and selects peak MHz!
+    /// Evaluates a VRAM clock escalation curve to detect silent GDDR6 ECC error-correction regression.
     /// </summary>
     public static (int OptimalVramMHz, bool EccRegressionDetected, string Explanation) DetectVramEccCliff(
         IReadOnlyList<(int VramMHz, double Score)> samples)
@@ -160,8 +285,57 @@ public sealed class RadeonMlEngine
         return (bestMhz, eccDetected, msg);
     }
 
-    public void ObserveGpuTest(RadeonTuningProfile profile, RadeonGpuSafetyEnvelope env, bool passed, double hotspotC)
+    /// <summary>
+    /// Records a real GPU stability outcome WITH exact per-GPU hard limits (VRAM ceiling, Voltage floor,
+    /// Core ceiling, FastTiming lock) so the AI IMMEDIATELY learns from every crash!
+    /// </summary>
+    public void ObserveGpuTest(RadeonGpuInfo? gpu, RadeonTuningProfile profile, bool passed, double hotspotC, RadeonDriverReadback? driverReadback = null)
     {
+        var env = gpu?.Safety ?? new RadeonGpuSafetyEnvelope { Generation = RadeonRdnaGeneration.Rdna2Rx6000, IsSupported = true };
+        var limits = GetOrCreateGpuLimits(gpu);
+        bool reallyStable = passed && hotspotC < env.MaxSafeHotspotC;
+
+        int vramFloor = driverReadback is { IsAvailable: true, HwVramLo: >= 1500 } ? driverReadback.HwVramLo : Math.Max(1800, env.DefaultVramClockMHz - 40);
+        int voltCeil = (!env.UsesVoltageOffsetMv && driverReadback is { IsAvailable: true, HwVoltageHi: >= 1000 })
+            ? Math.Min(driverReadback.HwVoltageHi, env.MaxSafeVoltageMv)
+            : env.MaxSafeVoltageMv;
+
+        if (reallyStable)
+        {
+            limits.PassedTests++;
+            if (!limits.MaxProvenStableVramMHz.HasValue || profile.VramClockMHz > limits.MaxProvenStableVramMHz.Value)
+                limits.MaxProvenStableVramMHz = profile.VramClockMHz;
+            if (!limits.MinProvenStableVoltageMv.HasValue || profile.CoreVoltageOrOffsetMv < limits.MinProvenStableVoltageMv.Value)
+                limits.MinProvenStableVoltageMv = profile.CoreVoltageOrOffsetMv;
+            if (!limits.MaxProvenStableCoreMHz.HasValue || profile.MaxCoreClockMHz > limits.MaxProvenStableCoreMHz.Value)
+                limits.MaxProvenStableCoreMHz = profile.MaxCoreClockMHz;
+        }
+        else
+        {
+            limits.FailedTests++;
+            // Record hard failure bounds ONLY for settings that are actually pushed beyond stock/safe baseline!
+            if (profile.VramClockMHz > vramFloor)
+            {
+                if (!limits.LowestFailedVramMHz.HasValue || profile.VramClockMHz < limits.LowestFailedVramMHz.Value)
+                    limits.LowestFailedVramMHz = profile.VramClockMHz;
+            }
+            if ((env.UsesVoltageOffsetMv && profile.CoreVoltageOrOffsetMv < 0) ||
+                (!env.UsesVoltageOffsetMv && profile.CoreVoltageOrOffsetMv < voltCeil))
+            {
+                if (!limits.HighestFailedVoltageMv.HasValue || profile.CoreVoltageOrOffsetMv > limits.HighestFailedVoltageMv.Value)
+                    limits.HighestFailedVoltageMv = profile.CoreVoltageOrOffsetMv;
+            }
+            if (profile.MaxCoreClockMHz > env.DefaultMaxCoreClockMHz)
+            {
+                if (!limits.LowestFailedMaxCoreMHz.HasValue || profile.MaxCoreClockMHz < limits.LowestFailedMaxCoreMHz.Value)
+                    limits.LowestFailedMaxCoreMHz = profile.MaxCoreClockMHz;
+            }
+            if (profile.VramFastTiming)
+                limits.FastTimingCausedFailure = true;
+        }
+        limits.UpdatedAtUtc = DateTime.UtcNow;
+
+        // Also update the Online SGD logistic weights for cross-feature confidence
         double uvAgg = env.UsesVoltageOffsetMv
             ? Math.Abs(profile.CoreVoltageOrOffsetMv) / 100.0
             : Math.Max(0, (env.MaxSafeVoltageMv - profile.CoreVoltageOrOffsetMv) / 150.0);
@@ -169,9 +343,9 @@ public sealed class RadeonMlEngine
 
         double logit = State.Bias + State.WeightUndervolt * uvAgg + State.WeightVramPush * vramPush;
         double pred = 1.0 / (1.0 + Math.Exp(-logit));
-        double target = (passed && hotspotC < env.MaxSafeHotspotC) ? 1.0 : 0.0;
+        double target = reallyStable ? 1.0 : 0.0;
         double err = target - pred;
-        const double lr = 0.14;
+        const double lr = 0.20;
 
         State.Bias = Math.Clamp(State.Bias + lr * err, -2.0, 3.0);
         State.WeightUndervolt = Math.Clamp(State.WeightUndervolt + lr * err * uvAgg, -2.0, 0.5);
@@ -179,4 +353,8 @@ public sealed class RadeonMlEngine
         State.LocalSamples++;
         Save();
     }
+
+    // Legacy compatibility overload
+    public void ObserveGpuTest(RadeonTuningProfile profile, RadeonGpuSafetyEnvelope env, bool passed, double hotspotC)
+        => ObserveGpuTest(new RadeonGpuInfo { AdapterName = env.ArchitectureLabel, Safety = env, Generation = env.Generation }, profile, passed, hotspotC);
 }

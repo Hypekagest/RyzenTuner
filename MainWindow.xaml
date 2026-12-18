@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v5.1.7 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
+        Title="RyzenTuner v5.1.8 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v5.1.7 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v5.1.8 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource CaptionButton}" Click="WindowMinimize_Click" ToolTip="Riduci a icona">
@@ -75,7 +75,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v5.1.7 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v5.1.8 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -1466,7 +1466,7 @@
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Content="🌐 Apri Guida Completa nel Browser" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="14,0,0,0" Click="OpenHtmlGuide_Click" />
                                 <StackPanel>
-                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.7" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.8" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
                                     <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}"
                                                Text="Spiegata in italiano semplice anche se parti da zero: cosa significa ogni sigla, cosa fa ogni pulsante e da dove conviene iniziare. Clicca qualsiasi screenshot per ingrandirlo a schermo intero!" />
                                 </StackPanel>
@@ -1917,8 +1917,9 @@
                                         <Slider Minimum="{Binding RadeonSliderPowerLo}" Maximum="{Binding RadeonSliderPowerHi}" Value="{Binding RadeonPowerLimitPct}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,10" />
 
                                         <WrapPanel Margin="0,2,0,0">
-                                            <CheckBox Content="VRAM Fast Timing (Latenza Ridotta)" IsChecked="{Binding RadeonVramFastTiming}" Margin="0,0,16,4" />
-                                            <CheckBox Content="Zero-RPM Silenzioso in Idle" IsChecked="{Binding RadeonZeroRpm}" Margin="0,0,0,4" />
+                                            <CheckBox Content="VRAM Fast Timing (Latenza Ridotta)" IsChecked="{Binding RadeonVramFastTiming}" Margin="0,0,14,4" />
+                                            <CheckBox Content="Zero-RPM Silenzioso" IsChecked="{Binding RadeonZeroRpm}" Margin="0,0,14,4" />
+                                            <CheckBox Content="🛡 Game Crash Guard (Auto-Stabilizza su TDR 4101)" IsChecked="{Binding GameCrashGuardEnabled}" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,4" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </Grid>
@@ -1994,7 +1995,7 @@
                                         <TextBlock Text="{Binding RadeonTestStatus}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,6" />
                                         <WrapPanel>
                                             <Button Content="🔥 Applica Live &amp; Testa GPU (Addestra AI Auto)" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanRunRadeonTest}" Click="RunRadeonStress_Click" Margin="0,0,8,0" />
-                                            <Button Content="🤖 Auto-Tuner Undervolt GPU (-15 mV + TDR Watchdog)" Style="{StaticResource SecondaryButton}" IsEnabled="{Binding CanRunRadeonTest}" Click="RunRadeonAutoTuner_Click" />
+                                            <Button Content="🤖 Auto-Tuner Undervolt GPU (-15 mV + Margine Gaming +30 mV)" Style="{StaticResource SecondaryButton}" IsEnabled="{Binding CanRunRadeonTest}" Click="RunRadeonAutoTuner_Click" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
@@ -2089,6 +2090,15 @@
                                 </StackPanel>
                             </Border>
                         </Grid>
+
+                        <!-- Game Crash Guard Auto-Healing Watchdog Card -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="🛡  GAME CRASH GUARD (AUTO-CURA AUTOMATICA IN GIOCO — CPU &amp; GPU)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                <CheckBox Content="Attiva Game Crash Guard in background (rileva TDR 4101 GPU / WHEA CPU durante i giochi, ammorbidisce il profilo e addestra l'AI)" IsChecked="{Binding GameCrashGuardEnabled}" Margin="0,0,0,6" />
+                                <TextBlock Text="{Binding GameCrashGuardStatus}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
 
                         <!-- Automatic GitHub Releases Updater Card -->
                         <Border Style="{StaticResource CardBorder}" BorderBrush="#43C481" Margin="0,0,0,10">

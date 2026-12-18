@@ -22,8 +22,30 @@ public sealed partial class MainViewModel
     private RadeonGpuBridge? _radeonBridge;
     private RadeonMlEngine? _radeonMlEngine;
     private readonly RadeonStressAutoTuner _radeonStressTuner = new();
+    private readonly GameCrashGuardService _crashGuard = new();
     private CancellationTokenSource? _radeonTestCts;
     private int _radeonTickCounter;
+    private string _gameCrashGuardStatus = "🛡 Attivo in background: monitora TDR 4101 (GPU) e WHEA 18/19 (CPU) durante i giochi e stabilizza automaticamente il profilo.";
+
+    public bool GameCrashGuardEnabled
+    {
+        get => _appSettings.GameCrashGuardEnabled;
+        set
+        {
+            if (_appSettings.GameCrashGuardEnabled != value)
+            {
+                _appSettings.GameCrashGuardEnabled = value;
+                _settingsService.Save(_appSettings);
+                if (value) _crashGuard.ArmBaselineNow();
+                OnPropertyChanged();
+                GameCrashGuardStatus = value
+                    ? "🛡 Attivo in background: auto-stabilizza GPU (+15 mV, -25 MHz) e CPU (CO +4) in caso di crash in gioco."
+                    : "Game Crash Guard disattivato.";
+            }
+        }
+    }
+
+    public string GameCrashGuardStatus { get => _gameCrashGuardStatus; private set { _gameCrashGuardStatus = value; OnPropertyChanged(); } }
 
     // --- DRAM STICK / SPD IDENTITY ---
     private DramStickIdentity _dramStickIdentity = new();
@@ -584,7 +606,8 @@ public sealed partial class MainViewModel
         RadeonGpu = _radeonBridge.DetectedGpu;
         RadeonTelemetry = _radeonBridge.ReadLiveTelemetry();
         RadeonDriverReadback = _radeonBridge.ReadDriverReadback();
-        RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu);
+        RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
+        _crashGuard.ArmBaselineNow();
         // Clamp initial sliders cleanly inside real ADLX VBIOS limits!
         if (RadeonDriverReadback.IsAvailable)
         {
@@ -684,6 +707,7 @@ public sealed partial class MainViewModel
         }
         var res = _radeonBridge.ApplyProfileLive(RadeonProfile);
         RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+        _crashGuard.ArmBaselineNow();
         RadeonStatusText = res.Message;
         LastSmuActionBanner = res.Message;
         AppendLog($"[Radeon GPU Lab] {res.Message}");
@@ -767,6 +791,7 @@ public sealed partial class MainViewModel
 
         try
         {
+            bool hitInstability = false;
             for (int step = 0; step < 6; step++)
             {
                 _radeonTestCts.Token.ThrowIfCancellationRequested();
@@ -791,21 +816,28 @@ public sealed partial class MainViewModel
                     int nextVolt = currentVolt - 15;
                     if (nextVolt < env.MinSafeVoltageMv)
                     {
-                        RadeonTestStatus = $"✓ Auto-Tuner completato al pavimento sicuro: {bestStableVolt} mV stabile! (Radeon AI aggiornata automaticamente)";
                         break;
                     }
                     currentVolt = nextVolt;
                 }
                 else
                 {
-                    int safeBackoff = Math.Clamp(bestStableVolt + (step == 0 ? 20 : 15), env.MinSafeVoltageMv, env.MaxSafeVoltageMv);
-                    RadeonVoltageMv = safeBackoff;
-                    _radeonBridge.ApplyProfileLive(RadeonProfile);
-                    RadeonTestStatus = $"Instabilità rilevata a {currentVolt} mV → backoff automatico a {safeBackoff} mV applicato LIVE e salvato! (Radeon AI aggiornata)";
-                    AppendLog($"[Radeon Auto-Tuner] {RadeonTestStatus}");
+                    hitInstability = true;
                     break;
                 }
             }
+
+            // Universal Real-Gaming Anti-Transient Safety Margin (+30 mV above benchmark edge!)
+            // Prevents DX12 / Unreal Engine transient spikes from crashing real games even when short benchmarks pass.
+            int gamingSafeVolt = Math.Clamp(bestStableVolt + 30, RadeonSliderVoltLo, RadeonSliderVoltHi);
+            RadeonVoltageMv = gamingSafeVolt;
+            var applySafe = _radeonBridge.ApplyProfileLive(RadeonProfile);
+            RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+            _crashGuard.ArmBaselineNow();
+            RadeonTestStatus = hitInstability
+                ? $"🛡 Instabilità trovata a {currentVolt} mV → margine Gaming anti-transitori (+30 mV) applicato LIVE a {gamingSafeVolt} mV! (Radeon AI aggiornata)"
+                : $"✓ Auto-Tuner completato: bordo benchmark {bestStableVolt} mV → applicato LIVE con margine Gaming +30 mV a {gamingSafeVolt} mV!";
+            AppendLog($"[Radeon Auto-Tuner] {RadeonTestStatus}");
         }
         catch (OperationCanceledException)
         {
@@ -927,9 +959,9 @@ public sealed partial class MainViewModel
     public void ApplyRadeonAiSweetSpot()
     {
         if (_radeonMlEngine == null || !IsRadeonGpuSupported) return;
-        RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu);
+        RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
         RaiseRadeonProfileChanged();
-        RadeonStatusText = $"Radeon AI Sweet-Spot generato per {RadeonGpu.AdapterName}: Max {RadeonMaxClockMHz} MHz @ {RadeonVoltageMv} mV, VRAM {RadeonVramClockMHz} MHz (Fast Timing {(RadeonVramFastTiming ? "ON" : "OFF")}), PL {RadeonPowerLimitPct:+#;-#;0}%.";
+        RadeonStatusText = $"Profilo Gaming-Safe RDNA AI generato per {RadeonGpu.AdapterName}: Core {RadeonMinClockMHz}–{RadeonMaxClockMHz} MHz @ {RadeonVoltageMv} mV, VRAM {RadeonVramClockMHz} MHz (Fast Timing {(RadeonVramFastTiming ? "ON" : "OFF")}), PL {RadeonPowerLimitPct:+#;-#;0}%.";
         LastSmuActionBanner = RadeonStatusText;
         AppendLog($"[Radeon AI] {RadeonStatusText}");
     }
@@ -989,6 +1021,51 @@ public sealed partial class MainViewModel
         if (_radeonBridge != null && IsRadeonGpuSupported && (IsRadeonGpuView || GamingOverlayEnabled || _radeonTickCounter % 5 == 0))
         {
             RadeonTelemetry = _radeonBridge.ReadLiveTelemetry();
+        }
+
+        // Universal Background Game Crash Guard (polls every 4 ticks when no controlled stress test is running)
+        if (GameCrashGuardEnabled && _radeonTickCounter % 4 == 0 && !IsRadeonTestRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning)
+        {
+            if (_radeonBridge != null && _radeonMlEngine != null && IsRadeonGpuSupported)
+            {
+                var gpuHeal = _crashGuard.PollGpuTdrAndHeal(_radeonBridge, _radeonMlEngine, RadeonProfile, RadeonTelemetry.HotspotTempC);
+                if (gpuHeal?.HealedGpu == true && gpuHeal.HealedGpuProfile != null)
+                {
+                    RadeonProfile = gpuHeal.HealedGpuProfile;
+                    RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+                    RaiseRadeonProfileChanged();
+                    OnPropertyChanged(nameof(RadeonMlSamples));
+                    RadeonStatusText = gpuHeal.Summary;
+                    GameCrashGuardStatus = gpuHeal.Summary;
+                    LastSmuActionBanner = gpuHeal.Summary;
+                    AppendLog(gpuHeal.Summary);
+                }
+            }
+
+            int? failingCoreIdx = _crashGuard.PollNewCpuWheaCore(_wheaService, Topology);
+            if (failingCoreIdx.HasValue)
+            {
+                var targetCore = Cores.FirstOrDefault(c => c.CoreIndex == failingCoreIdx.Value);
+                if (targetCore != null && targetCore.CurveOptimizerOffset < 0)
+                {
+                    int oldCo = targetCore.CurveOptimizerOffset;
+                    int newCo = GameCrashGuardService.HealCpuCoreCoAfterWhea(oldCo, Safety);
+                    if (newCo != oldCo)
+                    {
+                        targetCore.CurveOptimizerOffset = newCo;
+                        targetCore.RecommendedCoOffset = newCo;
+                        _mlEngine.ObserveCoreTest(Topology, targetCore.CoreIndex, oldCo, (int)Math.Round(targetCore.CurrentClockMHz), Safety.DefaultAllCoreVoltageV, false, true);
+                        if (_smuBridge.LiveSmuWriteReady)
+                        {
+                            _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [targetCore.CoreIndex] = newCo });
+                        }
+                        string msg = $"🛡 Game Crash Guard: WHEA su Core #{targetCore.CoreIndex}! CO auto-stabilizzato {oldCo} → {newCo} (+4) e RyzenPilot AI aggiornata.";
+                        GameCrashGuardStatus = msg;
+                        LastSmuActionBanner = msg;
+                        AppendLog(msg);
+                    }
+                }
+            }
         }
     }
 

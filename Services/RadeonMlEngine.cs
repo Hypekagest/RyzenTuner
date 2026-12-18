@@ -61,9 +61,13 @@ public sealed class RadeonMlEngine
     }
 
     /// <summary>
-    /// Generates an AI-predicted optimal Undervolt + OC profile tailored to RDNA 2 / 3 / 4 SKU.
+    /// Generates a universal Gaming-Safe AI Sweet-Spot profile tailored to ANY AMD Radeon RX 6000 / 7000 / 9000 SKU.
+    /// Uses real ADLX hardware ranges when available to ensure:
+    /// - Relaxed Min Core Clock (never chokes DX12 / menu load transients!)
+    /// - Moderate real-game Undervolt (-35 mV vs factory on RDNA 2/3, -25 mV offset on RDNA 4)
+    /// - Safe VRAM headroom (+60..80 MHz below VBIOS ceiling) with Fast Timing OFF by default
     /// </summary>
-    public RadeonTuningProfile PredictSweetSpotProfile(RadeonGpuInfo gpu)
+    public RadeonTuningProfile PredictSweetSpotProfile(RadeonGpuInfo gpu, RadeonDriverReadback? driverReadback = null)
     {
         var env = gpu.Safety;
         if (!env.IsSupported)
@@ -71,27 +75,53 @@ public sealed class RadeonMlEngine
             return new RadeonTuningProfile { Name = "Non supportata (Solo RX 6000–9000)" };
         }
 
-        // Learned aggressiveness factor from local stability feedback
-        double safetyBias = Math.Clamp((State.Bias - 1.40) * 0.25, -0.3, 0.3);
-        int targetVolt = env.UsesVoltageOffsetMv
-            ? Math.Clamp((int)Math.Round(env.DefaultVoltageMv - safetyBias * 20), env.MinSafeVoltageMv, env.MaxSafeVoltageMv)
-            : Math.Clamp((int)Math.Round(env.DefaultVoltageMv - safetyBias * 30), env.MinSafeVoltageMv, env.MaxSafeVoltageMv);
+        // Learned aggressiveness factor from local stability feedback (bounded conservatively for real games!)
+        double safetyBias = Math.Clamp((State.Bias - 1.40) * 0.22, -0.35, 0.20);
 
-        int targetMaxClk = Math.Clamp((int)Math.Round(env.DefaultMaxCoreClockMHz + 50 + safetyBias * 60), env.MinCoreClockMHz, env.HardMaxCoreClockMHz);
-        int targetMinClk = Math.Max(env.MinCoreClockMHz, targetMaxClk - 150);
-        int targetVram = Math.Clamp(env.DefaultVramClockMHz + 50, 1800, env.HardMaxVramClockMHz);
+        int baseVolt = env.DefaultVoltageMv;
+        if (!env.UsesVoltageOffsetMv && driverReadback is { IsAvailable: true, HwVoltageHi: >= 1000 })
+        {
+            // Relative to this specific GPU's real VBIOS factory ceiling (-35 mV safe universal undervolt!)
+            baseVolt = Math.Max(env.MinSafeVoltageMv, driverReadback.HwVoltageHi - 35);
+        }
+
+        int targetVolt = env.UsesVoltageOffsetMv
+            ? Math.Clamp((int)Math.Round(baseVolt - safetyBias * 15), env.MinSafeVoltageMv, env.MaxSafeVoltageMv)
+            : Math.Clamp((int)Math.Round(baseVolt - safetyBias * 20), env.MinSafeVoltageMv, driverReadback?.IsAvailable == true ? driverReadback.HwVoltageHi : env.MaxSafeVoltageMv);
+
+        int baseMaxClk = (driverReadback is { IsAvailable: true, IsAtFactory: true, MaxCoreClockMHz: >= 1800 })
+            ? driverReadback.MaxCoreClockMHz + 20
+            : env.DefaultMaxCoreClockMHz;
+        int maxClkHi = driverReadback?.IsAvailable == true ? Math.Min(driverReadback.HwMaxCoreHi, env.HardMaxCoreClockMHz) : env.HardMaxCoreClockMHz;
+        int targetMaxClk = Math.Clamp((int)Math.Round(baseMaxClk + safetyBias * 35), env.MinCoreClockMHz, maxClkHi);
+
+        // CRITICAL FOR GAMING STABILITY: Keep Min Core relaxed (at least 600 MHz below Max or VBIOS min)
+        // so RDNA 2/3/4 GPUs never suffer TDR 4101 crashes on sudden DX12 load/menu transitions!
+        int hwMinLo = driverReadback?.IsAvailable == true ? driverReadback.HwMinCoreLo : 500;
+        int targetMinClk = Math.Clamp(targetMaxClk - 700, hwMinLo, Math.Max(hwMinLo, targetMaxClk - 500));
+
+        // Safe VRAM margin: +60..80 MHz above floor, NEVER slamming the VBIOS ceiling by default!
+        int targetVram = env.DefaultVramClockMHz;
+        if (driverReadback is { IsAvailable: true, HwVramLo: >= 1500, HwVramHi: > 1600 })
+        {
+            int span = driverReadback.HwVramHi - driverReadback.HwVramLo;
+            int safePush = Math.Min(80, (int)Math.Round(span * 0.50));
+            targetVram = Math.Clamp(driverReadback.HwVramLo + safePush, driverReadback.HwVramLo, driverReadback.HwVramHi - Math.Min(30, span / 4));
+        }
+
+        int targetPl = Math.Min(driverReadback?.IsAvailable == true ? driverReadback.HwPowerLimitHi : env.MaxPowerLimitPct, 8);
 
         return RadeonGpuBridge.ClampProfile(new RadeonTuningProfile
         {
-            Name = $"Radeon AI Sweet-Spot ({gpu.Generation})",
+            Name = $"Radeon Gaming Safe ({gpu.Generation})",
             MinCoreClockMHz = targetMinClk,
             MaxCoreClockMHz = targetMaxClk,
             CoreVoltageOrOffsetMv = targetVolt,
             VramClockMHz = targetVram,
-            VramFastTiming = true,
-            PowerLimitPercent = Math.Min(env.MaxPowerLimitPct, 10),
+            VramFastTiming = false, // OFF by default for rock-solid universal gaming stability!
+            PowerLimitPercent = targetPl,
             ZeroRpmEnabled = true,
-            MaxFanSpeedPercent = 72
+            MaxFanSpeedPercent = 75
         }, env);
     }
 

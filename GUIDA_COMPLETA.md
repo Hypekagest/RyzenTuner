@@ -1,4 +1,4 @@
-# 📖 Guida Completa a RyzenTuner `v5.1.7` — Spiegata Semplice (anche da Zero!)
+# 📖 Guida Completa a RyzenTuner `v5.1.8` — Spiegata Semplice (anche da Zero!)
 
 **Autore:** Hypekagest © 2026 — Tutti i diritti riservati. Vietata la distribuzione senza consenso.  
 **Architettura:** 100% Zero-WinRing0 (Driver **PawnIO** firmato Microsoft + **AMD ADLX** nativo).  
@@ -207,7 +207,8 @@ Sezione dedicata **esclusivamente** alle schede video AMD **RX 6000 (RDNA 2)**, 
   - **`↺ Ripristina Stock GPU`:** riporta subito la scheda video alle impostazioni di fabbrica.
   - **`🧠 Calcola Sweet-Spot RDNA AI`:** propone un profilo bilanciato/ottimizzato per la tua scheda.
   - **`⬇ Esporta Adrenalin (.xml)`:** salva il profilo in formato `.xml` importabile anche in AMD Software: Adrenalin.
-- **Test Stabilità & Auto-Tuner GPU:** rileva automaticamente (o scarica in 1 click) **Unigine Superposition**, **FurMark 2** o **Heaven**, applica le impostazioni live, controlla temperature ed eventuali crash driver (`TDR 4101`), trova automaticamente l'undervolt stabile (step `-15 mV`) e addestra la **Radeon AI** da solo!
+- **Test Stabilità & Auto-Tuner GPU (+ Margine Gaming `+30 mV`):** rileva automaticamente (o scarica in 1 click) **Unigine Superposition**, **FurMark 2** o **Heaven**, applica le impostazioni live, controlla temperature ed eventuali crash driver (`TDR 4101`), trova automaticamente l'undervolt stabile aggiungendo **+30 mV di margine anti-transitori per i giochi reali**, e addestra la **Radeon AI** da solo!
+- **🛡 Game Crash Guard (Auto-Cura in Gioco — CPU & GPU):** attivo di default in background! Se un gioco reale dovesse provocare un crash driver GPU (`TDR 4101`) o un errore CPU (`WHEA 18/19`), RyzenTuner lo intercetta, ammorbidisce automaticamente il profilo (`+15 mV` / `-25 MHz` GPU + disattiva Fast Timing, oppure `CO +4` sul singolo core CPU), aggiorna l'AI e salva il profilo stabilizzato!
 
 ---
 

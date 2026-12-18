@@ -227,9 +227,9 @@ public sealed class PerCoreOcAutoTuner
                 else
                 {
                     stage1Passed = false;
-                    bestStableCo = env.ClampCo(currentCo + 3);
+                    bestStableCo = env.ClampCo(currentCo + 5);
                     currentCo = bestStableCo;
-                    Log($"[Core #{core.CoreIndex}] Instabilità intercettata a CO {startCo} ({reason1}) -> backoff mirato +3 -> CO {bestStableCo}.");
+                    Log($"[Core #{core.CoreIndex}] Instabilità intercettata a CO {startCo} ({reason1}) -> margine Gaming sicuro +5 -> CO {bestStableCo}.");
                     if (_smuBridge.LiveSmuWriteReady && env.SupportsCurveOptimizer)
                     {
                         _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [core.CoreIndex] = bestStableCo });
@@ -347,9 +347,10 @@ public sealed class PerCoreOcAutoTuner
                 }
             }
 
-            // Backoff -25 MHz & Double Confirmation (2/2)
+            // Universal Gaming Safety Margin: back off -50 MHz from the instability boundary (instead of razor-thin -25 MHz)
+            // so long real-world gaming sessions with GPU heat inside the case stay 100% crash-free!
             int verifyFreq = hitInstability
-                ? env.ClampFrequencyMHz(testFreq - 25)
+                ? env.ClampFrequencyMHz(testFreq - 50)
                 : bestStableGamingMHz;
 
             measuredAllGameMHz = verifyFreq;

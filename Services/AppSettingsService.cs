@@ -21,6 +21,7 @@ public sealed class AppSettings
     public bool X3dSmartParkingEnabled { get; set; }
     public bool GamingOverlayEnabled { get; set; }
     public bool AutoCheckUpdatesOnStartup { get; set; } = true;
+    public bool GameCrashGuardEnabled { get; set; } = true;
     public Models.HudOverlaySettings HudSettings { get; set; } = new();
     public List<Models.AppProfileRule> CustomAppRules { get; set; } = new();
 }

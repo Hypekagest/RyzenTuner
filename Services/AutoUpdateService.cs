@@ -41,7 +41,7 @@ public sealed class AutoUpdateService
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-AutoUpdater/5.1.6");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-AutoUpdater/5.1.7");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -51,7 +51,7 @@ public sealed class AutoUpdateService
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         if (ver != null && ver.Major > 0)
             return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
-        return "5.1.6";
+        return "5.1.7";
     }
 
     public static Version ParseVersion(string raw)
@@ -193,11 +193,12 @@ public sealed class AutoUpdateService
         }
     }
 
-    public static string BuildApplyUpdateScript(int parentPid, string stagingDir, string targetInstallDir, string exeName = "RyzenTuner.exe")
+    public static string BuildApplyUpdateScript(int parentPid, string stagingDir, string targetInstallDir, string exeName = "RyzenTuner.exe", string newVersion = "")
     {
         string safeStage = stagingDir.Replace("'", "''");
         string safeTarget = targetInstallDir.TrimEnd('\\').Replace("'", "''");
         string safeExe = exeName.Replace("'", "''");
+        string safeVer = (newVersion ?? string.Empty).Replace("'", "''");
 
         var sb = new StringBuilder();
         sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
@@ -221,6 +222,11 @@ public sealed class AutoUpdateService
         sb.AppendLine("    }");
         sb.AppendLine("    Remove-Item -Path $stage -Recurse -Force -ErrorAction SilentlyContinue");
         sb.AppendLine("}");
+        if (!string.IsNullOrWhiteSpace(safeVer))
+        {
+            sb.AppendLine("$uninstKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RyzenTuner_Hypekagest'");
+            sb.AppendLine($"if (Test-Path $uninstKey) {{ Set-ItemProperty -Path $uninstKey -Name 'DisplayVersion' -Value '{safeVer}' }}");
+        }
         sb.AppendLine($"$exePath = Join-Path $target '{safeExe}'");
         sb.AppendLine("if (Test-Path $exePath) { Start-Process -FilePath $exePath -WorkingDirectory $target }");
         return sb.ToString();
@@ -295,7 +301,7 @@ public sealed class AutoUpdateService
             }
 
             string targetDir = AppContext.BaseDirectory;
-            string psScript = BuildApplyUpdateScript(Environment.ProcessId, payloadDir, targetDir);
+            string psScript = BuildApplyUpdateScript(Environment.ProcessId, payloadDir, targetDir, "RyzenTuner.exe", update.LatestVersion);
             File.WriteAllText(scriptPath, psScript, new UTF8Encoding(false));
 
             onStatus?.Invoke($"Avvio installazione automatica v{update.LatestVersion} e riavvio...");

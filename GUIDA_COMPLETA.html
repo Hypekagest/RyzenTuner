@@ -1,246 +1,296 @@
 <!DOCTYPE html>
 <html lang="it">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>RyzenTuner v5.1.1 — Guida Completa Illustrata (by Hypekagest)</title>
-<style>
-  :root {
-    --bg: #121419;
-    --card: #1B1F27;
-    --border: #2E3340;
-    --text: #E4E7EC;
-    --muted: #98A2B3;
-    --orange: #FF7B29;
-    --cyan: #56C2D6;
-    --green: #43C481;
-    --amber: #E5A93C;
-    --red: #E05D66;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 0;
-    background: var(--bg); color: var(--text);
-    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-    line-height: 1.6;
-  }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 22px 64px; }
-  .hero {
-    background: linear-gradient(135deg, #1B1F27 0%, #161922 100%);
-    border: 1px solid var(--border);
-    border-top: 4px solid var(--orange);
-    border-radius: 12px; padding: 26px 28px; margin-bottom: 24px;
-  }
-  .hero h1 { margin: 0 0 8px; font-size: 26px; color: var(--text); }
-  .hero .sub { color: var(--cyan); font-size: 14px; margin-bottom: 10px; }
-  .hero p { margin: 0; color: var(--muted); font-size: 14px; }
-  .toc {
-    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px;
-  }
-  .toc a {
-    background: #232834; color: var(--text); text-decoration: none;
-    border: 1px solid var(--border); border-radius: 6px;
-    padding: 6px 12px; font-size: 12.5px;
-  }
-  .toc a:hover { border-color: var(--orange); color: var(--orange); }
-  section {
-    background: var(--card); border: 1px solid var(--border);
-    border-radius: 12px; padding: 22px 24px; margin-bottom: 22px;
-  }
-  h2 { margin: 0 0 10px; font-size: 18px; color: var(--orange); }
-  h2.green { color: var(--green); }
-  h2.cyan { color: var(--cyan); }
-  h2.amber { color: var(--amber); }
-  h2.red { color: var(--red); }
-  ul { margin: 8px 0 14px; padding-left: 20px; color: var(--muted); font-size: 14px; }
-  li { margin-bottom: 6px; }
-  li strong { color: var(--text); }
-  table { width: 100%; border-collapse: collapse; margin: 10px 0 6px; font-size: 13.5px; }
-  th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; }
-  th { background: #161921; color: var(--cyan); font-weight: 600; }
-  td { color: var(--muted); }
-  td:first-child { color: var(--text); font-weight: 600; }
-  .shot {
-    margin-top: 14px; background: #0E1015; border: 1px solid var(--border);
-    border-radius: 8px; padding: 8px; text-align: center;
-  }
-  .shot img {
-    max-width: 100%; height: auto; border-radius: 6px; display: block; margin: 0 auto;
-  }
-  .shot-grid {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px;
-  }
-  @media (max-width: 820px) { .shot-grid { grid-template-columns: 1fr; } }
-  .caption { font-size: 12px; color: var(--muted); margin-top: 6px; }
-  .footer { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 32px; }
-</style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Guida Completa RyzenTuner v5.1.7 — Spiegata Semplice | Hypekagest © 2026</title>
+  <style>
+    :root {
+      --bg: #101319;
+      --surface: #171b24;
+      --surface2: #1d222e;
+      --border: #2b3242;
+      --text: #e6eaf2;
+      --muted: #98a2b3;
+      --orange: #ff7b29;
+      --cyan: #56c2d6;
+      --green: #43c481;
+      --red: #e05d66;
+      --amber: #e5a93c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .layout { display: grid; grid-template-columns: 265px 1fr; min-height: 100vh; }
+    nav {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      background: #131720; border-right: 1px solid var(--border); padding: 20px 16px;
+    }
+    nav h2 { margin: 0 0 4px; font-size: 16px; color: var(--orange); letter-spacing: 0.4px; }
+    nav .sub { font-size: 12px; color: var(--cyan); margin-bottom: 16px; }
+    nav a {
+      display: block; padding: 7px 10px; margin-bottom: 3px; border-radius: 6px;
+      color: var(--muted); text-decoration: none; font-size: 13px; transition: 0.15s;
+    }
+    nav a:hover { background: var(--surface2); color: var(--text); }
+    main { padding: 28px 36px 60px; max-width: 1120px; }
+    .hero {
+      background: linear-gradient(135deg, #1a202d, #151923);
+      border: 1px solid var(--cyan); border-radius: 12px; padding: 22px 26px; margin-bottom: 24px;
+    }
+    .hero h1 { margin: 0 0 6px; font-size: 24px; color: var(--text); }
+    .hero p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .badge {
+      font-size: 12px; padding: 4px 10px; border-radius: 999px;
+      background: var(--surface2); border: 1px solid var(--border); color: var(--cyan);
+    }
+    section {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 20px 24px; margin-bottom: 20px;
+    }
+    h2 { margin: 0 0 12px; font-size: 18px; color: var(--orange); }
+    h3 { margin: 14px 0 6px; font-size: 14.5px; color: var(--cyan); }
+    ul, ol { padding-left: 20px; margin: 6px 0 12px; }
+    li { margin-bottom: 6px; font-size: 14px; color: #d5dce8; }
+    strong { color: #ffffff; }
+    code {
+      background: #10131a; border: 1px solid var(--border); padding: 1px 6px;
+      border-radius: 4px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px; color: var(--cyan);
+    }
+    .tip {
+      background: #15241c; border-left: 4px solid var(--green);
+      padding: 12px 14px; border-radius: 6px; margin: 12px 0; font-size: 13.5px; color: #d9f3e4;
+    }
+    .warn {
+      background: #281b15; border-left: 4px solid var(--amber);
+      padding: 12px 14px; border-radius: 6px; margin: 12px 0; font-size: 13.5px; color: #f6e2be;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13.5px; }
+    th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: #131720; color: var(--cyan); font-weight: 600; }
+    td:first-child { width: 220px; font-weight: 600; color: var(--orange); }
+    .shot {
+      width: 100%; border-radius: 8px; border: 1px solid var(--border);
+      margin-top: 12px; cursor: zoom-in; transition: transform 0.15s;
+    }
+    .shot:hover { border-color: var(--cyan); }
+    .caption { font-size: 12px; color: var(--muted); text-align: center; margin-top: 5px; }
+    .lightbox {
+      display: none; position: fixed; inset: 0; background: rgba(8,10,14,0.92);
+      z-index: 9999; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img { max-width: 96vw; max-height: 94vh; border-radius: 8px; border: 1px solid var(--cyan); }
+    footer { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 30px; }
+    @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } nav { position: static; height: auto; } main { padding: 18px; } }
+  </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="hero">
-    <h1>📖 RyzenTuner v5.1.1 — Guida Completa Illustrata</h1>
-    <div class="sub">by Hypekagest © 2026 • Zero-WinRing0 (PawnIO) • CPU Ryzen 3000–9000 + DRAM OC Lab + AMD Radeon RX 6000–9000</div>
-    <p>Manuale visivo di tutte le sezioni del programma: a cosa serve ogni pannello, come leggere Vdroop, Clock Stretching, RAM IMC e come usare in sicurezza CPU Auto-Tuner, DRAM OC Lab e Radeon GPU Lab.</p>
-    <div class="toc">
-      <a href="#s1">1. Barra Pro Telemetry</a>
-      <a href="#s2">2. Control Center</a>
-      <a href="#s3">3. Auto-Tuner CO</a>
-      <a href="#s4">4. Hybrid &amp; Manual OC</a>
-      <a href="#s5">5. Benchmark &amp; Grafici</a>
-      <a href="#s6">6. BIOS &amp; Profili</a>
-      <a href="#s7">7. PawnIO &amp; WHEA</a>
-      <a href="#s8">8. RyzenPilot AI</a>
-      <a href="#s9">9. Enthusiast Lab</a>
-      <a href="#s10">10. DRAM OC Lab</a>
-      <a href="#s11">11. Radeon GPU Lab</a>
-    </div>
-  </div>
+<div class="layout">
+  <nav>
+    <h2>RYZENTUNER v5.1.7</h2>
+    <div class="sub">Guida Facile • Hypekagest © 2026</div>
+    <a href="#dizionario">0. Dizionario Facile (Nerd → IT)</a>
+    <a href="#primi-passi">1. Primi 10 Minuti (Da Zero)</a>
+    <a href="#barra">2. Barra Telemetria Superiore</a>
+    <a href="#control">3. Control Center</a>
+    <a href="#autotuner">4. Auto-Tuner CO</a>
+    <a href="#hybrid">5. Hybrid &amp; Manual OC</a>
+    <a href="#bench">6. Benchmark &amp; Grafici</a>
+    <a href="#bios">7. BIOS &amp; Profili</a>
+    <a href="#pawnio">8. PawnIO, Power &amp; WHEA</a>
+    <a href="#ai">9. RyzenPilot AI &amp; Cloud</a>
+    <a href="#enthusiast">10. Enthusiast Lab (PRO)</a>
+    <a href="#dram">11. DRAM OC Lab + Editor BIOS</a>
+    <a href="#radeon">12. Radeon GPU Lab (ADLX)</a>
+    <a href="#hud">13. Impostazioni HUD &amp; Auto-Update</a>
+    <a href="#faq">14. FAQ &amp; Niente Panico</a>
+  </nav>
 
-  <section id="s1">
-    <h2>1. Barra Superiore &amp; Pro Telemetry (sempre visibile)</h2>
-    <table>
-      <thead><tr><th>Indicatore</th><th>A cosa serve</th><th>Valore ideale</th></tr></thead>
-      <tbody>
-        <tr><td>CLOCK PICCO / CARICO</td><td>Boost reale più alto tra i core + carico medio %.</td><td>Boost pieno in gioco, 1–10% in idle.</td></tr>
-        <tr><td>TEMP TCTL / VCORE / PPT</td><td>Temperatura reale giunzione, Vcore SVI2 e assorbimento Watt (via PawnIO).</td><td>&lt; 75 °C in gaming, Vcore 1.05–1.28 V.</td></tr>
-        <tr><td>WHEA (14 GG)</td><td>Errori hardware CPU/Cache negli ultimi 14 giorni.</td><td><strong>0</strong> (qualsiasi WHEA = instabilità).</td></tr>
-        <tr><td>VDROOP LIVE &amp; VRM LLC</td><td>Caduta reale <code>VID − Vcore SVI2</code> (mV) e impedenza VRM (mΩ).</td><td><strong>15–40 mV</strong> (LLC Ottimale). &gt; 65 mV: alza LLC nel BIOS.</td></tr>
-        <tr><td>CLOCK STRETCHING</td><td>Scarto % tra clock dichiarato ed effettivo.</td><td>0–3% (&gt; 5–8% = calo FPS reale).</td></tr>
-        <tr><td>BOTTLENECK LIMITER</td><td>Indica in tempo reale cosa frena il boost (PPT, TDC, EDC, Termico, Vdroop).</td><td>LIBERO in gioco.</td></tr>
-        <tr><td>VSOC &amp; INFINITY FABRIC</td><td>Tensione VSoC + sincronia FCLK:UCLK:MCLK.</td><td><strong>1:1 SYNC</strong> su DDR4 (AM4) / 1:1 su DDR5 (AM5).</td></tr>
-      </tbody>
-    </table>
-  </section>
-
-  <section id="s2">
-    <h2>2. Control Center — Modalità, Core Cards &amp; Profiles Table</h2>
-    <ul>
-      <li><strong>4 Modalità Operative:</strong> Eco/Stock, PBO2 + Curve Optimizer (consigliata daily/gaming), Hybrid OC (P1 ↔ P2) e Manual All-Core OC (bloccata su X3D protetti).</li>
-      <li><strong>Card Core + CPPC + VID:</strong> frequenza live, ranking <code>★ CPPC Gold</code>, VID per-core, Hotspot CCD0/CCD1 e stepper <code>- / +</code> immediati.</li>
-      <li><strong>Profiles Table (stile Hydra):</strong> attiva in 1 click <code>1T-4T</code>, <code>5T-8T</code>, <code>9T-16T</code>, <code>ALL (GAME)</code>, <code>ALL (AVX2)</code>, <code>CUSTOM #1/#2</code>, <code>MANUAL OC</code>.</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/01_control_center.png" alt="Control Center" />
-      <div class="caption">Schermata Control Center — Telemetria, Core Cards e Profiles Table</div>
-    </div>
-  </section>
-
-  <section id="s3">
-    <h2 class="green">3. Auto-Tuner CO — Undervolt Adattivo Per-Core</h2>
-    <ul>
-      <li>Testa <strong>un core alla volta</strong> con affinità bloccata usando <strong>GamingSim</strong> (o <strong>DCFR Idle/C-State</strong> per scovare crash WHEA-18 a basso carico).</li>
-      <li>Integra la <strong>IPC Clock-Stretching Guard</strong> (ferma l'undervolt se le prestazioni reali calano) e salva automaticamente profili sequenziali (<code>Auto-Tuner Profile</code>, <code>2</code>...) condivisi tra tutte le versioni.</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/02_autotuner_co.png" alt="Auto-Tuner CO" />
-      <div class="caption">Schermata Auto-Tuner CO — Ricerca adattiva per singolo core e Console Eventi</div>
-    </div>
-  </section>
-
-  <section id="s4">
-    <h2 class="cyan">4. Hybrid &amp; Manual OC — Hybrid OC, All-Core OC e Gaming OC Auto</h2>
-    <ul>
-      <li><strong>Hybrid OC ON/OFF:</strong> PBO2 + CO in gaming (P1) e All-Core OC efficiente sotto carico pesante (P2) con Watchdog termico e WHEA.</li>
-      <li><strong>All-Core OC &amp; Gaming OC Auto:</strong> step selezionabile <strong>25 / 50 MHz</strong>, <strong>Pre-Crash Guard stile Phoenix</strong>, backoff <code>-25 MHz</code>, <strong>doppia verifica 2/2</strong> e <strong>salvataggio automatico anti-crash</strong> con ripresa automatica al riavvio.</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/03_hybrid_manual_oc.png" alt="Hybrid & Manual OC" />
-      <div class="caption">Schermata Hybrid &amp; Manual OC — Hybrid OC 1-Click, Auto-Tuner All-Core &amp; Gaming OC Auto</div>
-    </div>
-  </section>
-
-  <section id="s5">
-    <h2>5. Benchmark &amp; Grafici Live (60s)</h2>
-    <ul>
-      <li><strong>Benchmark SC / MC:</strong> verifica il guadagno reale con Delta % sullo storico persistente.</li>
-      <li><strong>3 Grafici Live 60s:</strong> Clock Medio/Picco, Carico % e <strong>Vdroop SVI2 (mV) + Temperatura Tctl (°C)</strong>.</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/04_benchmark_grafici.png" alt="Benchmark e Grafici" />
-      <div class="caption">Schermata Benchmark &amp; Grafici 60s</div>
-    </div>
-  </section>
-
-  <section id="s6">
-    <h2>6. BIOS &amp; Profili — PBO2, Export JSON &amp; Guida UEFI</h2>
-    <ul>
-      <li>Regola PPT/TDC/EDC/Boost Override, importa/esporta profili <code>.json</code> e copia/esporta la <strong>Guida BIOS .txt</strong> pronta per la tua scheda madre.</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/05_bios_profili.png" alt="BIOS e Profili" />
-      <div class="caption">Schermata BIOS &amp; Profili</div>
-    </div>
-  </section>
-
-  <section id="s7">
-    <h2 class="cyan">7. PawnIO, Power &amp; WHEA Inspector</h2>
-    <ul>
-      <li>Installazione guidata 1-click di <strong>PawnIO</strong> + <code>ZenStates-Core.dll</code> (Zero-WinRing0), Avvio Automatico Windows anti-bootloop, Piani Energetici e WHEA Inspector mappato sul singolo core fisico.</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/06_pawnio_power_whea.png" alt="PawnIO Power WHEA" />
-      <div class="caption">Schermata PawnIO, Power &amp; WHEA</div>
-    </div>
-  </section>
-
-  <section id="s8">
-    <h2 class="cyan">8. RyzenPilot AI &amp; Cloud Fleet (Online SGD ML)</h2>
-    <ul>
-      <li>Impara localmente da ogni test (Online SGD) e si sincronizza in forma 100% anonima con la flotta Cloud per calcolare <strong>Silicon Score (/100)</strong>, CO predetti e rischio WHEA.</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/07_ryzenpilot_ai_cloud.png" alt="RyzenPilot AI" />
-      <div class="caption">Schermata RyzenPilot AI &amp; Cloud Fleet</div>
-    </div>
-  </section>
-
-  <section id="s9">
-    <h2 class="amber">9. Enthusiast Lab (PRO) — Disclaimer &amp; Adattamento Automatico CPU</h2>
-    <ul>
-      <li>Protetto da <strong>Disclaimer obbligatorio</strong> e filtrato automaticamente per la CPU installata (su Ryzen 5 5600 nasconde automaticamente Zen 5 Curve Shaper, CCD1, X3D Smart Parking e iGPU).</li>
-      <li>Include: <strong>BIOS/SMU Live Sync</strong>, <strong>Auto-Calibrazione LLC/VRM (10s)</strong>, <strong>RAM IMC Analyzer (MHz DDR4 / MT/s DDR5)</strong>, <strong>Curva V/F Interattiva</strong>, <strong>DCFR Idle Tester</strong>, <strong>App-Aware Switcher</strong>, <strong>Gaming Micro-HUD</strong> e <strong>Silicon Lottery Certificate PNG (SHA-256)</strong>.</li>
-    </ul>
-    <div class="shot-grid">
-      <div class="shot">
-        <img src="docs/screenshots/08a_enthusiast_disclaimer.png" alt="Enthusiast Disclaimer" />
-        <div class="caption">Disclaimer obbligatorio di sicurezza</div>
-      </div>
-      <div class="shot">
-        <img src="docs/screenshots/08b_enthusiast_lab.png" alt="Enthusiast Lab" />
-        <div class="caption">Enthusiast Lab sbloccato (filtrato per CPU)</div>
+  <main>
+    <div class="hero">
+      <h1>📖 Guida Completa a RyzenTuner v5.1.7 — Spiegata Semplice</h1>
+      <p>Pensata per chi parte da zero: spiega <strong>cosa fa ogni singolo pulsante, numero e cursore</strong> in italiano chiaro, con screenshot reali cliccabili per ingrandirli a schermo intero.</p>
+      <div class="badge-row">
+        <span class="badge">100% Zero-WinRing0 (PawnIO + ADLX)</span>
+        <span class="badge">Ryzen 3000 / 5000 / 7000 / 9000 (incl. X3D)</span>
+        <span class="badge">DDR4 ≤ 1.42V • DDR5 ≤ 1.40V</span>
+        <span class="badge">AMD Radeon RX 6000 / 7000 / 9000</span>
+        <span class="badge">Installer + Auto-Updater GitHub</span>
       </div>
     </div>
-  </section>
 
-  <section id="s10">
-    <h2 class="green">10. DRAM OC Lab (Sezione Separata — XMP, EXPO, Web Presets &amp; ML)</h2>
-    <ul>
-      <li><strong>Rilevamento Automatico Chip RAM (SPD EEPROM + SMBIOS):</strong> legge marca, Part Number e chip reale (Samsung B-Die vs C-Die, Hynix CJR/DJR/A-Die/M-Die, Micron Rev.E) e seleziona automaticamente il preset sicuro consigliato (tetti daily conservativi senza ventola dedicata: <strong>DDR4 ≤ 1.42V</strong>, <strong>DDR5 ≤ 1.40V</strong>).</li>
-      <li><strong>DRAM Online ML Engine:</strong> stima probabilità di stabilità %, guadagno latenza (<code>-ns</code>) e <code>+1% Low FPS</code>, calibrando automaticamente una variante sicura e addestrandosi a ogni test.</li>
-      <li><strong>Test Stabilità &amp; Banda/Latenza (128 MB fuori L3):</strong> misura Read/Write/Copy GB/s + latenza reale pointer-chasing + verifica walking-bit anti-errori + export <strong>Scheda BIOS .txt</strong> e <strong>.json</strong>.</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/10_dram_oc_lab.png" alt="DRAM OC Lab" />
-      <div class="caption">Schermata DRAM OC Lab — Preset Web/XMP/EXPO, DRAM AI e Benchmark Banda/Latenza</div>
-    </div>
-  </section>
+    <section id="dizionario">
+      <h2>🧭 0. Dizionario Facile ("Dal Nerd all'Italiano")</h2>
+      <table>
+        <thead><tr><th>Termine</th><th>Cosa significa in parole povere</th></tr></thead>
+        <tbody>
+          <tr><td>Undervolt / Curve Optimizer (CO)</td><td>Dai alla CPU la <strong>stessa (o maggiore) velocità usando meno corrente</strong>. Risultato: PC più fresco, ventole silenziose, più FPS. Un numero negativo (es. <code>-20</code>, <code>-30</code>) significa "meno corrente".</td></tr>
+          <tr><td>PBO2</td><td>Il turbo automatico intelligente di AMD. Con <strong>PBO2 + CO</strong> ottieni il miglior boost in gaming senza rischiare.</td></tr>
+          <tr><td>Vcore / VID</td><td><strong>VID</strong> è la tensione che la CPU <em>chiede</em>; <strong>Vcore</strong> è la tensione che arriva <em>davvero</em> al processore (in Volt o mV).</td></tr>
+          <tr><td>Vdroop &amp; VRM / LLC</td><td>Sotto carico il voltaggio scende leggermente: quella differenza (<code>VID − Vcore</code>) è il <strong>Vdroop</strong>. Tra <code>15</code> e <code>45 mV</code> è perfetto! <strong>VRM</strong> alimenta la CPU; <strong>LLC</strong> è l'impostazione BIOS che controlla quanto scende.</td></tr>
+          <tr><td>PPT / TDC / EDC</td><td>I 3 limiti di potenza della CPU: <strong>PPT</strong> = Watt massimi, <strong>TDC</strong> = Ampere continui, <strong>EDC</strong> = picco Ampere istantaneo.</td></tr>
+          <tr><td>Tctl</td><td>Temperatura reale del processore (sotto <code>80°C</code> in gioco è ottima; i test si fermano da soli se sale troppo).</td></tr>
+          <tr><td>WHEA (ID 18 / 19)</td><td>Avviso di Windows che un core ha sbagliato un calcolo (undervolt troppo spinto). Basta tornare indietro di 1 passo (es. da <code>-30</code> a <code>-25</code>).</td></tr>
+          <tr><td>Clock Stretching</td><td>La CPU sembra andare veloce (es. 4650 MHz) ma per poca corrente lavora a vuoto come se fosse più lenta. RyzenTuner lo rileva automaticamente!</td></tr>
+          <tr><td>FCLK / UCLK / MCLK (1:1)</td><td>Le velocità del bus RAM e Ryzen. In modalità <strong>1:1 SYNC</strong> hai latenza minima e meno scatti nei giochi.</td></tr>
+          <tr><td>XMP / EXPO &amp; Timing RAM</td><td><strong>XMP/EXPO</strong> è il profilo di fabbrica veloce della RAM nel BIOS. I <strong>timing</strong> (<code>tCL, tRFC, tFAW</code>...) sono i tempi di attesa: più bassi = RAM più reattiva.</td></tr>
+          <tr><td>Hotspot ΔT (GPU)</td><td>Differenza tra temperatura media GPU (<strong>Edge</strong>) e punto più caldo (<strong>Hotspot</strong>). Sotto <code>20°C</code> la pasta termica è sana; oltre <code>28°C</code> è probabilmente consumata.</td></tr>
+          <tr><td>Zero-RPM &amp; TDR 4101</td><td><strong>Zero-RPM</strong> ferma le ventole GPU sul desktop (0 rumore). <strong>TDR 4101</strong> è il riavvio automatico del driver video (schermo nero 2s) se un overclock GPU è instabile: non rompe nulla!</td></tr>
+          <tr><td>PawnIO &amp; ADLX</td><td><strong>PawnIO</strong> (driver firmato Microsoft) legge/scrive la CPU senza WinRing0. <strong>ADLX</strong> (libreria ufficiale AMD) applica e legge dal vivo le GPU Radeon RX 6000/7000/9000.</td></tr>
+          <tr><td>Clear CMOS</td><td>Tasto sulla scheda madre (o togliere 1 minuto la batteria tonda a PC spento) per resettare il BIOS se sbagli un timing RAM e il PC non si avvia.</td></tr>
+        </tbody>
+      </table>
+    </section>
 
-  <section id="s11">
-    <h2 class="red">11. AMD Radeon GPU Lab (Esclusivo RX 6000 / 7000 / 9000 — RDNA 2 / 3 / 4)</h2>
-    <ul>
-      <li><strong>Supporto rigorosamente limitato a AMD Radeon RX 6000 (RDNA 2), RX 7000 (RDNA 3) e RX 9000 (RDNA 4: RX 9070 / 9070 XT / 9060 XT).</strong> Schede NVIDIA, Intel e AMD precedenti non vengono toccate.</li>
-      <li><strong>Telemetria AMD ADL Overdrive8 Live + Salute Pasta Termica (Hotspot ΔT):</strong> segnala automaticamente eventuale <em>pump-out</em> della pasta termica (<code>ΔT &gt; 25°C</code>).</li>
-      <li><strong>Applicazione LIVE (AMD ADL2 Overdrive8) + Test Esterno &amp; Addestramento AI Automatico:</strong> applica live frequenze/tensioni/VRAM/PL, auto-rileva o scarica in 1 click <strong>Unigine Superposition / FurMark 2 / Heaven</strong>, vigila su Hotspot e <strong>TDR Event 4101</strong> e addestra la Radeon AI automaticamente a ogni test (più export Adrenalin <code>.xml</code>).</li>
-    </ul>
-    <div class="shot">
-      <img src="docs/screenshots/11_radeon_gpu_lab.png" alt="Radeon GPU Lab" />
-      <div class="caption">Schermata AMD Radeon GPU Lab — Supporto esclusivo RX 6000 / 7000 / 9000</div>
-    </div>
-  </section>
+    <section id="primi-passi">
+      <h2>🚀 1. Percorso Guidato "Primi 10 Minuti" (Partendo da Zero)</h2>
+      <ol>
+        <li><strong>Installa PawnIO (1 sola volta):</strong> se non l'hai già fatto dall'Installer, vai su <strong>🛡 PawnIO, Power &amp; WHEA</strong> → <em>Installa PawnIO</em> → riavvia RyzenTuner come Amministratore finché in alto a sinistra vedi <code>SMU LIVE ATTIVO</code>.</li>
+        <li><strong>Fai l'Undervolt CPU in automatico:</strong> apri <strong>🎯 Auto-Tuner CO</strong> → lascia <code>GamingSim</code> → clicca <strong>Avvia Auto-Tuner CO</strong>. Trova da solo il valore perfetto per ogni core e lo salva in <code>Auto-Tuner Profile</code>.</li>
+        <li><strong>Profilo Gaming (opzionale):</strong> in <strong>🔥 Hybrid &amp; Manual OC</strong> puoi lanciare <strong>Gaming OC Auto</strong> oppure tenere <strong>Hybrid OC</strong> su <code>ON</code>.</li>
+        <li><strong>Ottimizza la tua GPU Radeon (RX 6000 / 7000 / 9000):</strong> in <strong>🎮 Radeon GPU Lab</strong> clicca <strong>🧠 Calcola Sweet-Spot RDNA AI</strong> e poi <strong>⚡ Applica Live (ADLX Verificato)</strong>.</li>
+        <li><strong>Attiva l'Overlay in gioco (opzionale):</strong> in <strong>⚙ Impostazioni &amp; HUD</strong> spunta <strong>Attiva Gaming Micro-HUD Live</strong> e scegli solo i valori che vuoi vedere in sovraimpressione.</li>
+      </ol>
+      <div class="tip"><strong>💡 Zero rischi:</strong> qualsiasi impostazione live si annulla premendo <strong>Ripristina Stock</strong> oppure riavviando il PC (se non hai attivato l'Avvio Automatico). Tutti i profili salvati restano al sicuro tra una versione e l'altra!</div>
+    </section>
 
-  <div class="footer">
-    RyzenTuner v5.1.1 — Copyright © 2026 Hypekagest. Tutti i diritti riservati. Vietata la distribuzione senza consenso.
-  </div>
+    <section id="barra">
+      <h2>🖥️ 2. Barra Telemetria Superiore (Sempre Visibile)</h2>
+      <ul>
+        <li><strong>6 Indicatori Circolari:</strong> <strong>Clock Picco</strong> (velocità attuale max), <strong>Carico CPU</strong> (0–100%), <strong>Temp Tctl</strong> (calore CPU), <strong>Vcore / VID</strong> (tensione reale), <strong>PPT Power</strong> (consumo in Watt) e <strong>WHEA 14 GG</strong> (errori hardware: <code>0</code> = perfetto).</li>
+        <li><strong>Barra Pro Telemetry:</strong> mostra <strong>Vdroop Live &amp; VRM LLC</strong> (caduta tensione e impedenza mΩ), <strong>Clock Stretching %</strong>, <strong>Bottleneck Limiter</strong> (cosa sta limitando la CPU: Libero / PPT / TDC / EDC / Termico), <strong>VSoC &amp; Infinity Fabric 1:1</strong>, <strong>Margine Termico</strong> ed <strong>Efficienza MHz/W</strong> (tasto <code>↺</code> per resettare i picchi).</li>
+      </ul>
+    </section>
+
+    <section id="control">
+      <h2>⚡ 3. Control Center</h2>
+      <ul>
+        <li><strong>4 Modalità:</strong> <em>Eco/Stock</em> (silenziosa), <strong>PBO2 + CO</strong> (consigliata per tutti), <em>Hybrid OC</em> (switch automatico), <em>Manual All-Core OC</em> (avanzati; bloccata sui 7800X3D protetti).</li>
+        <li><strong>Card Per-Core:</strong> frequenza live, carico %, stelle qualità <code>★ Gold / ☆ Silver</code> (CPPC), tasti <code>- / +</code> per cambiare il Curve Optimizer del singolo core e contatore WHEA.</li>
+        <li><strong>Profiles Table &amp; Auxiliary CO Table:</strong> attiva in 1 click i profili stile Hydra (<code>1T-4T</code>, <code>ALL GAME</code>, <code>ALL AVX2</code>, <code>AUTO-TUNER</code>, <code>CUSTOM</code>) e invia subito alla CPU con <strong>Applica Live (SMU)</strong>.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/01_control_center.png" alt="Control Center" onclick="openZoom(this.src)" />
+      <div class="caption">Clicca qualsiasi screenshot per ingrandirlo a schermo intero</div>
+    </section>
+
+    <section id="autotuner">
+      <h2>🎯 4. Auto-Tuner CO (Undervolt Automatico Per-Core)</h2>
+      <ul>
+        <li>Testa un core alla volta scendendo gradualmente di tensione (<code>-5 → -30</code>) con stress <strong>GamingSim</strong> (default consigliato per videogiochi) o <strong>DCFR Idle/C-State</strong> (per scovare crash sul desktop).</li>
+        <li>Include <strong>IPC Clock-Stretch Guard</strong>: si ferma prima che il core perda prestazioni reali, e salva automaticamente <code>Auto-Tuner Profile</code> (<code>2</code>, <code>3</code>...) visibile nel Control Center.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/02_autotuner_co.png" alt="Auto-Tuner CO" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="hybrid">
+      <h2>🔥 5. Hybrid OC, All-Core OC &amp; Gaming OC Auto</h2>
+      <ul>
+        <li><strong>Hybrid OC ON/OFF:</strong> un solo interruttore che usa PBO2 in gaming e passa ad All-Core OC nei carichi pesanti.</li>
+        <li><strong>All-Core OC &amp; Gaming OC Auto:</strong> step selezionabile <strong>25 / 50 MHz</strong>, <strong>Pre-Crash Guard stile Phoenix</strong>, backoff <code>-25 MHz</code>, <strong>doppia verifica 2/2</strong> e <strong>salvataggio automatico anti-crash</strong> con ripresa automatica al riavvio se il PC si spegne durante un test estremo.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/03_hybrid_manual_oc.png" alt="Hybrid &amp; Manual OC" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="bench">
+      <h2>📈 6. Benchmark &amp; Grafici Live</h2>
+      <ul>
+        <li>Esegui il benchmark <strong>Single-Core (SC)</strong> e <strong>Multi-Core (MC)</strong> prima e dopo il tuning per vedere il guadagno reale in <code>Delta %</code>, affiancato da 3 grafici live degli ultimi 60 secondi (Clock, Carico, Vdroop &amp; Temperatura).</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/04_benchmark_grafici.png" alt="Benchmark e Grafici" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="bios">
+      <h2>🛠 7. BIOS &amp; Profili</h2>
+      <ul>
+        <li>Salva, importa ed esporta profili <code>.json</code> e genera una <strong>Guida BIOS pronta da stampare/copiare (.txt)</strong> se vuoi impostare i tuoi valori stabili in modo permanente nel BIOS della scheda madre.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/05_bios_profili.png" alt="BIOS e Profili" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="pawnio">
+      <h2>🛡 8. PawnIO, Power &amp; WHEA</h2>
+      <ul>
+        <li><strong>Installazione 1-click PawnIO</strong> (Zero-WinRing0), <strong>Avvio Automatico con protezione anti-bootloop</strong>, cambio rapido <strong>Windows Power Plans</strong> e <strong>WHEA Event Inspector</strong> che individua il singolo core instabile.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/06_pawnio_power_whea.png" alt="PawnIO Power WHEA" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="ai">
+      <h2>🧠 9. RyzenPilot AI &amp; Cloud Fleet</h2>
+      <ul>
+        <li>Motore di <strong>Machine Learning locale (Online SGD)</strong> che impara dai tuoi test, calcola il <strong>Silicon Lottery Score (0–100)</strong> del tuo processore e si sincronizza in modo anonimo col Cloud Fleet per suggerimenti sempre più precisi.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/07_ryzenpilot_ai_cloud.png" alt="RyzenPilot AI" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="enthusiast">
+      <h2>🧪 10. Enthusiast Lab (PRO)</h2>
+      <ul>
+        <li>Si adatta automaticamente alla tua CPU (nascondendo moduli non supportati come <em>Zen 5 Curve Shaper</em> su Ryzen 5000/7000 o <em>CCD1</em> sulle CPU single-CCD).</li>
+        <li>Include <strong>BIOS/SMU Live Sync</strong>, <strong>Auto-Calibrazione VRM/LLC 10s</strong>, <strong>RAM IMC Analyzer</strong>, <strong>Curva V/F Interattiva</strong>, <strong>DCFR Idle Tester</strong>, <strong>App-Aware Auto Switcher</strong> e <strong>Silicon Lottery Certificate (.png con SHA-256)</strong>.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/08b_enthusiast_lab.png" alt="Enthusiast Lab" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="dram">
+      <h2>🧬 11. DRAM OC Lab (SPD + Editor Manuale BIOS + AI)</h2>
+      <ul>
+        <li><strong>🔍 Leggi Chip RAM (SPD):</strong> identifica marca, modello e chip reale (Samsung B-Die, Hynix A-Die/M-Die/CJR, Micron Rev.E) consigliandoti subito il preset ideale.</li>
+        <li><strong>✏ Editor Timing BIOS Completo affiancato al ★ Preset Consigliato:</strong> modifica a mano tutti i timing primari, secondari (<code>tCL, tRCD, tRP, tRAS, tRC, tRFC, tREFI, tFAW, SCL</code>...) e le tensioni (protette sempre entro <code>DDR4 ≤ 1,42V</code> e <code>DDR5 ≤ 1,40V</code>) confrontandoli colpo d'occhio col preset consigliato accanto.</li>
+        <li><strong>⚡ Test Stabilità &amp; Latenza:</strong> controlla errori fuori dalla cache L3, misura banda (<code>GB/s</code>) e latenza (<code>ns</code>) e aggiorna la scheda BIOS in tempo reale.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/10_dram_oc_lab.png" alt="DRAM OC Lab" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="radeon">
+      <h2>🎮 12. AMD Radeon GPU Lab (Esclusivo RX 6000 / 7000 / 9000)</h2>
+      <ul>
+        <li><strong>Telemetria Live AMD ADLX:</strong> legge dal vivo Core/VRAM MHz, Edge/Hotspot °C, <strong>Salute Pasta Termica (ΔT)</strong>, <strong>Potenza GPU (W)</strong>, <strong>Voltaggio (mV)</strong> e <strong>Ventole RPM / Zero-RPM</strong>.</li>
+        <li><strong>Banner Verde Readback ADLX:</strong> conferma i target reali applicati dentro AMD Adrenalin.</li>
+        <li><strong>Slider Hardware + Grafico Curva Ventole Trascina-Punti:</strong> regola Core Min/Max, Voltaggio (o Offset RDNA 4), VRAM + Fast Timing, Power Limit %, e <strong>trascina col mouse i 5 pallini direttamente sul grafico ventole</strong> oppure usa l'<strong>unico slider Velocità Ventola Fissa (%)</strong>.</li>
+        <li><strong>Test Stabilità &amp; Auto-Tuner GPU:</strong> integra <strong>Unigine Superposition</strong>, <strong>FurMark 2</strong> e <strong>Heaven</strong> (rilevati o scaricabili in 1 click) con watchdog <code>TDR 4101</code> e addestramento automatico Radeon AI.</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/11_radeon_gpu_lab.png" alt="Radeon GPU Lab" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="hud">
+      <h2>⚙ 13. Impostazioni HUD Always-On-Top &amp; Aggiornamento Automatico</h2>
+      <ul>
+        <li><strong>Gaming Micro-HUD (Always-On-Top):</strong> resta sempre sopra browser, app e giochi Borderless (click-through). Scegli posizione, stile <strong>Barra Orizzontale</strong> o <strong>Verticale stile Radeon Metrics</strong>, opacità, font e spunta singolarmente ogni metrica CPU e GPU.</li>
+        <li><strong>🔄 Aggiornamento Automatico (GitHub Releases):</strong> controlla all'avvio (o su richiesta) se esiste una nuova versione di RyzenTuner, scarica lo ZIP verificato, aggiorna i file senza toccare i tuoi profili salvati e riavvia l'app da solo!</li>
+      </ul>
+      <img class="shot" src="docs/screenshots/12_impostazioni_hud.png" alt="Impostazioni HUD e Auto-Updater" onclick="openZoom(this.src)" />
+    </section>
+
+    <section id="faq">
+      <h2>❓ 14. FAQ &amp; Niente Panico</h2>
+      <ul>
+        <li><strong>Il PC si è riavviato durante un test: ho rotto qualcosa?</strong> No! Le protezioni hardware AMD intervengono istantaneamente; al riavvio RyzenTuner ripristina l'ultimo step stabile.</li>
+        <li><strong>Sul desktop la VRAM segna meno di 2150 MHz: è normale?</strong> Sì, in idle risparmia energia! Controlla il banner verde ADLX: appena avvii un gioco sale subito al target impostato.</li>
+        <li><strong>Le ventole GPU segnano <code>0 RPM (Zero-RPM)</code>: è normale?</strong> Sì, a GPU fredda restano ferme per zero rumore. Sposta lo slider <em>Velocità Ventola Fissa</em> e premi <em>Applica Live</em> se vuoi farle girare fisse.</li>
+        <li><strong>Perdo i profili quando aggiorno?</strong> Mai: sono salvati in <code>%LOCALAPPDATA%\RyzenTuner\Profiles</code> e vengono mantenuti automaticamente.</li>
+      </ul>
+      <div class="warn"><strong>⚠ Nota sui Timing RAM nel BIOS:</strong> se imposti timing troppo stretti direttamente nel BIOS e il PC non mostra video all'accensione, fai un semplice <strong>Clear CMOS</strong> (tasto sulla scheda madre o rimozione batteria CMOS a PC spento per 1 minuto) per tornare ai valori di fabbrica senza alcun danno.</div>
+    </section>
+
+    <footer>RyzenTuner v5.1.7 — Copyright © 2026 Hypekagest. Tutti i diritti riservati. Vietata la distribuzione senza consenso.</footer>
+  </main>
 </div>
+
+<div id="lightbox" class="lightbox" onclick="closeZoom()">
+  <img id="lightboxImg" src="" alt="Anteprima ingrandita" />
+</div>
+<script>
+  function openZoom(src) { document.getElementById('lightboxImg').src = src; document.getElementById('lightbox').classList.add('open'); }
+  function closeZoom() { document.getElementById('lightbox').classList.remove('open'); }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeZoom(); });
+</script>
 </body>
 </html>

@@ -11,7 +11,7 @@
     <RootNamespace>RyzenTuner</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>5.1.6</Version>
+    <Version>5.1.7</Version>
     <Authors>Hypekagest</Authors>
     <Company>Hypekagest</Company>
     <Product>RyzenTuner by Hypekagest</Product>
@@ -22,6 +22,8 @@
   <ItemGroup>
     <Compile Remove="SmuHost\**" />
     <None Remove="SmuHost\**" />
+    <Compile Remove="Installer\**" />
+    <None Remove="Installer\**" />
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\app_icon.png" />
   </ItemGroup>

@@ -1,0 +1,748 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("RyzenTuner Setup Installer")]
+[assembly: AssemblyDescription("Programma di installazione ufficiale di RyzenTuner by Hypekagest")]
+[assembly: AssemblyCompany("Hypekagest")]
+[assembly: AssemblyProduct("RyzenTuner by Hypekagest")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Hypekagest. Tutti i diritti riservati.")]
+[assembly: AssemblyVersion("5.1.7.0")]
+[assembly: AssemblyFileVersion("5.1.7.0")]
+
+namespace RyzenTunerSetup
+{
+    internal static class Program
+    {
+        public const string AppVersion = "5.1.7";
+        public const string AppDisplayName = "RyzenTuner";
+        public const string Publisher = "Hypekagest";
+        public const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RyzenTuner_Hypekagest";
+        public const string PayloadResourceName = "RyzenTuner.Payload.zip";
+        public const string IconPngResourceName = "RyzenTuner.app_icon.png";
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            bool uninstallMode = false;
+            bool silentMode = false;
+            bool skipShortcuts = false;
+            string customDir = null;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i] ?? string.Empty;
+                if (a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase) || a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase))
+                    uninstallMode = true;
+                else if (a.Equals("--silent", StringComparison.OrdinalIgnoreCase) || a.Equals("/S", StringComparison.OrdinalIgnoreCase))
+                    silentMode = true;
+                else if (a.Equals("--no-shortcuts", StringComparison.OrdinalIgnoreCase))
+                    skipShortcuts = true;
+                else if (a.Equals("--dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    customDir = args[++i];
+            }
+
+            if (uninstallMode)
+            {
+                return RunUninstaller(silentMode);
+            }
+
+            if (silentMode)
+            {
+                string target = string.IsNullOrEmpty(customDir) ? GetDefaultInstallDir() : customDir;
+                string err;
+                bool ok = InstallCore(target, !skipShortcuts, !skipShortcuts, !skipShortcuts, null, out err);
+                return ok ? 0 : 1;
+            }
+
+            Application.Run(new SetupWizardForm(customDir));
+            return 0;
+        }
+
+        public static string GetDefaultInstallDir()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs",
+                "RyzenTuner");
+        }
+
+        public static bool IsDotNet10DesktopInstalled()
+        {
+            try
+            {
+                string[] roots = new[]
+                {
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"dotnet\shared\Microsoft.WindowsDesktop.App"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"dotnet\shared\Microsoft.WindowsDesktop.App")
+                };
+                foreach (string root in roots)
+                {
+                    if (!Directory.Exists(root)) continue;
+                    string[] dirs = Directory.GetDirectories(root, "10.*");
+                    if (dirs != null && dirs.Length > 0) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static bool IsPawnIoInstalled()
+        {
+            try
+            {
+                string sysDrv = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"drivers\PawnIO.sys");
+                if (File.Exists(sysDrv)) return true;
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\PawnIO"))
+                {
+                    if (k != null) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static void StopRunningRyzenTuner()
+        {
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("RyzenTuner");
+                foreach (Process p in procs)
+                {
+                    try
+                    {
+                        p.CloseMainWindow();
+                        if (!p.WaitForExit(2500)) p.Kill();
+                    }
+                    catch { }
+                }
+                Process[] hosts = Process.GetProcessesByName("RyzenTuner.SmuHost");
+                foreach (Process p in hosts)
+                {
+                    try { p.Kill(); } catch { }
+                }
+                Thread.Sleep(350);
+            }
+            catch { }
+        }
+
+        public static bool InstallCore(
+            string installDir,
+            bool createDesktopShortcut,
+            bool createStartMenuShortcuts,
+            bool registerInWindows,
+            Action<int, string> onProgress,
+            out string errorMessage)
+        {
+            errorMessage = string.Empty;
+            try
+            {
+                if (onProgress != null) onProgress(5, "Chiusura eventuali istanze di RyzenTuner in esecuzione...");
+                StopRunningRyzenTuner();
+
+                Directory.CreateDirectory(installDir);
+
+                if (onProgress != null) onProgress(15, "Estrazione del pacchetto RyzenTuner v" + AppVersion + "...");
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream resStream = asm.GetManifestResourceStream(PayloadResourceName))
+                {
+                    if (resStream == null)
+                    {
+                        errorMessage = "Risorsa interna payload non trovata nell'installer.";
+                        return false;
+                    }
+
+                    using (ZipArchive archive = new ZipArchive(resStream, ZipArchiveMode.Read))
+                    {
+                        int total = Math.Max(1, archive.Entries.Count);
+                        int done = 0;
+                        foreach (ZipArchiveEntry entry in archive.Entries)
+                        {
+                            string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                            string destPath = Path.Combine(installDir, rel);
+                            if (string.IsNullOrEmpty(entry.Name))
+                            {
+                                Directory.CreateDirectory(destPath);
+                            }
+                            else
+                            {
+                                string parent = Path.GetDirectoryName(destPath);
+                                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                                entry.ExtractToFile(destPath, true);
+                            }
+                            done++;
+                            int pct = 15 + (int)(done * 65.0 / total);
+                            if (onProgress != null) onProgress(pct, "Installazione: " + entry.Name);
+                        }
+                    }
+                }
+
+                // Copy self as Uninstall.exe inside install folder
+                if (onProgress != null) onProgress(84, "Configurazione programma di disinstallazione...");
+                string selfPath = asm.Location;
+                string uninstallExe = Path.Combine(installDir, "Uninstall.exe");
+                if (!string.IsNullOrEmpty(selfPath) && File.Exists(selfPath) &&
+                    !string.Equals(Path.GetFullPath(selfPath), Path.GetFullPath(uninstallExe), StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Copy(selfPath, uninstallExe, true);
+                }
+
+                string mainExe = Path.Combine(installDir, "RyzenTuner.exe");
+
+                if (createDesktopShortcut && File.Exists(mainExe))
+                {
+                    if (onProgress != null) onProgress(90, "Creazione collegamento sul Desktop...");
+                    string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RyzenTuner.lnk");
+                    CreateShortcut(desktopLnk, mainExe, string.Empty, installDir, "RyzenTuner v" + AppVersion + " by Hypekagest");
+                }
+
+                if (createStartMenuShortcuts && File.Exists(mainExe))
+                {
+                    if (onProgress != null) onProgress(94, "Creazione collegamenti nel Menu Start...");
+                    string startDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RyzenTuner");
+                    Directory.CreateDirectory(startDir);
+                    CreateShortcut(Path.Combine(startDir, "RyzenTuner.lnk"), mainExe, string.Empty, installDir, "RyzenTuner v" + AppVersion + " by Hypekagest");
+                    if (File.Exists(uninstallExe))
+                    {
+                        CreateShortcut(Path.Combine(startDir, "Disinstalla RyzenTuner.lnk"), uninstallExe, "--uninstall", installDir, "Disinstalla RyzenTuner");
+                    }
+                }
+
+                if (registerInWindows)
+                {
+                    if (onProgress != null) onProgress(98, "Registrazione in App installate di Windows...");
+                    RegisterUninstallEntry(installDir, mainExe, uninstallExe);
+                }
+
+                if (onProgress != null) onProgress(100, "Installazione completata con successo!");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = ex.Message;
+                return false;
+            }
+        }
+
+        private static void RegisterUninstallEntry(string installDir, string mainExe, string uninstallExe)
+        {
+            try
+            {
+                long sizeBytes = 0;
+                foreach (string f in Directory.GetFiles(installDir, "*", SearchOption.AllDirectories))
+                {
+                    try { sizeBytes += new FileInfo(f).Length; } catch { }
+                }
+                int sizeKb = (int)Math.Max(1024, sizeBytes / 1024);
+
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallKeyPath))
+                {
+                    if (key == null) return;
+                    key.SetValue("DisplayName", "RyzenTuner by Hypekagest");
+                    key.SetValue("DisplayVersion", AppVersion);
+                    key.SetValue("Publisher", Publisher);
+                    key.SetValue("InstallLocation", installDir);
+                    key.SetValue("DisplayIcon", mainExe);
+                    key.SetValue("UninstallString", "\"" + uninstallExe + "\" --uninstall");
+                    key.SetValue("QuietUninstallString", "\"" + uninstallExe + "\" --uninstall --silent");
+                    key.SetValue("URLInfoAbout", "https://github.com/Hypekagest/RyzenTuner");
+                    key.SetValue("EstimatedSize", sizeKb, RegistryValueKind.DWord);
+                    key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                    key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                    key.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
+                }
+            }
+            catch { }
+        }
+
+        public static void CreateShortcut(string shortcutPath, string targetPath, string arguments, string workingDir, string description)
+        {
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return;
+                object shell = Activator.CreateInstance(shellType);
+                object lnk = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { shortcutPath });
+                Type lnkType = lnk.GetType();
+                lnkType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, lnk, new object[] { targetPath });
+                lnkType.InvokeMember("Arguments", BindingFlags.SetProperty, null, lnk, new object[] { arguments ?? string.Empty });
+                lnkType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, lnk, new object[] { workingDir });
+                lnkType.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { description });
+                lnkType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, lnk, new object[] { targetPath + ",0" });
+                lnkType.InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, null);
+                Marshal.FinalReleaseComObject(lnk);
+                Marshal.FinalReleaseComObject(shell);
+            }
+            catch { }
+        }
+
+        private static int RunUninstaller(bool silent)
+        {
+            string installDir = string.Empty;
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallKeyPath))
+                {
+                    if (key != null) installDir = key.GetValue("InstallLocation") as string ?? string.Empty;
+                }
+            }
+            catch { }
+
+            if (string.IsNullOrEmpty(installDir))
+            {
+                installDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? GetDefaultInstallDir();
+            }
+
+            if (!silent)
+            {
+                DialogResult res = MessageBox.Show(
+                    "Vuoi disinstallare RyzenTuner v" + AppVersion + " da:\n" + installDir + "\n\n(I tuoi profili CO/OC salvati in %LOCALAPPDATA%\\RyzenTuner\\Profiles rimarranno al sicuro!)",
+                    "Disinstalla RyzenTuner — Hypekagest",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (res != DialogResult.Yes) return 0;
+            }
+
+            StopRunningRyzenTuner();
+
+            try
+            {
+                string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RyzenTuner.lnk");
+                if (File.Exists(desktopLnk)) File.Delete(desktopLnk);
+
+                string startDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RyzenTuner");
+                if (Directory.Exists(startDir)) Directory.Delete(startDir, true);
+
+                Registry.CurrentUser.DeleteSubKeyTree(UninstallKeyPath, false);
+            }
+            catch { }
+
+            // Launch self-deleting cleanup cmd so Uninstall.exe itself and installDir are removed cleanly
+            try
+            {
+                string safeDir = installDir.Replace("\"", string.Empty);
+                if (!string.IsNullOrEmpty(safeDir) && Directory.Exists(safeDir) && safeDir.IndexOf("RyzenTuner", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = "/C ping 127.0.0.1 -n 2 > nul & rmdir /S /Q \"" + safeDir + "\"",
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    });
+                }
+            }
+            catch { }
+
+            if (!silent)
+            {
+                MessageBox.Show("RyzenTuner è stato disinstallato correttamente.", "Disinstallazione Completata", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            return 0;
+        }
+    }
+
+    internal sealed class SetupWizardForm : Form
+    {
+        private readonly Color _bgDark = Color.FromArgb(18, 20, 26);
+        private readonly Color _bgCard = Color.FromArgb(26, 30, 39);
+        private readonly Color _borderCol = Color.FromArgb(46, 51, 64);
+        private readonly Color _accentOrange = Color.FromArgb(255, 123, 41);
+        private readonly Color _accentCyan = Color.FromArgb(86, 194, 214);
+        private readonly Color _accentGreen = Color.FromArgb(67, 196, 129);
+        private readonly Color _textPrimary = Color.FromArgb(234, 238, 245);
+        private readonly Color _textMuted = Color.FromArgb(152, 162, 179);
+
+        private TextBox _txtInstallDir;
+        private CheckBox _chkDesktop;
+        private CheckBox _chkStartMenu;
+        private CheckBox _chkPawnIo;
+        private CheckBox _chkLaunchAfter;
+        private CheckBox _chkAcceptLicense;
+        private Button _btnInstall;
+        private Button _btnCancel;
+        private Button _btnBrowse;
+        private Button _btnDownloadDotNet;
+        private ProgressBar _progressBar;
+        private Label _lblStatus;
+        private bool _installing;
+        private bool _finished;
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        public SetupWizardForm(string customDir)
+        {
+            Text = "Installazione RyzenTuner v" + Program.AppVersion + " — by Hypekagest";
+            ClientSize = new Size(640, 520);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = _bgDark;
+            ForeColor = _textPrimary;
+            Font = new Font("Segoe UI", 9.5f);
+
+            try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
+
+            HandleCreated += delegate
+            {
+                try
+                {
+                    int useDark = 1;
+                    DwmSetWindowAttribute(Handle, 20, ref useDark, sizeof(int));
+                }
+                catch { }
+            };
+
+            BuildUi(string.IsNullOrEmpty(customDir) ? Program.GetDefaultInstallDir() : customDir);
+        }
+
+        private void BuildUi(string initialDir)
+        {
+            // Header Banner
+            Panel header = new Panel { Dock = DockStyle.Top, Height = 88, BackColor = Color.FromArgb(22, 25, 33), Padding = new Padding(20, 14, 20, 12) };
+            PictureBox pic = new PictureBox { Size = new Size(52, 52), Location = new Point(20, 18), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent };
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(Program.IconPngResourceName))
+                {
+                    if (s != null) pic.Image = Image.FromStream(s);
+                }
+            }
+            catch { }
+            header.Controls.Add(pic);
+
+            Label lblTitle = new Label
+            {
+                Text = "RYZENTUNER v" + Program.AppVersion + " — INSTALLAZIONE GUIDATA",
+                Font = new Font("Segoe UI", 13.5f, FontStyle.Bold),
+                ForeColor = _accentOrange,
+                Location = new Point(84, 16),
+                AutoSize = true
+            };
+            Label lblSub = new Label
+            {
+                Text = "AMD Ryzen CPU, DRAM & Radeon RX 6000–9000 Tuning Suite (Zero-WinRing0) • by Hypekagest © 2026",
+                Font = new Font("Segoe UI", 9f),
+                ForeColor = _accentCyan,
+                Location = new Point(85, 45),
+                AutoSize = true
+            };
+            header.Controls.Add(lblTitle);
+            header.Controls.Add(lblSub);
+            Controls.Add(header);
+
+            int y = 104;
+
+            // .NET 10 Runtime Check Banner (only highlighted if missing)
+            bool hasNet10 = Program.IsDotNet10DesktopInstalled();
+            Panel netCard = new Panel
+            {
+                Location = new Point(22, y),
+                Size = new Size(596, hasNet10 ? 34 : 52),
+                BackColor = hasNet10 ? Color.FromArgb(22, 38, 30) : Color.FromArgb(52, 34, 20),
+                Padding = new Padding(10, 7, 10, 7)
+            };
+            Label lblNet = new Label
+            {
+                Text = hasNet10
+                    ? "✓ Runtime .NET 10 Desktop rilevato sul PC — pronto per l'installazione!"
+                    : "⚠ Runtime .NET 10 Desktop (x64) non rilevato: installalo prima di avviare RyzenTuner.",
+                ForeColor = hasNet10 ? _accentGreen : Color.FromArgb(255, 196, 86),
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Location = new Point(10, 8),
+                AutoSize = true
+            };
+            netCard.Controls.Add(lblNet);
+            if (!hasNet10)
+            {
+                _btnDownloadDotNet = new Button
+                {
+                    Text = "Scarica .NET 10 (Microsoft)",
+                    Location = new Point(406, 12),
+                    Size = new Size(178, 28),
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = _accentOrange,
+                    ForeColor = Color.White,
+                    Cursor = Cursors.Hand
+                };
+                _btnDownloadDotNet.FlatAppearance.BorderSize = 0;
+                _btnDownloadDotNet.Click += delegate
+                {
+                    try { Process.Start("https://dotnet.microsoft.com/en-us/download/dotnet/10.0"); } catch { }
+                };
+                netCard.Controls.Add(_btnDownloadDotNet);
+            }
+            Controls.Add(netCard);
+            y += netCard.Height + 12;
+
+            // Install Directory Card
+            Panel dirCard = CreateCard(22, y, 596, 76);
+            dirCard.Controls.Add(new Label
+            {
+                Text = "CARTELLA DI INSTALLAZIONE (aggiornamenti automatici abilitati senza blocchi UAC)",
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = _textMuted,
+                Location = new Point(12, 10),
+                AutoSize = true
+            });
+            _txtInstallDir = new TextBox
+            {
+                Text = initialDir,
+                Location = new Point(12, 34),
+                Size = new Size(478, 26),
+                BackColor = Color.FromArgb(16, 19, 25),
+                ForeColor = _textPrimary,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            _btnBrowse = new Button
+            {
+                Text = "Sfoglia...",
+                Location = new Point(498, 33),
+                Size = new Size(84, 27),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(40, 45, 58),
+                ForeColor = _textPrimary,
+                Cursor = Cursors.Hand
+            };
+            _btnBrowse.FlatAppearance.BorderColor = _borderCol;
+            _btnBrowse.Click += delegate
+            {
+                using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+                {
+                    fbd.SelectedPath = _txtInstallDir.Text;
+                    fbd.Description = "Seleziona la cartella in cui installare RyzenTuner";
+                    if (fbd.ShowDialog(this) == DialogResult.OK)
+                    {
+                        string sel = fbd.SelectedPath;
+                        if (!sel.EndsWith("RyzenTuner", StringComparison.OrdinalIgnoreCase))
+                            sel = Path.Combine(sel, "RyzenTuner");
+                        _txtInstallDir.Text = sel;
+                    }
+                }
+            };
+            dirCard.Controls.Add(_txtInstallDir);
+            dirCard.Controls.Add(_btnBrowse);
+            Controls.Add(dirCard);
+            y += dirCard.Height + 12;
+
+            // Options Card
+            Panel optCard = CreateCard(22, y, 596, 134);
+            optCard.Controls.Add(new Label
+            {
+                Text = "OPZIONI DI INSTALLAZIONE",
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = _textMuted,
+                Location = new Point(12, 10),
+                AutoSize = true
+            });
+            _chkDesktop = new CheckBox { Text = "Crea collegamento rapido sul Desktop", Checked = true, Location = new Point(14, 32), AutoSize = true, ForeColor = _textPrimary };
+            _chkStartMenu = new CheckBox { Text = "Crea cartella nel Menu Start + voce in 'App installate' di Windows", Checked = true, Location = new Point(14, 56), AutoSize = true, ForeColor = _textPrimary };
+            bool pawnInstalled = Program.IsPawnIoInstalled();
+            _chkPawnIo = new CheckBox
+            {
+                Text = pawnInstalled
+                    ? "Driver PawnIO già rilevato su questo PC (spunta solo se vuoi reinstallarlo)"
+                    : "Avvia installazione driver PawnIO Microsoft-signed (consigliato per Vdroop & SMU Live)",
+                Checked = !pawnInstalled,
+                Location = new Point(14, 80),
+                AutoSize = true,
+                ForeColor = pawnInstalled ? _textMuted : _accentCyan
+            };
+            _chkLaunchAfter = new CheckBox { Text = "Avvia RyzenTuner automaticamente al termine", Checked = true, Location = new Point(14, 104), AutoSize = true, ForeColor = _textPrimary };
+            optCard.Controls.Add(_chkDesktop);
+            optCard.Controls.Add(_chkStartMenu);
+            optCard.Controls.Add(_chkPawnIo);
+            optCard.Controls.Add(_chkLaunchAfter);
+            Controls.Add(optCard);
+            y += optCard.Height + 10;
+
+            // License Checkbox
+            _chkAcceptLicense = new CheckBox
+            {
+                Text = "Accetto i termini d'uso: Copyright © 2026 Hypekagest. Vietata la distribuzione non autorizzata.",
+                Checked = true,
+                Location = new Point(24, y),
+                AutoSize = true,
+                ForeColor = _textMuted
+            };
+            _chkAcceptLicense.CheckedChanged += delegate { if (!_installing && !_finished) _btnInstall.Enabled = _chkAcceptLicense.Checked; };
+            Controls.Add(_chkAcceptLicense);
+            y += 28;
+
+            // Progress & Status
+            _lblStatus = new Label
+            {
+                Text = "Pronto per installare RyzenTuner v" + Program.AppVersion + " (tutti i profili CO/OC esistenti vengono preservati).",
+                Location = new Point(24, y),
+                Size = new Size(592, 20),
+                ForeColor = _textMuted
+            };
+            Controls.Add(_lblStatus);
+            y += 24;
+
+            _progressBar = new ProgressBar
+            {
+                Location = new Point(24, y),
+                Size = new Size(592, 16),
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0
+            };
+            Controls.Add(_progressBar);
+            y += 28;
+
+            // Bottom Action Buttons
+            _btnCancel = new Button
+            {
+                Text = "Annulla",
+                Location = new Point(386, y),
+                Size = new Size(106, 36),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(40, 45, 58),
+                ForeColor = _textPrimary,
+                Cursor = Cursors.Hand
+            };
+            _btnCancel.FlatAppearance.BorderColor = _borderCol;
+            _btnCancel.Click += delegate { if (!_installing) Close(); };
+
+            _btnInstall = new Button
+            {
+                Text = "Installa Ora",
+                Location = new Point(502, y),
+                Size = new Size(114, 36),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = _accentOrange,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnInstall.FlatAppearance.BorderSize = 0;
+            _btnInstall.Click += OnInstallClick;
+
+            Controls.Add(_btnCancel);
+            Controls.Add(_btnInstall);
+        }
+
+        private Panel CreateCard(int x, int y, int w, int h)
+        {
+            Panel p = new Panel { Location = new Point(x, y), Size = new Size(w, h), BackColor = _bgCard };
+            p.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(_borderCol, 1))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
+                }
+            };
+            return p;
+        }
+
+        private void OnInstallClick(object sender, EventArgs e)
+        {
+            if (_finished)
+            {
+                Close();
+                return;
+            }
+
+            string targetDir = (_txtInstallDir.Text ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(targetDir))
+            {
+                MessageBox.Show("Specifica una cartella di installazione valida.", "RyzenTuner Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            _installing = true;
+            _btnInstall.Enabled = false;
+            _btnBrowse.Enabled = false;
+            _btnCancel.Enabled = false;
+            _txtInstallDir.Enabled = false;
+
+            bool desk = _chkDesktop.Checked;
+            bool start = _chkStartMenu.Checked;
+            bool pawn = _chkPawnIo.Checked;
+            bool launch = _chkLaunchAfter.Checked;
+
+            Thread worker = new Thread((ThreadStart)delegate
+            {
+                string err;
+                bool ok = Program.InstallCore(
+                    targetDir,
+                    desk,
+                    start,
+                    true,
+                    delegate(int pct, string msg)
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            _progressBar.Value = Math.Max(0, Math.Min(100, pct));
+                            _lblStatus.Text = msg;
+                        });
+                    },
+                    out err);
+
+                BeginInvoke((Action)delegate
+                {
+                    _installing = false;
+                    if (!ok)
+                    {
+                        _lblStatus.ForeColor = Color.FromArgb(224, 93, 102);
+                        _lblStatus.Text = "Errore installazione: " + err;
+                        _btnInstall.Enabled = true;
+                        _btnBrowse.Enabled = true;
+                        _btnCancel.Enabled = true;
+                        _txtInstallDir.Enabled = true;
+                        MessageBox.Show("Installazione non riuscita:\n" + err, "Errore RyzenTuner Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
+
+                    if (pawn)
+                    {
+                        string pawnExe = Path.Combine(targetDir, @"Modules\PawnIO_setup.exe");
+                        if (File.Exists(pawnExe))
+                        {
+                            try
+                            {
+                                _lblStatus.Text = "Avvio installazione PawnIO...";
+                                Process p = Process.Start(new ProcessStartInfo { FileName = pawnExe, UseShellExecute = true });
+                                if (p != null) p.WaitForExit();
+                            }
+                            catch { }
+                        }
+                    }
+
+                    _finished = true;
+                    _lblStatus.ForeColor = _accentGreen;
+                    _lblStatus.Text = "✓ RyzenTuner v" + Program.AppVersion + " installato con successo!";
+                    _btnInstall.Text = "Fine";
+                    _btnInstall.BackColor = _accentGreen;
+                    _btnInstall.Enabled = true;
+
+                    if (launch)
+                    {
+                        string exe = Path.Combine(targetDir, "RyzenTuner.exe");
+                        if (File.Exists(exe))
+                        {
+                            try { Process.Start(new ProcessStartInfo { FileName = exe, WorkingDirectory = targetDir, UseShellExecute = true }); } catch { }
+                        }
+                        Close();
+                    }
+                });
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+    }
+}

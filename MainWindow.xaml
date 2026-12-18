@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v5.1.6 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
+        Title="RyzenTuner v5.1.7 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v5.1.6 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v5.1.7 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource CaptionButton}" Click="WindowMinimize_Click" ToolTip="Riduci a icona">
@@ -75,7 +75,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v5.1.6 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v5.1.7 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -1462,23 +1462,52 @@
             <Grid Grid.Row="2" Visibility="{Binding IsGuideView, Converter={StaticResource BoolToVis}}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,0,6,8">
-                        <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6" Margin="0,0,0,10">
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6" Margin="0,0,0,12">
                             <DockPanel>
-                                <Button DockPanel.Dock="Right" Content="🌐 Apri Guida Illustrata (Browser)" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="14,0,0,0" Click="OpenHtmlGuide_Click" />
+                                <Button DockPanel.Dock="Right" Content="🌐 Apri Guida Completa nel Browser" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="14,0,0,0" Click="OpenHtmlGuide_Click" />
                                 <StackPanel>
-                                    <TextBlock Text="📖  GUIDA COMPLETA ILLUSTRATA RYZENTUNER v5.1.6" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.7" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
                                     <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}"
-                                               Text="Scorri qui sotto per vedere ogni sezione con screenshot grandi ad alta risoluzione (clicca qualsiasi immagine per ingrandirla a schermo intero), oppure aprila nel browser." />
+                                               Text="Spiegata in italiano semplice anche se parti da zero: cosa significa ogni sigla, cosa fa ogni pulsante e da dove conviene iniziare. Clicca qualsiasi screenshot per ingrandirlo a schermo intero!" />
                                 </StackPanel>
                             </DockPanel>
+                        </Border>
+
+                        <!-- Sezione 0A: Percorso Guidato Primi 10 Minuti -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#43C481" Background="#141E18" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="🚀  PARTI DA ZERO: I PRIMI 10 MINUTI (SICURO AL 100%)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
+                                <TextBlock Text="1. Installa PawnIO (1 sola volta): vai in '🛡 PawnIO, Power &amp; WHEA' → 'Installa PawnIO' → riavvia RyzenTuner come Amministratore finché in alto a sinistra leggi 'SMU LIVE ATTIVO'." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4" />
+                                <TextBlock Text="2. Ottimizza la CPU in automatico: apri '🎯 Auto-Tuner CO' → lascia GamingSim → clicca 'Avvia Auto-Tuner CO'. Trova da solo l'undervolt migliore per ogni core (meno calore, più FPS) e salva 'Auto-Tuner Profile'." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4" />
+                                <TextBlock Text="3. Overclock Gaming (opzionale): vai in '🔥 Hybrid &amp; Manual OC' → 'Gaming OC Auto' oppure accendi l'interruttore 'Hybrid OC ON' (passa da solo tra gaming e lavori pesanti)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4" />
+                                <TextBlock Text="4. Ottimizza GPU AMD Radeon (solo RX 6000/7000/9000): apri '🎮 Radeon GPU Lab' → 'Calcola Sweet-Spot RDNA AI' → 'Applica Live (ADLX Verificato)'." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4" />
+                                <TextBlock Text="5. Overlay in gioco (opzionale): apri '⚙ Impostazioni &amp; HUD' → attiva il Micro-HUD Always-On-Top e spunta solo i numeri che vuoi vedere." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4" />
+                                <TextBlock Text="💡 ZERO RISCHI: premere 'Ripristina Stock' (o riavviare il PC senza Avvio Automatico) riporta tutto immediatamente ai valori di fabbrica!" TextWrapping="Wrap" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Sezione 0B: Dizionario Facile -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#FF7B29" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="🧭  DIZIONARIO FACILE (TRADUTTORE DAL NERD ALL'ITALIANO)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Undervolt / Curve Optimizer (CO): dai alla CPU la stessa (o più) velocità con MENO corrente → PC più fresco, silenzioso e veloce. Un numero negativo (es. -20, -30) significa 'meno corrente'." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• PBO2: il turbo automatico intelligente di AMD. 'PBO2 + CO' è la modalità migliore e più sicura per giocare." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• Vcore / VID / Vdroop / VRM LLC: VID è la tensione richiesta dalla CPU, Vcore è quella reale. La differenza sotto carico è il Vdroop (15–45 mV è sano e normale). VRM sono i circuiti della scheda madre, LLC regola quanto scende il voltaggio." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• PPT / TDC / EDC: i 3 limiti di potenza della CPU (PPT = Watt max, TDC = Ampere continui, EDC = picco Ampere)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• WHEA (ID 18/19) &amp; Clock Stretching: WHEA segnala un errore di calcolo di un core (undervolt troppo spinto: basta tornare indietro di 1 step). Clock Stretching succede quando la CPU sembra veloce ma lavora a vuoto per poca corrente." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• XMP / EXPO, FCLK 1:1 &amp; Timing RAM: XMP/EXPO è il profilo veloce di fabbrica della RAM nel BIOS. FCLK 1:1 sincronizza RAM e CPU per latenza minima. I timing (tCL, tRFC, tFAW...) sono i tempi di attesa della memoria." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• Hotspot ΔT, Zero-RPM &amp; TDR 4101 (GPU): ΔT è la differenza tra temperatura media GPU (Edge) e punto più caldo (Hotspot): sotto 20°C pasta sana, sopra 28°C possibile pasta secca. Zero-RPM ferma le ventole sul desktop (0 rumore). TDR è il riavvio automatico del driver video se l'OC GPU è instabile." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• PawnIO, ADLX &amp; Clear CMOS: PawnIO (Microsoft-signed) controlla la CPU senza WinRing0; ADLX (ufficiale AMD) controlla le GPU Radeon; Clear CMOS è il tasto/batteria sulla scheda madre per azzerare il BIOS se sbagli un timing RAM." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                            </StackPanel>
                         </Border>
 
                         <!-- Sezione 1: Control Center + Pro Telemetry -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="1. BARRA PRO TELEMETRY &amp; CONTROL CENTER" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
-                                <TextBlock Text="• Barra Superiore (sempre visibile): 6 indicatori radiali (Clock Picco, Carico, Temp Tctl, Vcore SVI2, PPT, WHEA 14gg) + Vdroop reale (VID − Vcore in mV) e impedenza VRM (mΩ), Clock Stretching %, Bottleneck Limiter, VSoC &amp; Infinity Fabric 1:1 SYNC e tasto ↺ reset picchi." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Control Center: scegli modalità (Eco, PBO2 + CO, Hybrid OC, Manual OC), regola ogni core con -/+, controlla CPPC ★ Gold / ☆ Silver, VID per-core, Hotspot CCD e attiva in 1 click i profili Hydra-style (1T-4T, ALL GAME, ALL AVX2, CUSTOM, MANUAL OC)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <TextBlock Text="1. BARRA TELEMETRIA SUPERIORE &amp; CONTROL CENTER" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
+                                <TextBlock Text="• 6 Indicatori Circolari (sempre visibili): Clock Picco (velocità max istantanea), Carico CPU (0–100%), Temp Tctl (calore reale CPU), Vcore/VID (tensione), PPT (Watt consumati) e WHEA 14 GG (0 = sistema sano)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Barra Pro Telemetry: mostra Vdroop + VRM LLC (mΩ), Clock Stretching %, Bottleneck Limiter (cosa frena la CPU ora: Libero / PPT / TDC / EDC / Termico), VSoC &amp; Infinity Fabric 1:1, Margine Termico ed Efficienza MHz/W (↺ azzera i picchi)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Control Center: scegli tra Eco/Stock, PBO2 + CO (consigliata), Hybrid OC o Manual OC; ogni card mostra il singolo core con stelle CPPC (★ Gold = migliori), pulsanti -/+ per il CO e Tabella Profili Hydra (1T-4T, ALL GAME, AUTO-TUNER, CUSTOM) da attivare in 1 click." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
                                 <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="6" Cursor="Hand" ToolTip="Clicca per ingrandire a schermo intero" MouseLeftButtonUp="GuideImage_Click">
                                     <Image Source="{Binding GuideImgControlCenter}" Stretch="Uniform" MaxHeight="620" RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Border>
@@ -1488,8 +1517,9 @@
                         <!-- Sezione 2: Auto-Tuner CO -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="2. AUTO-TUNER CO (UNDERVOLT ADATTIVO PER-CORE + IPC GUARD)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
-                                <TextBlock Text="• Testa un core alla volta con GamingSim (o DCFR Idle/C-State per scovare crash WHEA-18 a basso carico), rileva la soglia IPC di Clock Stretching e salva profili sequenziali ('Auto-Tuner Profile', 'Auto-Tuner Profile 2'...) nella cartella condivisa tra versioni." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <TextBlock Text="2. AUTO-TUNER CO (TROVA DA SOLO L'UNDERVOLT PER OGNI CORE)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Cosa fa: prova automaticamente a togliere corrente a un core alla volta (-5, -10, -15... fino a -30) testandone la stabilità con GamingSim (default ideale per videogiochi) o DCFR Idle (per crash a basso carico sul desktop)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Sicurezza: usa l'IPC Guard per fermarsi prima di perdere prestazioni reali e salva automaticamente il risultato in 'Auto-Tuner Profile' (e poi 2, 3...) senza sovrascrivere i profili precedenti." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
                                 <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="6" Cursor="Hand" ToolTip="Clicca per ingrandire a schermo intero" MouseLeftButtonUp="GuideImage_Click">
                                     <Image Source="{Binding GuideImgAutoTuner}" Stretch="Uniform" MaxHeight="620" RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Border>
@@ -1499,19 +1529,23 @@
                         <!-- Sezione 3: Hybrid & Manual OC -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="3. HYBRID OC, ALL-CORE OC &amp; GAMING OC AUTO (2/2 + CRASH RECOVERY)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
-                                <TextBlock Text="• Hybrid OC ON/OFF passa tra PBO2 in gaming e All-Core OC controllato sotto carico. Auto-Tuner All-Core OC e Gaming OC Auto salgono a step 25/50 MHz con Pre-Crash Guard stile Phoenix, backoff -25 MHz, doppia verifica 2/2 e salvataggio automatico anti-crash." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <TextBlock Text="3. HYBRID OC, ALL-CORE OC &amp; GAMING OC AUTO (2/2 + ANTI-CRASH)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Hybrid OC (tasto ON/OFF): usa PBO2 quando giochi e passa automaticamente ad All-Core OC controllato quando fai lavori pesanti su tutti i core." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Auto-Tuner All-Core OC &amp; Gaming OC Auto: salgono a step di 25 o 50 MHz con Pre-Crash Guard (intercetta WHEA-19, micro-freeze e Clock Stretching prima del BSOD), tornano indietro di -25 MHz con doppia verifica 2/2 e usano il salvataggio automatico anti-crash per riprendere da soli se il PC si riavvia!" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
                                 <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="6" Cursor="Hand" ToolTip="Clicca per ingrandire a schermo intero" MouseLeftButtonUp="GuideImage_Click">
                                     <Image Source="{Binding GuideImgHybridOc}" Stretch="Uniform" MaxHeight="620" RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Border>
                             </StackPanel>
                         </Border>
 
-                        <!-- Sezione 4: Benchmark, BIOS, PawnIO, AI (Screenshot Grandi 1 per riga + Click-to-Zoom!) -->
+                        <!-- Sezione 4: Benchmark, BIOS, PawnIO, AI -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="4. BENCHMARK, BIOS &amp; PROFILI, PAWNIO/WHEA &amp; RYZENPILOT AI" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
-                                <TextBlock Text="• Benchmark SC/MC con Delta % e 3 grafici live 60s (Clock, Carico, Vdroop &amp; Temp) • Export profili .json e Guida BIOS .txt • Installazione 1-click PawnIO + Avvio Automatico anti-bootloop + WHEA Inspector per-core • RyzenPilot AI (Online SGD) &amp; Cloud Fleet anonimo." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <TextBlock Text="4. BENCHMARK &amp; GRAFICI, BIOS/PROFILI, PAWNIO/WHEA &amp; RYZENPILOT AI" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
+                                <TextBlock Text="• Benchmark &amp; Grafici: misura punteggio Single-Core/Multi-Core prima e dopo (Delta %) + 3 grafici live 60s (Clock, Carico, Vdroop &amp; Temp)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• BIOS &amp; Profili: salva/esporta profili .json e genera una Guida BIOS testuale (.txt) da ricopiare nel BIOS se vuoi rendere permanenti le impostazioni." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• PawnIO, Power &amp; WHEA: installa PawnIO in 1 click, attiva l'Avvio Automatico con protezione anti-bootloop, cambia piano energetico Windows e controlla gli errori WHEA per singolo core." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• RyzenPilot AI &amp; Cloud: Machine Learning locale che impara dai tuoi test, calcola il Silicon Score (0–100) e si aggiorna con statistiche anonime della community." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
                                 <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="6" Margin="0,0,0,10" Cursor="Hand" ToolTip="Clicca per ingrandire a schermo intero" MouseLeftButtonUp="GuideImage_Click">
                                     <Image Source="{Binding GuideImgBenchmark}" Stretch="Uniform" MaxHeight="560" RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Border>
@@ -1530,21 +1564,22 @@
                         <!-- Sezione 5: Enthusiast Lab -->
                         <Border Style="{StaticResource CardBorder}" BorderBrush="#E5A93C" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="5. ENTHUSIAST LAB (PRO — FILTRATO AUTOMATICAMENTE PER SERIE CPU)" FontSize="13.5" FontWeight="SemiBold" Foreground="#E5A93C" Margin="0,0,0,6" />
-                                <TextBlock Text="• Include BIOS/SMU Live Sync, Auto-Calibrazione LLC/VRM 10s, RAM IMC Analyzer (MHz DDR4 / MT/s DDR5), Curva V/F Interattiva, DCFR Idle Tester, App-Aware Auto Switcher, Gaming Micro-HUD Click-Through e Silicon Lottery Certificate PNG (SHA-256). Nasconde automaticamente i moduli non supportati dalla CPU installata (es. Zen 5 Curve Shaper solo su Ryzen 9000)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <TextBlock Text="5. ENTHUSIAST LAB (STRUMENTI AVANZATI FILTRATI PER LA TUA CPU)" FontSize="13.5" FontWeight="SemiBold" Foreground="#E5A93C" Margin="0,0,0,6" />
+                                <TextBlock Text="• Mostra SOLO i moduli supportati dal tuo processore (es. Zen 5 Curve Shaper solo su Ryzen 9000, CCD1 solo su Ryzen 9 dual-CCD, iGPU solo dove presente)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                <TextBlock Text="• Include: BIOS/SMU Live Sync (legge i CO dal BIOS), VRM/LLC Advisor 10s (ti dice se il livello LLC è giusto), RAM IMC Analyzer (verifica 1:1 SYNC), Curva V/F Interattiva, DCFR Idle Tester, App-Aware Switcher (cambia profilo da solo quando apri un gioco) e Silicon Certificate PNG con firma SHA-256." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
                                 <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="6" Cursor="Hand" ToolTip="Clicca per ingrandire a schermo intero" MouseLeftButtonUp="GuideImage_Click">
                                     <Image Source="{Binding GuideImgEnthusiast}" Stretch="Uniform" MaxHeight="620" RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Border>
                             </StackPanel>
                         </Border>
 
-                        <!-- Sezione 6: DRAM OC Lab + Radeon GPU Lab + Impostazioni HUD -->
-                        <Border Style="{StaticResource CardBorder}" BorderBrush="#43C481">
+                        <!-- Sezione 6: DRAM OC Lab + Radeon GPU Lab + Impostazioni HUD & Auto-Updater -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#43C481" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="6. DRAM OC LAB, RADEON GPU LAB (ADLX LIVE) &amp; IMPOSTAZIONI HUD OVERLAY" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
-                                <TextBlock Text="• DRAM OC Lab: rilevamento SPD chip RAM, editor timing BIOS manuale completo affiancato al preset consigliato, Machine Learning DRAM e benchmark banda/latenza (limiti sicuri DDR4 ≤ 1.42V, DDR5 ≤ 1.40V)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Radeon GPU Lab (SOLO RX 6000 / 7000 / 9000): controllo live nativo AMD ADLX con readback verificato, telemetria completa (TBP W, Voltage mV, Fan RPM, Hotspot ΔT), slider hardware, curva ventole a 5 punti personalizzabile e Auto-Tuner GPU." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Impostazioni &amp; HUD: overlay always-on-top stile Radeon Metrics (orizzontale o verticale) con selezione singola di ogni metrica CPU e GPU." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <TextBlock Text="6. DRAM OC LAB, RADEON GPU LAB (ADLX LIVE) &amp; IMPOSTAZIONI HUD / AUTO-UPDATE" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
+                                <TextBlock Text="• DRAM OC Lab: clicca 'Leggi Chip RAM (SPD)' per scoprire marca e chip delle tue RAM; confronta il Preset Consigliato (a destra) con l'Editor Manuale BIOS completo (a sinistra) e testa stabilità/latenza (tensioni sempre protette ≤ 1.42V DDR4 / ≤ 1.40V DDR5)." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Radeon GPU Lab (SOLO AMD RX 6000 / 7000 / 9000): controlla dal vivo via AMD ADLX frequenze Core/VRAM, Voltaggio, Power Limit, Fast Timing, Salute Pasta Termica ΔT, curva ventole trascinando direttamente i 5 pallini sul grafico oppure l'unico slider Velocità Ventola Fissa, più Auto-Tuner GPU con Superposition/FurMark/Heaven." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Impostazioni &amp; HUD + Auto-Updater: attiva l'overlay Always-On-Top (orizzontale o verticale stile Radeon Metrics) scegliendo ogni singola metrica CPU/GPU, e gestisci gli aggiornamenti automatici 1-click da GitHub Releases senza perdere mai i tuoi profili." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
                                 <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="6" Margin="0,0,0,10" Cursor="Hand" ToolTip="Clicca per ingrandire a schermo intero" MouseLeftButtonUp="GuideImage_Click">
                                     <Image Source="{Binding GuideImgDramLab}" Stretch="Uniform" MaxHeight="620" RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Border>
@@ -1554,6 +1589,17 @@
                                 <Border Background="#121419" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="6" Cursor="Hand" ToolTip="Clicca per ingrandire a schermo intero" MouseLeftButtonUp="GuideImage_Click">
                                     <Image Source="{Binding GuideImgHudSettings}" Stretch="Uniform" MaxHeight="620" RenderOptions.BitmapScalingMode="HighQuality" />
                                 </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Sezione 7: FAQ Niente Panico -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6">
+                            <StackPanel>
+                                <TextBlock Text="❓  DOMANDE FREQUENTI (NIENTE PANICO!)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                <TextBlock Text="• 'Il PC si è riavviato durante un test: ho rotto qualcosa?' → NO! Le protezioni AMD bloccano prima di qualsiasi danno; al riavvio RyzenTuner ripristina l'ultimo step stabile." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• 'La VRAM GPU sul desktop segna meno di 2150 MHz: funziona?' → SÌ! Sul desktop risparmia energia; verifica nel banner verde ADLX e sotto carico 3D/gioco salirà subito al target." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• 'Le ventole GPU segnano 0 RPM (Zero-RPM): sono rotte?' → NO! È la modalità silenziosa in idle; usa lo slider 'Velocità Ventola Fissa' se vuoi farle girare subito." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• 'Aggiornando RyzenTuner perdo i profili salvati?' → MAI! Profili CO/OC, AI e impostazioni HUD vivono in %LOCALAPPDATA%\RyzenTuner\Profiles e restano sempre intatti." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}" />
                             </StackPanel>
                         </Border>
                     </StackPanel>

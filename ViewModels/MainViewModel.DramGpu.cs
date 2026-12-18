@@ -898,17 +898,68 @@ public sealed partial class MainViewModel
 
     public void SelectAiCalibratedDramPreset()
     {
-        if (DramMlPrediction?.RecommendedPreset == null) return;
-        var aiPreset = DramMlPrediction.RecommendedPreset;
-        if (!DramPresets.Any(p => p.Id == aiPreset.Id))
+        if (_dramMlEngine == null) return;
+
+        // Always solve from the ORIGINAL non-AI base preset (never stack AI-on-AI!)
+        DramOcPreset sourcePreset = BuildActiveDramConfigPreset();
+        if (DramMlEngine.IsAiCalibratedPreset(SelectedDramPreset))
         {
+            string baseId = DramMlEngine.StripAiSuffixFromId(SelectedDramPreset!.Id);
+            var original = DramPresets.FirstOrDefault(p => p.Id.Equals(baseId, StringComparison.OrdinalIgnoreCase))
+                        ?? DramPresetLibrary.GetAllPresets().FirstOrDefault(p => p.Id.Equals(baseId, StringComparison.OrdinalIgnoreCase));
+            if (original != null)
+            {
+                sourcePreset = original;
+            }
+            else
+            {
+                LastSmuActionBanner = $"✓ Profilo già alla predizione ottimale DRAM AI ({DramMlPrediction.PredictedStabilityPercent:F0}% stabilità).";
+                return;
+            }
+        }
+
+        var prediction = _dramMlEngine.Predict(sourcePreset, MemoryTimings);
+        var aiPreset = prediction.RecommendedPreset;
+        DramMlPrediction = prediction;
+
+        // If the base preset itself is ALREADY optimal (no changes needed), just confirm without creating a duplicate!
+        if (!DramMlEngine.IsAiCalibratedPreset(aiPreset))
+        {
+            HasManualDramEdits = false;
+            LoadManualEditorFromPreset(aiPreset, markEdited: false);
+            RefreshDramMlAndBiosPreview();
+            LastSmuActionBanner = $"✓ Il preset '{aiPreset.Name}' è già ottimale secondo la DRAM AI ({prediction.PredictedStabilityPercent:F0}% stabilità).";
+            return;
+        }
+
+        // Replace any existing AI-calibrated entry for this preset in-place (NEVER duplicate or stack!)
+        int existingIdx = -1;
+        for (int i = 0; i < DramPresets.Count; i++)
+        {
+            if (DramPresets[i].Id.Equals(aiPreset.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                existingIdx = i;
+                break;
+            }
+        }
+
+        if (existingIdx >= 0)
+        {
+            DramPresets[existingIdx] = aiPreset;
+        }
+        else
+        {
+            // Keep at most one AI optimal slot cleanly at the top (remove stale AI entries from other clicks if same base)
             DramPresets.Insert(0, aiPreset);
         }
+
         HasManualDramEdits = false;
-        SelectedDramPreset = aiPreset;
+        _selectedDramPreset = aiPreset;
+        OnPropertyChanged(nameof(SelectedDramPreset));
         LoadManualEditorFromPreset(aiPreset, markEdited: false);
-        LastSmuActionBanner = $"Preset DRAM AI calibrato caricato: {aiPreset.Name}";
-        AppendLog($"[DRAM AI] Caricato preset calibrato: {aiPreset.CompactSummary}");
+        RefreshDramMlAndBiosPreview();
+        LastSmuActionBanner = $"✓ Predizione ottimale DRAM AI applicata: {aiPreset.CompactSummary} ({prediction.PredictedStabilityPercent:F0}% stabilità).";
+        AppendLog($"[DRAM AI] Predizione ottimale unica: {aiPreset.CompactSummary}");
     }
 
     public async Task RunDramStabilityTestAsync()

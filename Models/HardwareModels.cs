@@ -85,6 +85,18 @@ public sealed class RyzenSafetyEnvelope
     {
         bool highCoreCount = physicalCores >= 12;
         bool isX3D = processorName.Contains("X3D", StringComparison.OrdinalIgnoreCase);
+        string upper = processorName.ToUpperInvariant();
+        bool isCezanne = gen == RyzenGeneration.Zen3Vermeer && !isX3D &&
+            (upper.Contains("5500") || upper.Contains("5600G") || upper.Contains("5700G") ||
+             upper.Contains("5300G") || upper.Contains("5500GT") || upper.Contains("5600GT") ||
+             upper.Contains("5600GE") || upper.Contains("5700GE") ||
+             upper.Contains("5900H") || upper.Contains("5800H") || upper.Contains("5600H") ||
+             upper.Contains("5800U") || upper.Contains("5600U") || upper.Contains("5400U") || upper.Contains("5300U") ||
+             (upper.Contains("5700") && !upper.Contains("5700X")));
+        bool isPhoenix = gen == RyzenGeneration.Zen4Raphael && !isX3D &&
+            (upper.Contains("8700") || upper.Contains("8600") || upper.Contains("8500") || upper.Contains("8400") || upper.Contains("8300"));
+        bool isRenoir = gen == RyzenGeneration.Zen2Matisse &&
+            (upper.Contains("4700") || upper.Contains("4600") || upper.Contains("4500") || upper.Contains("4300") || upper.Contains("4100"));
 
         if (gen == RyzenGeneration.Zen5GraniteRidge && isX3D)
         {
@@ -213,8 +225,8 @@ public sealed class RyzenSafetyEnvelope
             RyzenGeneration.Zen4Raphael => new RyzenSafetyEnvelope
             {
                 Generation = gen,
-                Codename = "Raphael (Zen 4)",
-                GenerationLabel = "AMD Ryzen 7000 Series (Zen 4 • AM5)",
+                Codename = isPhoenix ? "Phoenix (Zen 4)" : "Raphael (Zen 4)",
+                GenerationLabel = isPhoenix ? "AMD Ryzen 8000G Series (Phoenix • Zen 4 • AM5)" : "AMD Ryzen 7000 Series (Zen 4 • AM5)",
                 SupportsManualAllCoreOc = true,
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = false,
@@ -239,8 +251,8 @@ public sealed class RyzenSafetyEnvelope
             RyzenGeneration.Zen3Vermeer => new RyzenSafetyEnvelope
             {
                 Generation = gen,
-                Codename = "Vermeer (Zen 3)",
-                GenerationLabel = "AMD Ryzen 5000 Series (Zen 3 • AM4)",
+                Codename = isCezanne ? "Cezanne (Zen 3)" : "Vermeer (Zen 3)",
+                GenerationLabel = isCezanne ? "AMD Ryzen 5000 Series (Cezanne • Zen 3 • AM4)" : "AMD Ryzen 5000 Series (Zen 3 • AM4)",
                 SupportsManualAllCoreOc = true,
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = false,
@@ -249,15 +261,15 @@ public sealed class RyzenSafetyEnvelope
                 RecommendedMaxDailyVoltageV = 1.250,
                 HardMaxVoltageV = 1.325,
                 MinManualFreqMHz = 3400,
-                DefaultAllCoreFreqMHz = 4450,
+                DefaultAllCoreFreqMHz = isCezanne ? 4250 : 4450,
                 HardMaxManualFreqMHz = 4950,
                 DefaultThermalAbortC = 88,
                 HardMaxThermalC = 90,
                 MinCoOffset = -30,
                 MaxCoOffset = 30,
-                DefaultPptW = highCoreCount ? 142 : 88,
-                DefaultTdcA = highCoreCount ? 95 : 60,
-                DefaultEdcA = highCoreCount ? 140 : 90,
+                DefaultPptW = isCezanne ? 88 : (highCoreCount ? 142 : 88),
+                DefaultTdcA = isCezanne ? 60 : (highCoreCount ? 95 : 60),
+                DefaultEdcA = isCezanne ? 90 : (highCoreCount ? 140 : 90),
                 HardMaxPptW = 220,
                 HardMaxTdcA = 160,
                 HardMaxEdcA = 200
@@ -265,8 +277,8 @@ public sealed class RyzenSafetyEnvelope
             RyzenGeneration.Zen2Matisse => new RyzenSafetyEnvelope
             {
                 Generation = gen,
-                Codename = "Matisse (Zen 2)",
-                GenerationLabel = "AMD Ryzen 3000 Series (Zen 2 • AM4)",
+                Codename = isRenoir ? "Renoir (Zen 2)" : "Matisse (Zen 2)",
+                GenerationLabel = isRenoir ? "AMD Ryzen 4000 Series (Renoir • Zen 2 • AM4)" : "AMD Ryzen 3000 Series (Zen 2 • AM4)",
                 SupportsManualAllCoreOc = true,
                 SupportsCurveOptimizer = false,
                 SupportsCurveShaper = false,

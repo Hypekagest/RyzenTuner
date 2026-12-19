@@ -17,7 +17,7 @@ public sealed class DiagnosticLogEntry
 public sealed class DiagnosticSnapshotReport
 {
     public string TicketId { get; set; } = string.Empty;
-    public string AppVersion { get; set; } = "5.1.12";
+    public string AppVersion { get; set; } = "5.1.13";
     public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
     public string OsVersion { get; set; } = Environment.OSVersion.VersionString;
     public string DotNetVersion { get; set; } = Environment.Version.ToString();
@@ -68,7 +68,7 @@ public sealed class DiagnosticWatchdogService
     private static HttpClient CreateHttpClient()
     {
         var c = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.12");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.13");
         return c;
     }
 

@@ -164,7 +164,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     };
 
     public string CpuSummaryLine =>
-        $"{Topology.PhysicalCores}C / {Topology.LogicalProcessors}T  •  {Topology.CcdCount} CCD  •  L2 {Topology.L2CacheKBPerCore}KB  •  L3 {Topology.L3CacheMBTotal}MB";
+        (Topology.SmtEnabled ? $"{Topology.PhysicalCores} Core / {Topology.LogicalProcessors} Thread" : $"{Topology.PhysicalCores} Core") +
+        $"  •  {Topology.CcdCount} CCD  •  L2 {Topology.L2CacheKBPerCore}KB  •  L3 {Topology.L3CacheMBTotal}MB";
 
     public string SafetyLimitsSummary =>
         $"Limiti sicuri {Safety.Codename}: Vcore max {Safety.HardMaxVoltageV:F3}V (daily ≤ {Safety.RecommendedMaxDailyVoltageV:F3}V)  •  CO {Safety.MinCoOffset}..+{Safety.MaxCoOffset}  •  Abort termico {Safety.DefaultThermalAbortC}°C";
@@ -643,7 +644,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.12 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.13 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();

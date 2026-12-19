@@ -255,7 +255,7 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.12 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine("  RYZENTUNER v5.1.13 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
         sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");
@@ -306,15 +306,12 @@ public sealed class ProfileService
         {
             int safeFreq = env.ClampFrequencyMHz(profile.ManualAllCoreFreqMHz);
             double safeVolt = env.ClampVoltage(profile.ManualVoltageV);
-            sb.AppendLine($"Target All-Core / Hybrid P2 (entro limite sicuro {env.HardMaxVoltageV:F3}V):");
+            sb.AppendLine("Target All-Core / Hybrid P2:");
             sb.AppendLine($"   - Frequenza All-Core Target : {safeFreq} MHz");
             sb.AppendLine($"   - Tensione Vcore Target     : {safeVolt:F3} V");
             sb.AppendLine();
         }
 
-        sb.AppendLine("Nota sicurezza: tutti i valori rispettano i limiti di sicurezza hardware");
-        sb.AppendLine($"per {env.Codename}. Compatibile 100% con Windows Defender, HVCI e anti-cheat.");
-        sb.AppendLine();
         sb.AppendLine("Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.");
         return sb.ToString();
     }

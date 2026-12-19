@@ -576,16 +576,16 @@ public sealed class NativeTelemetryService : IDisposable
         if (ContainsAny(name, "9950", "9900", "9800", "9700", "9600", "9500"))
             return RyzenGeneration.Zen5GraniteRidge;
 
-        // Ryzen 7000 / 8000 Desktop Series (Zen 4 - Raphael)
-        if (ContainsAny(name, "7950", "7900", "7800", "7700", "7600", "7500"))
+        // Ryzen 7000 / 8000 Desktop Series (Zen 4 - Raphael / Phoenix)
+        if (ContainsAny(name, "8700", "8600", "8500", "8400", "8300", "7950", "7900", "7800", "7700", "7600", "7500"))
             return RyzenGeneration.Zen4Raphael;
 
-        // Ryzen 5000 Series (Zen 3 - Vermeer)
-        if (ContainsAny(name, "5950", "5900", "5800", "5700", "5600", "5500"))
+        // Ryzen 5000 Series (Zen 3 - Vermeer / Cezanne)
+        if (ContainsAny(name, "5950", "5900", "5800", "5700", "5600", "5500", "5400", "5300"))
             return RyzenGeneration.Zen3Vermeer;
 
-        // Ryzen 3000 Series (Zen 2 - Matisse)
-        if (ContainsAny(name, "3950", "3900", "3800", "3700", "3600", "3500", "3300", "3100"))
+        // Ryzen 3000 / 4000 Series (Zen 2 - Matisse / Renoir)
+        if (ContainsAny(name, "4700", "4600", "4500", "4300", "4100", "3950", "3900", "3800", "3700", "3600", "3500", "3300", "3100"))
             return RyzenGeneration.Zen2Matisse;
 
         return RyzenGeneration.Unknown;

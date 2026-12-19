@@ -76,6 +76,8 @@ public sealed class RyzenSmuBridge : IDisposable
         lock (_ipcLock)
         {
             DisposeHostProcessLocked();
+            _pipeDesynced = false;
+            _consecutiveSensorMisses = 0;
             _lastInitDiagnostic = string.Empty;
             IsRunningAsAdmin = CheckIsAdministrator();
             PawnIoDriverInstalled = CheckPawnIoInstalled();
@@ -124,16 +126,16 @@ public sealed class RyzenSmuBridge : IDisposable
     {
         if (LiveSmuWriteReady)
         {
-            // If a previous IPC command timed out and desynced the stdio pipe, recover cleanly with cooldown
-            if (_pipeDesynced)
+            // If a previous polling IPC timed out, recover cleanly with cooldown (writes recover immediately in SendCommand!)
+            if (_pipeDesynced || _hostProcess == null || _hostProcess.HasExited)
             {
                 if ((DateTime.UtcNow - _lastAutoRestartUtc).TotalSeconds >= 10.0)
                 {
                     _lastAutoRestartUtc = DateTime.UtcNow;
-                    TotalPipeRecoveries++;
-                    DiagnosticLogged?.Invoke("SMU_RECOVER", $"Riavvio automatico SmuHost dopo timeout IPC ({LastIpcDiagnostic}).");
-                    Initialize();
-                    _pipeDesynced = false;
+                    lock (_ipcLock)
+                    {
+                        TryRecoverHostLocked("polling");
+                    }
                 }
                 else
                 {
@@ -141,7 +143,7 @@ public sealed class RyzenSmuBridge : IDisposable
                 }
             }
 
-            string? resp = SendCommand("SENSORS");
+            string? resp = SendCommand("SENSORS", isWriteOrCritical: false);
             if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
             {
                 string[] parts = resp.Split('|');
@@ -183,14 +185,7 @@ public sealed class RyzenSmuBridge : IDisposable
                     return fresh;
                 }
             }
-            else if (!string.IsNullOrEmpty(resp) && resp.Contains("Timeout", StringComparison.OrdinalIgnoreCase))
-            {
-                _pipeDesynced = true;
-                TotalSensorTimeouts++;
-                LastIpcDiagnostic = resp;
-                DiagnosticLogged?.Invoke("SMU_TIMEOUT", resp);
-            }
-            else if (resp == null)
+            else if (resp == null && !_pipeDesynced)
             {
                 // SmuHost exited unexpectedly -> schedule clean restart
                 _pipeDesynced = true;
@@ -248,7 +243,7 @@ public sealed class RyzenSmuBridge : IDisposable
             return $"SMU_OFFLINE|Admin={IsRunningAsAdmin}|PawnIO={PawnIoDriverInstalled}|ZenLoaded={ZenStatesCoreLoaded}|Desync={_pipeDesynced}|LastErr={_lastInitDiagnostic}";
         }
 
-        string? resp = SendCommand("DIAG_RAW");
+        string? resp = SendCommand("DIAG_RAW", isWriteOrCritical: false);
         return string.IsNullOrEmpty(resp) ? "DIAG_RAW_EMPTY" : resp;
     }
 
@@ -282,7 +277,9 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        string? resp = SendCommand($"PBO|{safePpt}|{safeTdc}|{safeEdc}|{safeThm}|{safeScalar}|{safeFmax}");
+        string cmd = $"PBO|{safePpt}|{safeTdc}|{safeEdc}|{safeThm}|{safeScalar}|{safeFmax}";
+        string? resp = SendCommand(cmd, isWriteOrCritical: true);
+        DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} => {resp ?? "null"}");
         if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
         {
             string[] parts = resp.Split('|');
@@ -346,10 +343,14 @@ public sealed class RyzenSmuBridge : IDisposable
             uint ccd = (uint)(mapping?.CcdIndex ?? (kv.Key / 8));
             uint coreInCcd = (uint)(kv.Key % 8);
 
-            string? resp = SendCommand($"CO|{coreInCcd}|{ccd}|{safeCo}");
+            string? resp = SendCommand($"CO|{coreInCcd}|{ccd}|{safeCo}", isWriteOrCritical: true);
             if (resp == "OK")
             {
                 applied++;
+            }
+            else
+            {
+                DiagnosticLogged?.Invoke("SMU_WRITE", $"CO|{coreInCcd}|{ccd}|{safeCo} => {resp ?? "null"}");
             }
         }
 
@@ -392,7 +393,9 @@ public sealed class RyzenSmuBridge : IDisposable
         }
 
         uint vid = VoltsToSvi2Vid(safeVolt);
-        string? resp = SendCommand($"OC|{safeFreq}|{vid}");
+        string cmd = $"OC|{safeFreq}|{vid}";
+        string? resp = SendCommand(cmd, isWriteOrCritical: true);
+        DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} ({safeVolt:F3}V) => {resp ?? "null"}");
         if (resp == "OK")
         {
             return new SmuApplyResult
@@ -426,7 +429,9 @@ public sealed class RyzenSmuBridge : IDisposable
         }
 
         var env = _topology.SafetyEnvelope;
-        string? resp = SendCommand($"RESET|{env.DefaultPptW}|{env.DefaultTdcA}|{env.DefaultEdcA}");
+        string cmd = $"RESET|{env.DefaultPptW}|{env.DefaultTdcA}|{env.DefaultEdcA}";
+        string? resp = SendCommand(cmd, isWriteOrCritical: true);
+        DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} => {resp ?? "null"}");
         if (resp == "OK")
         {
             return new SmuApplyResult
@@ -954,32 +959,100 @@ public sealed class RyzenSmuBridge : IDisposable
         }
     }
 
-    private string? SendCommand(string line)
+    private bool TryRecoverHostLocked(string reason)
+    {
+        DisposeHostProcessLocked();
+        string zenDll = FindFile("ZenStates-Core.dll");
+        string hostExe = Path.Combine(AppContext.BaseDirectory, "RyzenTuner.SmuHost.exe");
+        if (!string.IsNullOrEmpty(zenDll) && File.Exists(hostExe))
+        {
+            TotalPipeRecoveries++;
+            DiagnosticLogged?.Invoke("SMU_RECOVER", $"Riavvio pulito SmuHost ({reason}; prev={LastIpcDiagnostic}).");
+            TryStartHostLocked(hostExe, zenDll);
+        }
+        _pipeDesynced = !ZenStatesCoreLoaded;
+        return ZenStatesCoreLoaded && _hostProcess != null && !_hostProcess.HasExited;
+    }
+
+    private string? SendCommand(string line, bool isWriteOrCritical = true)
     {
         lock (_ipcLock)
         {
-            if (_hostProcess == null || _hostProcess.HasExited)
+            // Critical/write commands (OC, PBO, CO, RESET, BIOS_SYNC, etc.) ALWAYS recover immediately if the pipe was desynced or exited!
+            if (_pipeDesynced || _hostProcess == null || _hostProcess.HasExited)
             {
-                return null;
-            }
-
-            try
-            {
-                _hostProcess.StandardInput.WriteLine(line);
-                _hostProcess.StandardInput.Flush();
-
-                var readTask = _hostProcess.StandardOutput.ReadLineAsync();
-                if (readTask.Wait(TimeSpan.FromSeconds(2.5)))
+                if (!isWriteOrCritical || !LiveSmuWriteReady)
                 {
-                    return readTask.Result;
+                    return null;
                 }
-                _pipeDesynced = true;
-                return "ERR|Timeout comando SMU (>2.5s)";
+                if (!TryRecoverHostLocked("pre-write"))
+                {
+                    return $"ERR|SmuHost non disponibile ({_lastInitDiagnostic})";
+                }
             }
-            catch (Exception ex)
+
+            TimeSpan timeout = isWriteOrCritical ? TimeSpan.FromSeconds(6.0) : TimeSpan.FromSeconds(4.0);
+            int maxAttempts = isWriteOrCritical ? 2 : 1;
+
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                return $"ERR|{ex.GetBaseException().Message}";
+                if (_hostProcess == null || _hostProcess.HasExited)
+                {
+                    if (attempt < maxAttempts && TryRecoverHostLocked("exited-retry"))
+                    {
+                        continue;
+                    }
+                    _pipeDesynced = true;
+                    return null;
+                }
+
+                try
+                {
+                    _hostProcess.StandardInput.WriteLine(line);
+                    _hostProcess.StandardInput.Flush();
+
+                    var readTask = _hostProcess.StandardOutput.ReadLineAsync();
+                    if (readTask.Wait(timeout))
+                    {
+                        string? result = readTask.Result;
+                        if (result == null && attempt < maxAttempts)
+                        {
+                            // Process exited mid-command; recover cleanly and retry once
+                            if (TryRecoverHostLocked("eof-retry")) continue;
+                        }
+                        return result;
+                    }
+
+                    // CRITICAL: Immediately kill & dispose the wedged SmuHost so its in-flight ReadLineAsync()
+                    // can NEVER collide with a subsequent command (eliminates InvalidOperationException / stale pipe reads!).
+                    string cmdTag = line.Split('|')[0];
+                    LastIpcDiagnostic = $"Timeout {cmdTag} (>{timeout.TotalSeconds:F0}s)";
+                    TotalSensorTimeouts++;
+                    _pipeDesynced = true;
+                    DiagnosticLogged?.Invoke("SMU_TIMEOUT", LastIpcDiagnostic);
+                    DisposeHostProcessLocked();
+
+                    if (attempt < maxAttempts && TryRecoverHostLocked("timeout-retry"))
+                    {
+                        continue;
+                    }
+
+                    return $"ERR|Timeout comando SMU ({cmdTag} >{timeout.TotalSeconds:F0}s)";
+                }
+                catch (Exception ex)
+                {
+                    LastIpcDiagnostic = ex.GetBaseException().Message;
+                    _pipeDesynced = true;
+                    DisposeHostProcessLocked();
+                    if (attempt < maxAttempts && TryRecoverHostLocked("exception-retry"))
+                    {
+                        continue;
+                    }
+                    return $"ERR|{LastIpcDiagnostic}";
+                }
             }
+
+            return null;
         }
     }
 

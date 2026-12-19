@@ -731,7 +731,7 @@ namespace RyzenTuner.SmuHost
             bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
             bool okFreq = InvokeBoolUint("SetFrequencyAllCore", freqMHz);
 
-            WriteLine((okFreq || okVolt) ? "OK" : "ERR|OC command rejected");
+            WriteLine((okFreq || okVolt) ? "OK" : "ERR|OC rejected (freq=" + freqMHz + ", vid=0x" + vid.ToString("X2") + ")");
         }
 
         private static void HandleReset(string[] parts)

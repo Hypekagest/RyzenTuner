@@ -643,7 +643,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.10 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.11 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -652,6 +652,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         RefreshAutoTunerProfileCards();
         InitializeEnthusiastLab();
         InitializeDramAndRadeonLabs();
+        InitializeDiagnosticWatchdog();
 
         _telemetryService.SamplePerLogicalProcessor();
         SampleTelemetry();
@@ -707,36 +708,60 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var sensors = _smuBridge.ReadLiveSensors();
         if (sensors.IsLiveSmuData)
         {
+            bool isCached = sensors.IsCachedFallback;
             if (sensors.TctlTempC.HasValue)
             {
                 LiveTempValue = sensors.TctlTempC.Value;
                 LiveTempDisplay = $"{sensors.TctlTempC.Value:F1}°C";
-                LiveTempSub = sensors.TctlTempC.Value >= HybridThermalAbortC ? "CALDA!" : "Tctl Live";
+                LiveTempSub = isCached
+                    ? "SMU (cache)"
+                    : (sensors.TctlTempC.Value >= HybridThermalAbortC ? "CALDA!" : "Tctl Live");
             }
             if (sensors.VcoreVolts.HasValue)
             {
                 LiveVcoreValue = sensors.VcoreVolts.Value;
                 LiveVcoreDisplay = $"{sensors.VcoreVolts.Value:F3}V";
-                LiveVcoreSub = "SVI2 Live";
+                LiveVcoreSub = !sensors.VcoreIsActual
+                    ? "VID Req (no SVI2)"
+                    : (isCached ? "SVI2 (cache)" : "SVI2 Live");
+
+                if (!sensors.VcoreIsActual)
+                {
+                    _watchdog.Record("VOLT", $"Vcore fallback to requested VID={sensors.VcoreVolts.Value:F3}V (real SVI2/PM Vcore unavailable on {Safety.Codename})", 120);
+                }
+                else if (ActiveMode == OperatingMode.ManualAllCoreOc && ActiveManualVoltageV <= 1.30 && sensors.VcoreVolts.Value >= 1.38)
+                {
+                    _watchdog.Record("VOLT_ANOMALY", $"High reported Vcore={sensors.VcoreVolts.Value:F3}V while Manual target={ActiveManualVoltageV:F3}V on {Safety.Codename} (Src={sensors.SourceLabel})", 60);
+                }
             }
             if (sensors.PackagePowerWatts.HasValue)
             {
                 LivePowerValue = sensors.PackagePowerWatts.Value;
                 LivePowerDisplay = $"{sensors.PackagePowerWatts.Value:F0}W";
-                LivePowerSub = $"PPT / {ActivePpt}W";
+                LivePowerSub = isCached ? "PPT (cache)" : $"PPT / {ActivePpt}W";
             }
         }
         else
         {
+            // Never flap to "Installa PawnIO" when PawnIO/SMU is actually installed!
+            string statusTempSub = _smuBridge.LiveSmuWriteReady ? "SMU Live..."
+                : (_smuBridge.PawnIoDriverInstalled && !_smuBridge.IsRunningAsAdmin ? "Avvia Admin"
+                : (_smuBridge.PawnIoDriverInstalled ? "SMU in attesa" : "Installa PawnIO"));
+
             LiveTempValue = 0;
-            LiveTempDisplay = "N/D";
-            LiveTempSub = "Installa PawnIO";
+            LiveTempDisplay = _smuBridge.LiveSmuWriteReady ? "..." : "N/D";
+            LiveTempSub = statusTempSub;
             LiveVcoreValue = ActiveManualVoltageV;
             LiveVcoreDisplay = ActiveMode == OperatingMode.ManualAllCoreOc ? $"{ActiveManualVoltageV:F2}V" : "Auto";
             LiveVcoreSub = ActiveMode == OperatingMode.ManualAllCoreOc ? "Target OC" : "PBO2 / BIOS";
             LivePowerValue = ActivePpt;
             LivePowerDisplay = $"{ActivePpt}W";
             LivePowerSub = "Limite PPT";
+
+            if (_smuBridge.PawnIoDriverInstalled && _smuBridge.IsRunningAsAdmin)
+            {
+                _watchdog.Record("SMU_MISS", $"No live sensors on tick ({statusTempSub}) | Timeouts={_smuBridge.TotalSensorTimeouts} Recoveries={_smuBridge.TotalPipeRecoveries} | {_smuBridge.LastIpcDiagnostic}", 60);
+            }
         }
 
         // Pro Telemetry Analytics (Real SVI2 Vdroop, VRM LLC Impedance, Clock Stretching %, Bottleneck Limiter, VSoC/FCLK, MHz/W)

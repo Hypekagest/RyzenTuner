@@ -89,8 +89,8 @@ public sealed class ProTelemetryAnalyzer
     {
         if (peakClockMHz > _sessionPeakClockMHz) _sessionPeakClockMHz = peakClockMHz;
 
-        // 1. Track Vcore Min/Max and Idle Baseline
-        if (sensors.VcoreVolts.HasValue && sensors.VcoreVolts.Value > 0.5)
+        // 1. Track real SVI2 Vcore Min/Max and Idle Baseline (ignore fallback requested VID)
+        if (sensors.VcoreIsActual && sensors.VcoreVolts.HasValue && sensors.VcoreVolts.Value > 0.5)
         {
             double vc = sensors.VcoreVolts.Value;
             _vcoreMinV = _vcoreMinV.HasValue ? Math.Min(_vcoreMinV.Value, vc) : vc;
@@ -109,7 +109,7 @@ public sealed class ProTelemetryAnalyzer
         bool hasVdroopSensor = false;
         string vdroopSource = "SVI2";
 
-        if (sensors.VcoreVolts.HasValue && sensors.VcoreVolts.Value > 0.5)
+        if (sensors.VcoreIsActual && sensors.VcoreVolts.HasValue && sensors.VcoreVolts.Value > 0.5)
         {
             hasVdroopSensor = true;
             if (sensors.RequestedVidVolts.HasValue && sensors.RequestedVidVolts.Value > 0.6)

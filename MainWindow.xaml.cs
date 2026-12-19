@@ -892,6 +892,44 @@ public partial class MainWindow : Window
 
     private void DismissUpdateBanner_Click(object sender, RoutedEventArgs e) => _vm.DismissUpdateBanner();
 
+    private void ExportDiagnosticBundle_Click(object sender, RoutedEventArgs e)
+    {
+        string safeCpu = new string(_vm.Topology.SafetyEnvelope.Codename.Where(char.IsLetterOrDigit).ToArray());
+        if (string.IsNullOrWhiteSpace(safeCpu)) safeCpu = "Ryzen";
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Bundle Diagnostico Watchdog (.zip)",
+            Filter = "Archivio Diagnostico (*.zip)|*.zip",
+            FileName = $"RyzenTuner_Diag_{safeCpu}_{DateTime.Now:yyyyMMdd_HHmm}.zip"
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            try
+            {
+                var (ticketId, zipPath) = _vm.ExportDiagnosticBundleZip(dialog.FileName);
+                MessageBox.Show(
+                    $"Bundle diagnostico salvato!\n\nCodice Ticket: {ticketId}\nFile: {zipPath}\n\nContiene: system_diagnostics.json, smu_raw_dump.txt e watchdog.log (senza nomi utente né URL privati).",
+                    "RyzenTuner — Watchdog Diagnostico",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Impossibile esportare il log diagnostico:\n{ex.Message}", "Watchdog Diagnostico", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+    }
+
+    private async void UploadDiagnosticReport_Click(object sender, RoutedEventArgs e)
+    {
+        var (success, ticketId, msg) = await _vm.UploadDiagnosticReportAsync();
+        MessageBox.Show(
+            msg + (success ? $"\n\nComunica questo Ticket ID:\n{ticketId}" : string.Empty),
+            "RyzenTuner — Watchdog Diagnostico",
+            MessageBoxButton.OK,
+            success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
     private void VfCurveCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderVfCurve(_vm.VfCurvePoints);
 
     private void RenderVfCurve(IReadOnlyList<VfCurvePoint> points)

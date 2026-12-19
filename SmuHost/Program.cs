@@ -11,6 +11,9 @@ namespace RyzenTuner.SmuHost
         private static Type _cpuType;
         private static Assembly _zenAsm;
         private static bool _isSvi3;
+        private static DateTime _lastPmResolveAttemptUtc = DateTime.MinValue;
+        private static bool _pmTableResolved;
+        private static int _pmResolveFailures;
 
         private static int Main(string[] args)
         {
@@ -171,6 +174,10 @@ namespace RyzenTuner.SmuHost
                         {
                             HandleIgpuSet(parts);
                         }
+                        else if (cmd == "DIAG_RAW")
+                        {
+                            HandleDiagRaw();
+                        }
                         else
                         {
                             WriteLine("ERR|Unknown or malformed command");
@@ -215,53 +222,60 @@ namespace RyzenTuner.SmuHost
             // 2. Direct PawnIO SVI2 TFN register read (cpu.info.svi2 + RyzenSmu.SmuReadReg) for real Vcore & VSoC
             ReadFromSvi2Registers(ref vcore, ref vsoc);
 
-            // 3. Direct CPU Requested HW VID (cpu.GetCurrentHwVid / GetHwPstateStatus) for true (VID - Vcore) Vdroop
+            // 3. Direct CPU Requested HW VID (cpu.GetCurrentHwVid / MSR) ONLY for VID telemetry (true VID - Vcore Vdroop!)
             if (!vid.HasValue)
             {
                 vid = ReadRequestedHwVidVoltage();
             }
 
-            // 4. Fallback to cpu.powerTable properties (if populated)
-            InvokeOptional("RefreshPowerTable");
-            FieldInfo ptField = _cpuType.GetField("powerTable", BindingFlags.Public | BindingFlags.Instance);
-            PropertyInfo ptProp = _cpuType.GetProperty("powerTable", BindingFlags.Public | BindingFlags.Instance);
-            object pt = ptField != null ? ptField.GetValue(_cpu) : (ptProp != null ? ptProp.GetValue(_cpu, null) : null);
-
-            if (pt != null)
+            // 4. Fallback to cpu.powerTable ONLY when core sensors are still missing (avoids stalling IPC every second!)
+            if (!temp.HasValue || !vcore.HasValue || !ppt.HasValue)
             {
-                Type ptType = pt.GetType();
-                if (!vcore.HasValue) vcore = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VOLTAGE", "VDDCR_VDD1_VOLTAGE");
-                if (!vid.HasValue) vid = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VID", "VDDCR_VDD1_VID");
+                InvokeOptional("RefreshPowerTable");
+                FieldInfo ptField = _cpuType.GetField("powerTable", BindingFlags.Public | BindingFlags.Instance);
+                PropertyInfo ptProp = _cpuType.GetProperty("powerTable", BindingFlags.Public | BindingFlags.Instance);
+                object pt = ptField != null ? ptField.GetValue(_cpu) : (ptProp != null ? ptProp.GetValue(_cpu, null) : null);
 
-                double? vddCurrent = ReadFloatProperty(pt, ptType, "VDDCR_VDD_CURRENT", "VDDCR_VDD1_CURRENT");
-                if (!vsoc.HasValue) vsoc = ReadFloatProperty(pt, ptType, "VDDCR_SOC_VOLTAGE", "VDDCR_SOC");
-                if (!fclk.HasValue) fclk = ReadFloatProperty(pt, ptType, "FCLK");
-                if (!uclk.HasValue) uclk = ReadFloatProperty(pt, ptType, "UCLK");
-                if (!mclk.HasValue) mclk = ReadFloatProperty(pt, ptType, "MCLK");
-                if (!vrmTemp.HasValue) vrmTemp = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VRM_TEMP", "VDDCR_SOC_VRM_TEMP");
-
-                PropertyInfo tableProp = ptType.GetProperty("Table");
-                float[] tableObj = tableProp != null ? tableProp.GetValue(pt, null) as float[] : null;
-                if (tableObj != null && tableObj.Length >= 8)
+                if (pt != null)
                 {
-                    if (!ppt.HasValue && tableObj[1] > 1.0f && tableObj[1] < 400.0f) ppt = tableObj[1];
-                    if (!tdc.HasValue && tableObj[3] > 0.5f && tableObj[3] < 300.0f) tdc = tableObj[3];
-                    if (!edc.HasValue && tableObj[5] > 0.5f && tableObj[5] < 350.0f && (!temp.HasValue || Math.Abs(tableObj[5] - temp.Value) > 5.0)) edc = tableObj[5];
-                    if (!temp.HasValue && tableObj[5] > 15.0f && tableObj[5] < 115.0f) temp = tableObj[5];
-                }
+                    Type ptType = pt.GetType();
+                    if (!vcore.HasValue) vcore = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VOLTAGE", "VDDCR_VDD1_VOLTAGE");
+                    if (!vid.HasValue) vid = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VID", "VDDCR_VDD1_VID");
 
-                if (!ppt.HasValue && vcore.HasValue && vddCurrent.HasValue && vddCurrent.Value > 0.5)
-                    ppt = vcore.Value * vddCurrent.Value;
-                if (!tdc.HasValue && vddCurrent.HasValue)
-                    tdc = vddCurrent.Value;
-                if (!edc.HasValue && vddCurrent.HasValue)
-                    edc = vddCurrent.Value;
+                    double? vddCurrent = ReadFloatProperty(pt, ptType, "VDDCR_VDD_CURRENT", "VDDCR_VDD1_CURRENT");
+                    if (!vsoc.HasValue) vsoc = ReadFloatProperty(pt, ptType, "VDDCR_SOC_VOLTAGE", "VDDCR_SOC");
+                    if (!fclk.HasValue) fclk = ReadFloatProperty(pt, ptType, "FCLK");
+                    if (!uclk.HasValue) uclk = ReadFloatProperty(pt, ptType, "UCLK");
+                    if (!mclk.HasValue) mclk = ReadFloatProperty(pt, ptType, "MCLK");
+                    if (!vrmTemp.HasValue) vrmTemp = ReadFloatProperty(pt, ptType, "VDDCR_VDD_VRM_TEMP", "VDDCR_SOC_VRM_TEMP");
+
+                    PropertyInfo tableProp = ptType.GetProperty("Table");
+                    float[] tableObj = tableProp != null ? tableProp.GetValue(pt, null) as float[] : null;
+                    if (tableObj != null && tableObj.Length >= 8)
+                    {
+                        if (!ppt.HasValue && tableObj[1] > 1.0f && tableObj[1] < 400.0f) ppt = tableObj[1];
+                        if (!tdc.HasValue && tableObj[3] > 0.5f && tableObj[3] < 300.0f) tdc = tableObj[3];
+                        if (!edc.HasValue && tableObj[5] > 0.5f && tableObj[5] < 350.0f && (!temp.HasValue || Math.Abs(tableObj[5] - temp.Value) > 5.0)) edc = tableObj[5];
+                        if (!temp.HasValue && tableObj[5] > 15.0f && tableObj[5] < 115.0f) temp = tableObj[5];
+                    }
+
+                    if (!ppt.HasValue && vcore.HasValue && vddCurrent.HasValue && vddCurrent.Value > 0.5)
+                        ppt = vcore.Value * vddCurrent.Value;
+                    if (!tdc.HasValue && vddCurrent.HasValue)
+                        tdc = vddCurrent.Value;
+                    if (!edc.HasValue && vddCurrent.HasValue)
+                        edc = vddCurrent.Value;
+                }
             }
 
+            // CRITICAL FIX (Ryzen 5 5500 Cezanne): report HONESTLY whether vcore is a real SVI2/PM reading (1)
+            // or merely a fallback requested P-State VID (0), so we NEVER mislabel 1.394V VID req as real Vcore!
+            bool vcoreIsActual = vcore.HasValue;
             if (!vcore.HasValue && vid.HasValue) vcore = vid;
 
             WriteLine("OK|" + Fmt(temp) + "|" + Fmt(vcore) + "|" + Fmt(ppt) + "|" + Fmt(tdc) + "|" + Fmt(edc) +
-                      "|" + Fmt(vid) + "|" + Fmt(vsoc) + "|" + Fmt(fclk) + "|" + Fmt(uclk) + "|" + Fmt(mclk) + "|" + Fmt(vrmTemp));
+                      "|" + Fmt(vid) + "|" + Fmt(vsoc) + "|" + Fmt(fclk) + "|" + Fmt(uclk) + "|" + Fmt(mclk) + "|" + Fmt(vrmTemp) +
+                      "|" + (vcoreIsActual ? "1" : "0"));
         }
 
         private static void ReadFromPawnIoPmTable(
@@ -277,15 +291,32 @@ namespace RyzenTuner.SmuHost
 
                 Type smuType = ryzenSmu.GetType();
 
-                // Ensure PawnIO PM Table layout & DRAM base are resolved before reading
+                // Ensure PawnIO PM Table layout & DRAM base are resolved — with cooldown!
+                // BUG FIX (Cezanne / Ryzen 5 5500): previously retried TryResolvePmTable(500) on EVERY 1s tick,
+                // stalling the IPC pipe and causing continuous "Installa PawnIO" flapping!
                 PropertyInfo pendingProp = smuType.GetProperty("IsPmTableResolvePending", BindingFlags.Public | BindingFlags.Instance);
                 PropertyInfo verProp = smuType.GetProperty("PmTableVersion", BindingFlags.Public | BindingFlags.Instance);
                 bool resolvePending = pendingProp != null && pendingProp.GetValue(ryzenSmu, null) is bool && (bool)pendingProp.GetValue(ryzenSmu, null);
                 uint pmVer = verProp != null && verProp.GetValue(ryzenSmu, null) is uint ? (uint)verProp.GetValue(ryzenSmu, null) : 0u;
-                if (resolvePending || pmVer == 0u)
+                if (pmVer != 0u)
                 {
-                    MethodInfo resolveMethod = smuType.GetMethod("TryResolvePmTable", new Type[] { typeof(int) });
-                    if (resolveMethod != null) resolveMethod.Invoke(ryzenSmu, new object[] { 500 });
+                    _pmTableResolved = true;
+                }
+                else if (!_pmTableResolved && (resolvePending || _pmResolveFailures < 3))
+                {
+                    double secsSince = (DateTime.UtcNow - _lastPmResolveAttemptUtc).TotalSeconds;
+                    if (secsSince >= 30.0)
+                    {
+                        _lastPmResolveAttemptUtc = DateTime.UtcNow;
+                        MethodInfo resolveMethod = smuType.GetMethod("TryResolvePmTable", new Type[] { typeof(int) });
+                        if (resolveMethod != null)
+                        {
+                            resolveMethod.Invoke(ryzenSmu, new object[] { 350 });
+                            pmVer = verProp != null && verProp.GetValue(ryzenSmu, null) is uint ? (uint)verProp.GetValue(ryzenSmu, null) : 0u;
+                            if (pmVer != 0u) _pmTableResolved = true;
+                            else _pmResolveFailures++;
+                        }
+                    }
                 }
 
                 MethodInfo updMethod = smuType.GetMethod("UpdatePmTable", Type.EmptyTypes);
@@ -343,7 +374,13 @@ namespace RyzenTuner.SmuHost
                         {
                             if (val >= 10.0 && val <= 115.0) temp = val;
                         }
-                        else if (!vcore.HasValue && (stype == "VOLTAGE" || stype == "") && (n == "VDDCR" || n.Contains("VCORE") || n.Contains("VDDCR_VDD") || n.Contains("CORE_VOLT") || n.Contains("PEAK_VOLT") || n.Contains("SVI_VDD")))
+                        else if (!vcore.HasValue && (stype == "VOLTAGE" || stype == "") &&
+                                 !n.Contains("VID") && !n.Contains("PEAK") && !n.Contains("LIMIT") &&
+                                 !n.Contains("MAX") && !n.Contains("MIN") && !n.Contains("SET") &&
+                                 !n.Contains("REQ") && !n.Contains("TARGET") && !n.Contains("SOC") && !n.Contains("MISC") &&
+                                 (n == "VDDCR" || n == "VCORE" || n == "CORE_VOLTAGE" || n == "VDDCR_VDD" ||
+                                  n == "VDDCR_VDD_VOLTAGE" || n.Contains("SVI_VDD") || n.Contains("CORE_VOLT") ||
+                                  (n.Contains("VDDCR_VDD") && n.Contains("VOLT"))))
                         {
                             if (val >= 0.50 && val <= 1.65) vcore = val;
                         }
@@ -541,6 +578,94 @@ namespace RyzenTuner.SmuHost
             }
             catch { }
             return svi3 ? (0.245 + 0.005 * vid) : (1.550 - 0.00625 * vid);
+        }
+
+        private static void HandleDiagRaw()
+        {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            try
+            {
+                string codename = "?";
+                string cpuName = "?";
+                uint coreAddr = 0u, socAddr = 0u;
+                uint coreRaw = 0u, socRaw = 0u;
+                FieldInfo infoField = _cpuType.GetField("info", BindingFlags.Public | BindingFlags.Instance);
+                object infoObj = infoField != null ? infoField.GetValue(_cpu) : null;
+                if (infoObj != null)
+                {
+                    FieldInfo cnField = infoObj.GetType().GetField("codeName", BindingFlags.Public | BindingFlags.Instance);
+                    FieldInfo nmField = infoObj.GetType().GetField("cpuName", BindingFlags.Public | BindingFlags.Instance);
+                    if (cnField != null && cnField.GetValue(infoObj) != null) codename = Sanitize(cnField.GetValue(infoObj).ToString());
+                    if (nmField != null && nmField.GetValue(infoObj) != null) cpuName = Sanitize(nmField.GetValue(infoObj).ToString());
+                    FieldInfo sviField = infoObj.GetType().GetField("svi2", BindingFlags.Public | BindingFlags.Instance);
+                    object sviObj = sviField != null ? sviField.GetValue(infoObj) : null;
+                    if (sviObj != null)
+                    {
+                        Type st = sviObj.GetType();
+                        coreAddr = (uint)st.GetField("coreAddress").GetValue(sviObj);
+                        socAddr = (uint)st.GetField("socAddress").GetValue(sviObj);
+                    }
+                }
+
+                if (coreAddr != 0u) TryReadSmnDword(coreAddr, out coreRaw);
+                if (socAddr != 0u) TryReadSmnDword(socAddr, out socRaw);
+                double? hwVid = ReadRequestedHwVidVoltage();
+                double? tctl = ReadCpuTemperature();
+
+                sb.Append("CPU=").Append(cpuName);
+                sb.Append(";CODE=").Append(codename);
+                sb.Append(";SVI3=").Append(_isSvi3 ? "1" : "0");
+                sb.Append(";TCTL=").Append(Fmt(tctl));
+                sb.Append(";HWVID=").Append(Fmt(hwVid));
+                sb.Append(";SVI2_CORE=0x").Append(coreAddr.ToString("X")).Append(":0x").Append(coreRaw.ToString("X")).Append(":").Append(coreRaw != 0u ? DecodeVidVoltage((coreRaw >> 16) & 0xFFu, false).ToString("F3", CultureInfo.InvariantCulture) : "");
+                sb.Append(";SVI2_SOC=0x").Append(socAddr.ToString("X")).Append(":0x").Append(socRaw.ToString("X")).Append(":").Append(socRaw != 0u ? DecodeVidVoltage((socRaw >> 16) & 0xFFu, false).ToString("F3", CultureInfo.InvariantCulture) : "");
+
+                PropertyInfo smuProp = _cpuType.GetProperty("RyzenSmu", BindingFlags.Public | BindingFlags.Instance);
+                object ryzenSmu = smuProp != null ? smuProp.GetValue(_cpu, null) : null;
+                if (ryzenSmu != null)
+                {
+                    Type smuType = ryzenSmu.GetType();
+                    PropertyInfo verProp = smuType.GetProperty("PmTableVersion", BindingFlags.Public | BindingFlags.Instance);
+                    uint pmVer = verProp != null && verProp.GetValue(ryzenSmu, null) is uint ? (uint)verProp.GetValue(ryzenSmu, null) : 0u;
+                    MethodInfo getPm = smuType.GetMethod("GetPmTable", Type.EmptyTypes);
+                    float[] pm = getPm != null ? getPm.Invoke(ryzenSmu, null) as float[] : null;
+                    sb.Append(";PMVER=0x").Append(pmVer.ToString("X"));
+                    sb.Append(";PMLEN=").Append(pm != null ? pm.Length.ToString(CultureInfo.InvariantCulture) : "0");
+
+                    MethodInfo getStruct = smuType.GetMethod("GetPmTableStructure", Type.EmptyTypes);
+                    System.Collections.IDictionary dict = getStruct != null ? getStruct.Invoke(ryzenSmu, null) as System.Collections.IDictionary : null;
+                    if (dict != null && pm != null)
+                    {
+                        sb.Append(";VOLTS=");
+                        int count = 0;
+                        foreach (System.Collections.DictionaryEntry entry in dict)
+                        {
+                            if (!(entry.Key is uint)) continue;
+                            uint rawKey = (uint)entry.Key;
+                            int idx = (rawKey < (uint)pm.Length) ? (int)rawKey : (int)(rawKey / 4u);
+                            if (idx < 0 || idx >= pm.Length) continue;
+                            object def = entry.Value;
+                            if (def == null) continue;
+                            Type dt = def.GetType();
+                            string name = dt.GetProperty("Name") != null ? (dt.GetProperty("Name").GetValue(def, null) as string ?? "") : "";
+                            string stype = dt.GetProperty("Type") != null && dt.GetProperty("Type").GetValue(def, null) != null ? dt.GetProperty("Type").GetValue(def, null).ToString().ToUpperInvariant() : "";
+                            string nu = name.ToUpperInvariant();
+                            if (stype == "VOLTAGE" || nu.Contains("VOLT") || nu.Contains("VID") || nu.Contains("VCORE") || nu.Contains("VDD"))
+                            {
+                                if (count > 0) sb.Append(",");
+                                sb.Append(idx).Append(":").Append(Sanitize(name)).Append("=").Append(pm[idx].ToString("F3", CultureInfo.InvariantCulture));
+                                count++;
+                                if (count >= 28) break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.Append(";ERR=").Append(Sanitize(ex.GetBaseException().Message));
+            }
+            WriteLine("OK|" + sb.ToString());
         }
 
         private static void HandlePbo(string[] parts)

@@ -21,6 +21,8 @@ public sealed class LiveHardwareSensors
     public double? UclkMHz { get; init; }
     public double? MclkMHz { get; init; }
     public double? VrmTempC { get; init; }
+    public bool VcoreIsActual { get; init; } = true;
+    public bool IsCachedFallback { get; init; }
     public string SourceLabel { get; init; } = "Native Windows";
 }
 
@@ -44,6 +46,15 @@ public sealed class RyzenSmuBridge : IDisposable
     private readonly object _ipcLock = new();
     private Process? _hostProcess;
     private string _lastInitDiagnostic = string.Empty;
+    private LiveHardwareSensors? _lastGoodSensors;
+    private int _consecutiveSensorMisses;
+    private bool _pipeDesynced;
+    private DateTime _lastAutoRestartUtc = DateTime.MinValue;
+
+    public int TotalSensorTimeouts { get; private set; }
+    public int TotalPipeRecoveries { get; private set; }
+    public string LastIpcDiagnostic { get; private set; } = string.Empty;
+    public event Action<string, string>? DiagnosticLogged;
 
     public string ModulesDirectory { get; }
     public bool IsRunningAsAdmin { get; private set; }
@@ -113,6 +124,23 @@ public sealed class RyzenSmuBridge : IDisposable
     {
         if (LiveSmuWriteReady)
         {
+            // If a previous IPC command timed out and desynced the stdio pipe, recover cleanly with cooldown
+            if (_pipeDesynced)
+            {
+                if ((DateTime.UtcNow - _lastAutoRestartUtc).TotalSeconds >= 10.0)
+                {
+                    _lastAutoRestartUtc = DateTime.UtcNow;
+                    TotalPipeRecoveries++;
+                    DiagnosticLogged?.Invoke("SMU_RECOVER", $"Riavvio automatico SmuHost dopo timeout IPC ({LastIpcDiagnostic}).");
+                    Initialize();
+                    _pipeDesynced = false;
+                }
+                else
+                {
+                    return ReturnCachedOrEmpty();
+                }
+            }
+
             string? resp = SendCommand("SENSORS");
             if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
             {
@@ -128,10 +156,12 @@ public sealed class RyzenSmuBridge : IDisposable
                 double? uclk = parts.Length > 9 ? ParseDouble(parts[9]) : null;
                 double? mclk = parts.Length > 10 ? ParseDouble(parts[10]) : null;
                 double? vrmTemp = parts.Length > 11 ? ParseDouble(parts[11]) : null;
+                bool vcoreIsActual = parts.Length <= 12 || parts[12] != "0";
 
                 if (temp.HasValue || vcore.HasValue || ppt.HasValue)
                 {
-                    return new LiveHardwareSensors
+                    _consecutiveSensorMisses = 0;
+                    var fresh = new LiveHardwareSensors
                     {
                         IsLiveSmuData = true,
                         TctlTempC = temp,
@@ -145,17 +175,81 @@ public sealed class RyzenSmuBridge : IDisposable
                         UclkMHz = uclk,
                         MclkMHz = mclk,
                         VrmTempC = vrmTemp,
-                        SourceLabel = "SMU Live (PawnIO)"
+                        VcoreIsActual = vcoreIsActual,
+                        IsCachedFallback = false,
+                        SourceLabel = vcoreIsActual ? "SMU Live (PawnIO)" : "SMU Live (VID Req)"
                     };
+                    _lastGoodSensors = fresh;
+                    return fresh;
                 }
             }
+            else if (!string.IsNullOrEmpty(resp) && resp.Contains("Timeout", StringComparison.OrdinalIgnoreCase))
+            {
+                _pipeDesynced = true;
+                TotalSensorTimeouts++;
+                LastIpcDiagnostic = resp;
+                DiagnosticLogged?.Invoke("SMU_TIMEOUT", resp);
+            }
+            else if (resp == null)
+            {
+                // SmuHost exited unexpectedly -> schedule clean restart
+                _pipeDesynced = true;
+                LastIpcDiagnostic = "SmuHost terminato in modo imprevisto";
+                DiagnosticLogged?.Invoke("SMU_EXIT", LastIpcDiagnostic);
+            }
+
+            return ReturnCachedOrEmpty();
         }
 
         return new LiveHardwareSensors
         {
             IsLiveSmuData = false,
-            SourceLabel = "Native Windows (Zero-WinRing0)"
+            SourceLabel = PawnIoDriverInstalled ? "SMU in attesa" : "Native Windows (Zero-WinRing0)"
         };
+    }
+
+    private LiveHardwareSensors ReturnCachedOrEmpty()
+    {
+        _consecutiveSensorMisses++;
+        // Hold the last valid sample for up to 5 transient ticks to eliminate UI flapping!
+        if (_lastGoodSensors != null && _consecutiveSensorMisses <= 5)
+        {
+            return new LiveHardwareSensors
+            {
+                IsLiveSmuData = true,
+                TctlTempC = _lastGoodSensors.TctlTempC,
+                VcoreVolts = _lastGoodSensors.VcoreVolts,
+                RequestedVidVolts = _lastGoodSensors.RequestedVidVolts,
+                PackagePowerWatts = _lastGoodSensors.PackagePowerWatts,
+                TdcAmps = _lastGoodSensors.TdcAmps,
+                EdcAmps = _lastGoodSensors.EdcAmps,
+                VsocVolts = _lastGoodSensors.VsocVolts,
+                FclkMHz = _lastGoodSensors.FclkMHz,
+                UclkMHz = _lastGoodSensors.UclkMHz,
+                MclkMHz = _lastGoodSensors.MclkMHz,
+                VrmTempC = _lastGoodSensors.VrmTempC,
+                VcoreIsActual = _lastGoodSensors.VcoreIsActual,
+                IsCachedFallback = true,
+                SourceLabel = "SMU Live (cache)"
+            };
+        }
+
+        return new LiveHardwareSensors
+        {
+            IsLiveSmuData = false,
+            SourceLabel = "SMU in recupero"
+        };
+    }
+
+    public string ReadRawSmuDiagnostics()
+    {
+        if (!LiveSmuWriteReady || _pipeDesynced)
+        {
+            return $"SMU_OFFLINE|Admin={IsRunningAsAdmin}|PawnIO={PawnIoDriverInstalled}|ZenLoaded={ZenStatesCoreLoaded}|Desync={_pipeDesynced}|LastErr={_lastInitDiagnostic}";
+        }
+
+        string? resp = SendCommand("DIAG_RAW");
+        return string.IsNullOrEmpty(resp) ? "DIAG_RAW_EMPTY" : resp;
     }
 
     /// <summary>
@@ -875,11 +969,12 @@ public sealed class RyzenSmuBridge : IDisposable
                 _hostProcess.StandardInput.Flush();
 
                 var readTask = _hostProcess.StandardOutput.ReadLineAsync();
-                if (readTask.Wait(TimeSpan.FromSeconds(4)))
+                if (readTask.Wait(TimeSpan.FromSeconds(2.5)))
                 {
                     return readTask.Result;
                 }
-                return "ERR|Timeout comando SMU";
+                _pipeDesynced = true;
+                return "ERR|Timeout comando SMU (>2.5s)";
             }
             catch (Exception ex)
             {

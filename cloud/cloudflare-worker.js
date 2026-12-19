@@ -76,6 +76,29 @@ export default {
       return new Response(JSON.stringify({ SchemaVersion: "1.0", UpdatedAtUtc: new Date().toISOString(), Models: models }, null, 2), { headers: cors });
     }
 
-    return new Response(JSON.stringify({ service: "RyzenTuner Cloud Fleet", endpoints: ["POST /submit", "GET /priors"] }), { headers: cors });
+    // Anonymous cross-system diagnostic watchdog reports (POST /diag, GET /diag?id=RT-XXXXXX)
+    if (request.method === "POST" && url.pathname === "/diag") {
+      const rawText = await request.text();
+      if (!rawText || rawText.length > 150000) {
+        return new Response(JSON.stringify({ error: "Payload too large or empty" }), { status: 400, headers: cors });
+      }
+      const diag = JSON.parse(rawText);
+      const id = (diag?.TicketId || `RT-${crypto.randomUUID().slice(0, 6).toUpperCase()}`).replace(/[^A-Z0-9-]/gi, "");
+      await env.RYZEN_FLEET.put(`diag:${id}`, JSON.stringify(diag), { expirationTtl: 60 * 60 * 24 * 30 });
+      return new Response(JSON.stringify({ ok: true, ticketId: id }), { headers: cors });
+    }
+
+    if (request.method === "GET" && url.pathname === "/diag") {
+      const id = (url.searchParams.get("id") || "").replace(/[^A-Z0-9-]/gi, "");
+      if (id) {
+        const report = await env.RYZEN_FLEET.get(`diag:${id}`, "json");
+        if (!report) return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: cors });
+        return new Response(JSON.stringify(report, null, 2), { headers: cors });
+      }
+      const list = await env.RYZEN_FLEET.list({ prefix: "diag:" });
+      return new Response(JSON.stringify({ tickets: list.keys.map(k => k.name.replace("diag:", "")) }, null, 2), { headers: cors });
+    }
+
+    return new Response(JSON.stringify({ service: "RyzenTuner Cloud Fleet", endpoints: ["POST /submit", "GET /priors", "POST /diag", "GET /diag"] }), { headers: cors });
   }
 };

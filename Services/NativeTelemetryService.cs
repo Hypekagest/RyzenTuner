@@ -11,6 +11,9 @@ public sealed class NativeTelemetryService : IDisposable
     private const int SystemProcessorPerformanceDistributionClass = 100;
     private const uint PdhFmtDouble = 0x00000200;
 
+    private readonly object _sampleLock = new();
+    private long _lastSampleTickMs;
+    private (double[] CurrentMHz, double[] MaxMHz, double[] LoadPercent)? _lastSampleResult;
     private SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[]? _previousPerf;
     private (long S0, long S1)[]? _previousDist;
     private double[]? _lastValidBoostMHz;
@@ -153,6 +156,19 @@ public sealed class NativeTelemetryService : IDisposable
         }
 
         info.Generation = DetectRyzenGenerationEnum(info.ProcessorName, info.IsAmdRyzen);
+        // Zen 2 (Matisse) has 2 CCX L3 caches per CCD, so raw l3Groups count is CCX count (not CCD count!)
+        if (info.Generation == RyzenGeneration.Zen2Matisse && info.CcdCount > 1)
+        {
+            int trueCcdCount = Math.Max(1, (int)Math.Ceiling(info.PhysicalCores / 8.0));
+            if (info.CcdCount != trueCcdCount)
+            {
+                info.CcdCount = trueCcdCount;
+                foreach (var m in info.CoreMappings)
+                {
+                    m.CcdIndex = m.PhysicalCoreIndex / Math.Max(1, (int)Math.Ceiling(info.PhysicalCores / (double)trueCcdCount));
+                }
+            }
+        }
         info.SafetyEnvelope = RyzenSafetyEnvelope.ForGeneration(info.Generation, info.PhysicalCores, info.ProcessorName);
         info.ArchitectureNote = info.SafetyEnvelope.GenerationLabel;
         return info;
@@ -160,16 +176,29 @@ public sealed class NativeTelemetryService : IDisposable
 
     public (double[] CurrentMHz, double[] MaxMHz, double[] LoadPercent) SamplePerLogicalProcessor()
     {
-        int count = Math.Max(1, _logicalCount > 0 ? _logicalCount : Environment.ProcessorCount);
-        double[] currentMhz = new double[count];
-        double[] maxMhz = new double[count];
-        double[] loads = new double[count];
+        lock (_sampleLock)
+        {
+            long nowMs = Environment.TickCount64;
+            // Rate-limit concurrent callers (1s UI timer + 150ms Auto-Tuner) so delta counters never collapse to 0% load!
+            if (_lastSampleResult.HasValue && (nowMs - _lastSampleTickMs) < 80)
+            {
+                var cached = _lastSampleResult.Value;
+                return ((double[])cached.CurrentMHz.Clone(), (double[])cached.MaxMHz.Clone(), (double[])cached.LoadPercent.Clone());
+            }
 
-        SamplePowerInfo(count, currentMhz, maxMhz);
-        SampleCpuLoads(count, loads);
-        ApplyLiveBoostFrequencies(count, currentMhz, maxMhz);
+            int count = Math.Max(1, _logicalCount > 0 ? _logicalCount : Environment.ProcessorCount);
+            double[] currentMhz = new double[count];
+            double[] maxMhz = new double[count];
+            double[] loads = new double[count];
 
-        return (currentMhz, maxMhz, loads);
+            SamplePowerInfo(count, currentMhz, maxMhz);
+            SampleCpuLoads(count, loads);
+            ApplyLiveBoostFrequencies(count, currentMhz, maxMhz);
+
+            _lastSampleTickMs = nowMs;
+            _lastSampleResult = ((double[])currentMhz.Clone(), (double[])maxMhz.Clone(), (double[])loads.Clone());
+            return (currentMhz, maxMhz, loads);
+        }
     }
 
     private void ApplyLiveBoostFrequencies(int count, double[] currentMhz, double[] maxMhz)
@@ -317,10 +346,14 @@ public sealed class NativeTelemetryService : IDisposable
 
     public void Dispose()
     {
-        if (_pdhQuery != IntPtr.Zero)
+        lock (_sampleLock)
         {
-            try { PdhCloseQuery(_pdhQuery); } catch { }
-            _pdhQuery = IntPtr.Zero;
+            if (_pdhQuery != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(_pdhQuery); } catch { }
+                _pdhQuery = IntPtr.Zero;
+                _pdhAvailable = false;
+            }
         }
     }
 

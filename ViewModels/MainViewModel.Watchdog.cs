@@ -146,6 +146,7 @@ public sealed partial class MainViewModel
     {
         if (_isUploadingDiagnostic) return;
         _isUploadingDiagnostic = true;
+        OnPropertyChanged(nameof(CanUploadDiagnostic));
         try
         {
             var snapshot = await Task.Run(BuildCurrentDiagnosticSnapshot);

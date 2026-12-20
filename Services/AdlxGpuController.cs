@@ -139,6 +139,7 @@ public sealed class AdlxGpuController : IDisposable
                 // IADLXSystemVtbl[1] = GetGPUs, [8] = GetGPUTuningServices
                 if (V<FnGetOutPtr>(_system, 1)(_system, out IntPtr pGpuList) != 0 || pGpuList == IntPtr.Zero)
                 {
+                    CleanupLocked();
                     return;
                 }
 
@@ -197,12 +198,16 @@ public sealed class AdlxGpuController : IDisposable
                     SafeRelease(ref pGpuList);
                 }
 
-                if (_gpu == IntPtr.Zero) return;
+                if (_gpu == IntPtr.Zero)
+                {
+                    CleanupLocked();
+                    return;
+                }
 
                 if (V<FnGetOutPtr>(_system, 8)(_system, out _tuningSvc) != 0 || _tuningSvc == IntPtr.Zero)
                 {
-                    SafeRelease(ref _gpu);
-                    _tuningSvc = IntPtr.Zero;
+                    CleanupLocked();
+                    return;
                 }
 
                 // IADLXSystemVtbl[9] = GetPerformanceMonitoringServices (for real live TBP/Power, Voltage, Fan RPM, Clocks, Temps!)
@@ -405,7 +410,15 @@ public sealed class AdlxGpuController : IDisposable
                         {
                             int targetMax = Math.Clamp(safe.MaxCoreClockMHz, rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi);
                             int targetMin = Math.Clamp(safe.MinCoreClockMHz, rbBefore.HwMinCoreLo, Math.Max(rbBefore.HwMinCoreLo, targetMax - 100));
-                            int targetVolt = Math.Clamp(safe.CoreVoltageOrOffsetMv, rbBefore.HwVoltageLo, rbBefore.HwVoltageHi);
+                            // Guard RDNA 4 negative offset (-120..0 mV) vs RDNA 2/3 absolute mV (825..1200 mV) so bounds never invert!
+                            int vLo = rbBefore.HwVoltageLo <= rbBefore.HwVoltageHi ? rbBefore.HwVoltageLo : env.MinSafeVoltageMv;
+                            int vHi = rbBefore.HwVoltageLo <= rbBefore.HwVoltageHi ? rbBefore.HwVoltageHi : env.MaxSafeVoltageMv;
+                            if (env.UsesVoltageOffsetMv && vLo > 0)
+                            {
+                                vLo = env.MinSafeVoltageMv;
+                                vHi = env.MaxSafeVoltageMv;
+                            }
+                            int targetVolt = Math.Clamp(safe.CoreVoltageOrOffsetMv, vLo, vHi);
 
                             // Set Max before Min if raising, Min before Max if lowering, so min < max is always valid!
                             if (targetMax >= rbBefore.MinCoreClockMHz)

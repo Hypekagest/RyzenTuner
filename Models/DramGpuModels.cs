@@ -265,6 +265,9 @@ public sealed class HudOverlaySettings
     public bool ShowGpuClockVram { get; set; } = true;
     public bool ShowGpuTemp { get; set; } = true;
     public bool ShowGpuPowerFan { get; set; } = true;
+
+    // Frametime & 1% Low Stutter Monitor toggle
+    public bool ShowFrametime { get; set; } = true;
 }
 
 public sealed class HudTelemetrySnapshot
@@ -282,6 +285,8 @@ public sealed class HudTelemetrySnapshot
     public string GpuClockVram { get; init; } = "-";
     public string GpuTemp { get; init; } = "-";
     public string GpuPowerFan { get; init; } = "-";
+    public string FrametimeText { get; init; } = "-";
+    public string FrametimeHex { get; init; } = "#43C481";
 }
 
 public sealed class RadeonAutoTuneResult

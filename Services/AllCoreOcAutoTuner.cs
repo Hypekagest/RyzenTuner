@@ -212,6 +212,11 @@ public sealed class AllCoreOcAutoTuner
         };
 
         int currentFreq = safeFreq;
+        bool doubleConfirmed = false;
+        int finalFreq = bestStableFreq;
+
+        try
+        {
         if (resumeFromCrash != null)
         {
             int resumeFreq = TuningCheckpointService.ComputeResumeVerifyFreqMHz(resumeFromCrash, env);
@@ -263,8 +268,7 @@ public sealed class AllCoreOcAutoTuner
             ? env.ClampFrequencyMHz(currentFreq - 25)
             : bestStableFreq;
 
-        bool doubleConfirmed = false;
-        int finalFreq = verifyFreq;
+        finalFreq = verifyFreq;
 
         while (verifyFreq >= env.MinManualFreqMHz && !cancellationToken.IsCancellationRequested)
         {
@@ -317,6 +321,33 @@ public sealed class AllCoreOcAutoTuner
             Log($"[All-Core Verifica 2/2] Instabile alla seconda verifica a {verifyFreq} MHz ({reason2}) -> scendo di -25 MHz e riprovo.");
             verifyFreq -= 25;
         }
+        }
+        catch (OperationCanceledException)
+        {
+            if (_smuBridge.LiveSmuWriteReady)
+            {
+                _smuBridge.ApplySafeAllCoreOc(env.ClampFrequencyMHz(bestStableFreq), safeVolt);
+            }
+            _checkpointService?.ClearCheckpoint();
+            throw;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            if (_smuBridge.LiveSmuWriteReady)
+            {
+                _smuBridge.ApplySafeAllCoreOc(env.ClampFrequencyMHz(bestStableFreq), safeVolt);
+            }
+            _checkpointService?.ClearCheckpoint();
+            return new AllCoreOcResult
+            {
+                Success = false,
+                RecommendedFreqMHz = env.ClampFrequencyMHz(bestStableFreq),
+                RecommendedVoltageV = safeVolt,
+                StepsCompleted = stepsDone,
+                Summary = $"Auto-Tuner All-Core interrotto dall'utente (ripristinato {bestStableFreq} MHz)."
+            };
+        }
 
         finalFreq = env.ClampFrequencyMHz(finalFreq);
 
@@ -368,6 +399,10 @@ public sealed class AllCoreOcAutoTuner
         DateTime stepStartUtc = DateTime.UtcNow;
         var apply = _smuBridge.ApplySafeAllCoreOc(freqMHz, voltV);
         Log($"[All-Core • {phaseLabel}] Applico {freqMHz} MHz @ {voltV:F3}V ({(apply.SimulatedOnly ? "Validazione" : "SMU Live")})...");
+        if (!apply.Success)
+        {
+            return (false, false, true, $"SMU rifiutato: {apply.Message}");
+        }
 
         using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         int threadCount = Math.Max(1, topology.LogicalProcessors);
@@ -389,68 +424,76 @@ public sealed class AllCoreOcAutoTuner
 
         var detector = new PreCrashInstabilityDetector();
         var sw = Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < durationMs && !cancellationToken.IsCancellationRequested)
+        try
         {
-            await Task.Delay(150, cancellationToken);
-
-            long nowTick = Environment.TickCount64;
-            bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
-                                 heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
-
-            double avgClock = freqMHz;
-            double avgLoad = 95.0;
-            if (_telemetryService != null)
+            while (sw.ElapsedMilliseconds < durationMs && !cancellationToken.IsCancellationRequested)
             {
-                var (currMhz, _, loads) = _telemetryService.SamplePerLogicalProcessor();
-                if (currMhz.Length > 0) avgClock = currMhz.Average();
-                if (loads.Length > 0) avgLoad = loads.Average();
-            }
+                await Task.Delay(150, cancellationToken);
 
-            var sensors = _smuBridge.ReadLiveSensors();
-            var whea = _wheaMonitor.QueryRecentWheaEvents(topology, stepStartUtc.AddSeconds(-1), 5);
-            bool mismatch = Volatile.Read(ref mismatchFlag) != 0;
+                long nowTick = Environment.TickCount64;
+                bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
+                                     heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
 
-            var assessment = detector.EvaluateSample(
-                targetFreqMHz: freqMHz,
-                targetVoltV: voltV,
-                safeThermalAbortC: safeThermalAbort,
-                measuredAvgClockMHz: avgClock,
-                measuredAvgLoadPct: avgLoad,
-                sensors: sensors,
-                wheaCount: whea.Count,
-                firstWheaType: whea.FirstOrDefault()?.ErrorType,
-                checksumMismatch: mismatch,
-                workerStalled: workerStalled,
-                nowTickMs: nowTick,
-                enforceTargetClockCheck: _smuBridge.LiveSmuWriteReady && sw.ElapsedMilliseconds > 1500);
-
-            if (assessment.InstabilityDetected)
-            {
-                // EMERGENCY SMU CUT BEFORE BSOD!
-                if (_smuBridge.LiveSmuWriteReady)
+                double avgClock = freqMHz;
+                double avgLoad = 95.0;
+                if (_telemetryService != null)
                 {
-                    _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, voltV);
+                    var (currMhz, _, loads) = _telemetryService.SamplePerLogicalProcessor();
+                    if (currMhz.Length > 0) avgClock = currMhz.Average();
+                    if (loads.Length > 0) avgLoad = loads.Average();
                 }
-                stepCts.Cancel();
-                try { await workerTask; } catch { }
-                return (false, assessment.IsThermalTrigger, !assessment.IsThermalTrigger, assessment.Reason);
+
+                var sensors = _smuBridge.ReadLiveSensors();
+                var whea = _wheaMonitor.QueryRecentWheaEvents(topology, stepStartUtc.AddSeconds(-1), 5);
+                bool mismatch = Volatile.Read(ref mismatchFlag) != 0;
+
+                var assessment = detector.EvaluateSample(
+                    targetFreqMHz: freqMHz,
+                    targetVoltV: voltV,
+                    safeThermalAbortC: safeThermalAbort,
+                    measuredAvgClockMHz: avgClock,
+                    measuredAvgLoadPct: avgLoad,
+                    sensors: sensors,
+                    wheaCount: whea.Count,
+                    firstWheaType: whea.FirstOrDefault()?.ErrorType,
+                    checksumMismatch: mismatch,
+                    workerStalled: workerStalled,
+                    nowTickMs: nowTick,
+                    enforceTargetClockCheck: _smuBridge.LiveSmuWriteReady && sw.ElapsedMilliseconds > 1500);
+
+                if (assessment.InstabilityDetected)
+                {
+                    // EMERGENCY SMU CUT BEFORE BSOD!
+                    if (_smuBridge.LiveSmuWriteReady)
+                    {
+                        _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, voltV);
+                    }
+                    return (false, assessment.IsThermalTrigger, !assessment.IsThermalTrigger, assessment.Reason);
+                }
+
+                double stepFrac = Math.Min(1.0, sw.ElapsedMilliseconds / (double)durationMs);
+                double overallPct = Math.Min(98.0, ((stepIndex + stepFrac) / Math.Max(1, totalEstSteps)) * 100.0);
+                string tempText = sensors.TctlTempC.HasValue ? $" • Temp: {sensors.TctlTempC.Value:F1}°C" : "";
+
+                ProgressChanged?.Invoke(this, new AllCoreOcStepProgress
+                {
+                    TestingFreqMHz = freqMHz,
+                    TestingVoltageV = voltV,
+                    ProgressPercent = overallPct,
+                    StatusText = $"{phaseLabel}: {freqMHz} MHz @ {voltV:F3}V ({sw.Elapsed.TotalSeconds:F0}/{durationMs / 1000}s){tempText}"
+                });
             }
-
-            double stepFrac = Math.Min(1.0, sw.ElapsedMilliseconds / (double)durationMs);
-            double overallPct = Math.Min(98.0, ((stepIndex + stepFrac) / Math.Max(1, totalEstSteps)) * 100.0);
-            string tempText = sensors.TctlTempC.HasValue ? $" • Temp: {sensors.TctlTempC.Value:F1}°C" : "";
-
-            ProgressChanged?.Invoke(this, new AllCoreOcStepProgress
+        }
+        finally
+        {
+            if (cancellationToken.IsCancellationRequested && _smuBridge.LiveSmuWriteReady)
             {
-                TestingFreqMHz = freqMHz,
-                TestingVoltageV = voltV,
-                ProgressPercent = overallPct,
-                StatusText = $"{phaseLabel}: {freqMHz} MHz @ {voltV:F3}V ({sw.Elapsed.TotalSeconds:F0}/{durationMs / 1000}s){tempText}"
-            });
+                _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, voltV);
+            }
+            stepCts.Cancel();
+            try { await workerTask; } catch { }
         }
 
-        stepCts.Cancel();
-        try { await workerTask; } catch { }
         return (!cancellationToken.IsCancellationRequested, false, false, "OK");
     }
 

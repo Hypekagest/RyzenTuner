@@ -15,14 +15,14 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Hypekagest")]
 [assembly: AssemblyProduct("RyzenTuner by Hypekagest")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Hypekagest. Tutti i diritti riservati.")]
-[assembly: AssemblyVersion("5.1.19.0")]
-[assembly: AssemblyFileVersion("5.1.19.0")]
+[assembly: AssemblyVersion("5.1.20.0")]
+[assembly: AssemblyFileVersion("5.1.20.0")]
 
 namespace RyzenTunerSetup
 {
     internal static class Program
     {
-        public const string AppVersion = "5.1.19";
+        public const string AppVersion = "5.1.20";
         public const string AppDisplayName = "RyzenTuner";
         public const string Publisher = "Hypekagest";
         public const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RyzenTuner_Hypekagest";
@@ -113,8 +113,9 @@ namespace RyzenTunerSetup
             return false;
         }
 
-        public static void StopRunningRyzenTuner()
+        public static bool StopRunningRyzenTuner(out bool stillRunning)
         {
+            stillRunning = false;
             try
             {
                 Process[] procs = Process.GetProcessesByName("RyzenTuner");
@@ -126,15 +127,22 @@ namespace RyzenTunerSetup
                         if (!p.WaitForExit(2500)) p.Kill();
                     }
                     catch { }
+                    finally { p.Dispose(); }
                 }
                 Process[] hosts = Process.GetProcessesByName("RyzenTuner.SmuHost");
                 foreach (Process p in hosts)
                 {
                     try { p.Kill(); } catch { }
+                    finally { p.Dispose(); }
                 }
                 Thread.Sleep(350);
+
+                Process[] remain = Process.GetProcessesByName("RyzenTuner");
+                stillRunning = remain.Length > 0;
+                foreach (Process p in remain) p.Dispose();
             }
             catch { }
+            return !stillRunning;
         }
 
         public static bool InstallCore(
@@ -149,9 +157,17 @@ namespace RyzenTunerSetup
             try
             {
                 if (onProgress != null) onProgress(5, "Chiusura eventuali istanze di RyzenTuner in esecuzione...");
-                StopRunningRyzenTuner();
+                bool stillRunning;
+                if (!StopRunningRyzenTuner(out stillRunning) && stillRunning)
+                {
+                    errorMessage = "RyzenTuner è attualmente in esecuzione come Amministratore. Chiudilo prima di avviare l'installazione.";
+                    return false;
+                }
 
                 Directory.CreateDirectory(installDir);
+                string fullInstallRoot = Path.GetFullPath(installDir);
+                if (!fullInstallRoot.EndsWith(Path.DirectorySeparatorChar.ToString()))
+                    fullInstallRoot += Path.DirectorySeparatorChar;
 
                 if (onProgress != null) onProgress(15, "Estrazione del pacchetto RyzenTuner v" + AppVersion + "...");
                 Assembly asm = Assembly.GetExecutingAssembly();
@@ -170,7 +186,12 @@ namespace RyzenTunerSetup
                         foreach (ZipArchiveEntry entry in archive.Entries)
                         {
                             string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
-                            string destPath = Path.Combine(installDir, rel);
+                            string destPath = Path.GetFullPath(Path.Combine(installDir, rel));
+                            // Guard against Zip-Slip path traversal
+                            if (!destPath.StartsWith(fullInstallRoot, StringComparison.OrdinalIgnoreCase))
+                            {
+                                throw new InvalidOperationException("Percorso non valido nell'archivio: " + entry.FullName);
+                            }
                             if (string.IsNullOrEmpty(entry.Name))
                             {
                                 Directory.CreateDirectory(destPath);
@@ -314,7 +335,25 @@ namespace RyzenTunerSetup
                 if (res != DialogResult.Yes) return 0;
             }
 
-            StopRunningRyzenTuner();
+            bool dummyStillRunning;
+            StopRunningRyzenTuner(out dummyStillRunning);
+
+            // Remove Windows Startup Scheduled Task if registered
+            try
+            {
+                using (Process sp = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "schtasks.exe",
+                    Arguments = "/Delete /TN \"RyzenTuner_AutoApply\" /F",
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                }))
+                {
+                    if (sp != null) sp.WaitForExit(3000);
+                }
+            }
+            catch { }
 
             try
             {
@@ -328,16 +367,26 @@ namespace RyzenTunerSetup
             }
             catch { }
 
-            // Launch self-deleting cleanup cmd so Uninstall.exe itself and installDir are removed cleanly
+            // Show confirmation MessageBox BEFORE launching self-delete so Uninstall.exe exits immediately afterward!
+            if (!silent)
+            {
+                MessageBox.Show("RyzenTuner è stato disinstallato correttamente.", "Disinstallazione Completata", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+
+            // Launch safe PowerShell -EncodedCommand cleanup waiting for this Uninstall.exe PID to exit (no cmd.exe metacharacter injection or race!)
             try
             {
-                string safeDir = installDir.Replace("\"", string.Empty);
-                if (!string.IsNullOrEmpty(safeDir) && Directory.Exists(safeDir) && safeDir.IndexOf("RyzenTuner", StringComparison.OrdinalIgnoreCase) >= 0)
+                string fullDir = Path.GetFullPath(installDir);
+                if (!string.IsNullOrEmpty(fullDir) && Directory.Exists(fullDir) && fullDir.IndexOf("RyzenTuner", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
+                    string escapedDir = fullDir.Replace("'", "''");
+                    int myPid = Process.GetCurrentProcess().Id;
+                    string ps = "$d=(Get-Date).AddSeconds(15); while((Get-Date)-lt $d){ if(-not(Get-Process -Id " + myPid + " -EA SilentlyContinue)){break}; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 300; Remove-Item -LiteralPath '" + escapedDir + "' -Recurse -Force -EA SilentlyContinue";
+                    string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(ps));
                     Process.Start(new ProcessStartInfo
                     {
-                        FileName = "cmd.exe",
-                        Arguments = "/C ping 127.0.0.1 -n 2 > nul & rmdir /S /Q \"" + safeDir + "\"",
+                        FileName = "powershell.exe",
+                        Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand " + encoded,
                         WindowStyle = ProcessWindowStyle.Hidden,
                         CreateNoWindow = true,
                         UseShellExecute = false
@@ -346,10 +395,6 @@ namespace RyzenTunerSetup
             }
             catch { }
 
-            if (!silent)
-            {
-                MessageBox.Show("RyzenTuner è stato disinstallato correttamente.", "Disinstallazione Completata", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
             return 0;
         }
     }
@@ -693,6 +738,24 @@ namespace RyzenTunerSetup
                     },
                     out err);
 
+                // Run PawnIO installer on the background worker thread so the Setup UI never freezes!
+                if (ok && pawn)
+                {
+                    string pawnExe = Path.Combine(targetDir, @"Modules\PawnIO_setup.exe");
+                    if (File.Exists(pawnExe))
+                    {
+                        BeginInvoke((Action)delegate { _lblStatus.Text = "Avvio installazione PawnIO..."; });
+                        try
+                        {
+                            using (Process p = Process.Start(new ProcessStartInfo { FileName = pawnExe, UseShellExecute = true }))
+                            {
+                                if (p != null) p.WaitForExit();
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
                 BeginInvoke((Action)delegate
                 {
                     _installing = false;
@@ -706,21 +769,6 @@ namespace RyzenTunerSetup
                         _txtInstallDir.Enabled = true;
                         MessageBox.Show("Installazione non riuscita:\n" + err, "Errore RyzenTuner Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         return;
-                    }
-
-                    if (pawn)
-                    {
-                        string pawnExe = Path.Combine(targetDir, @"Modules\PawnIO_setup.exe");
-                        if (File.Exists(pawnExe))
-                        {
-                            try
-                            {
-                                _lblStatus.Text = "Avvio installazione PawnIO...";
-                                Process p = Process.Start(new ProcessStartInfo { FileName = pawnExe, UseShellExecute = true });
-                                if (p != null) p.WaitForExit();
-                            }
-                            catch { }
-                        }
                     }
 
                     _finished = true;

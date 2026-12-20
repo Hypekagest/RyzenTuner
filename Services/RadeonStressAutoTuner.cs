@@ -177,7 +177,7 @@ public sealed class RadeonStressAutoTuner
 
         string[] watchNames = kind switch
         {
-            GpuStressToolKind.UnigineSuperposition => new[] { "superposition", "launcher", "Superposition" },
+            GpuStressToolKind.UnigineSuperposition => new[] { "superposition", "Superposition", "launcher" },
             GpuStressToolKind.UnigineHeaven => new[] { "heaven", "Heaven", "browser_x86" },
             GpuStressToolKind.FurMark2 => new[] { "furmark", "FurMark_GUI" },
             _ => Array.Empty<string>()
@@ -185,21 +185,48 @@ public sealed class RadeonStressAutoTuner
 
         foreach (string name in watchNames)
         {
+            Process[]? procs = null;
             try
             {
-                if (Process.GetProcessesByName(name).Length > 0) return true;
+                procs = Process.GetProcessesByName(name);
+                foreach (var p in procs)
+                {
+                    if (name.Equals("launcher", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            string? path = p.MainModule?.FileName;
+                            if (path != null && path.Contains("Superposition", StringComparison.OrdinalIgnoreCase))
+                                return true;
+                        }
+                        catch { }
+                    }
+                    else
+                    {
+                        return true;
+                    }
+                }
             }
             catch { }
+            finally
+            {
+                if (procs != null)
+                {
+                    foreach (var p in procs) { try { p.Dispose(); } catch { } }
+                }
+            }
         }
         return false;
     }
 
     private static bool IsSuperpositionEngineRunning()
     {
+        Process[]? procs = null;
         try
         {
             // bin\superposition.exe is the 3D engine (distinct from launcher.exe)
-            foreach (var p in Process.GetProcessesByName("superposition"))
+            procs = Process.GetProcessesByName("superposition");
+            foreach (var p in procs)
             {
                 try
                 {
@@ -210,6 +237,13 @@ public sealed class RadeonStressAutoTuner
             }
         }
         catch { }
+        finally
+        {
+            if (procs != null)
+            {
+                foreach (var p in procs) { try { p.Dispose(); } catch { } }
+            }
+        }
         return false;
     }
 
@@ -372,7 +406,11 @@ public sealed class RadeonStressAutoTuner
         }
         finally
         {
-            if (isGuiLauncher && activeLoadSeconds < 1.0)
+            if (ct.IsCancellationRequested)
+            {
+                try { bridge.ResetGpuToStockLive(); } catch { }
+            }
+            if (isGuiLauncher && activeLoadSeconds < 1.0 && !ct.IsCancellationRequested)
             {
                 // Keep launcher open if user didn't click RUN yet so they can see what happened
             }

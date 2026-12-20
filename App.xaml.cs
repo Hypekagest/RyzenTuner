@@ -32,6 +32,7 @@ public partial class App : Application
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         LogCrash("UI Exception", e.Exception);
+        try { new BlackBoxForensicsService().MarkCleanExit(); } catch { }
         MessageBox.Show(
             $"Si è verificato un errore in RyzenTuner:\n\n{e.Exception.GetBaseException().Message}\n\nIl Watchdog ha salvato il report anonimo e lo invierà automaticamente al prossimo riavvio per il fix.",
             "RyzenTuner — Errore",
@@ -47,6 +48,7 @@ public partial class App : Application
         {
             LogCrash("Fatal Exception", ex);
         }
+        try { new BlackBoxForensicsService().MarkCleanExit(); } catch { }
     }
 
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)

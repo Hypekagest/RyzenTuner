@@ -83,6 +83,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private int _secondsPerCore = 20;
     private int _diagnosticPasses = 3;
     private bool _autoApplyCoBetweenPasses = true;
+    private bool _coreCycler247Mode;
+    private bool _suppressProfilesTableSave;
+    private int _telemetryTickInFlight;
+    private DateTime _lastHybridWheaCheckUtc = DateTime.UtcNow;
+    private int _hybridWheaPollCounter;
     private WorkloadMode _selectedWorkload = WorkloadMode.GamingSim;
     private bool _useBothSmtThreads = true;
     private bool _stopOnFirstError;
@@ -385,10 +390,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(CanStartDiagnostic));
             OnPropertyChanged(nameof(CanStartBenchmark));
             OnPropertyChanged(nameof(CanStartAllCoreTune));
+            OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
+            OnPropertyChanged(nameof(CanStartVrmLlc));
+            OnPropertyChanged(nameof(CanRunDramTest));
         }
     }
 
     public bool CanStartDiagnostic => !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+    public bool CoreCycler247Mode { get => _coreCycler247Mode; set { if (_coreCycler247Mode != value) { _coreCycler247Mode = value; OnPropertyChanged(); } } }
     public double DiagnosticProgress { get => _diagnosticProgress; set { _diagnosticProgress = value; OnPropertyChanged(); } }
     public string DiagnosticStatus { get => _diagnosticStatus; set { _diagnosticStatus = value; OnPropertyChanged(); } }
 
@@ -403,6 +412,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(CanStartDiagnostic));
             OnPropertyChanged(nameof(CanStartBenchmark));
             OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
+            OnPropertyChanged(nameof(CanStartVrmLlc));
+            OnPropertyChanged(nameof(CanRunDramTest));
         }
     }
 
@@ -424,6 +435,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(CanStartAllCoreTune));
             OnPropertyChanged(nameof(CanStartDiagnostic));
             OnPropertyChanged(nameof(CanStartBenchmark));
+            OnPropertyChanged(nameof(CanStartVrmLlc));
+            OnPropertyChanged(nameof(CanRunDramTest));
         }
     }
 
@@ -703,7 +716,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         _hybridOcEngine.StateChanged += OnHybridOcStateChanged;
         _stressEngine.ProgressChanged += OnDiagnosticProgressChanged;
-        _stressEngine.CoreCompleted += OnCoreTestCompleted;
         _stressEngine.LogMessage += (_, msg) => AppendLog(msg);
         _allCoreAutoTuner.ProgressChanged += OnAllCoreTuneProgress;
         _allCoreAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
@@ -711,7 +723,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.19 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.20 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -725,14 +737,59 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _telemetryService.SamplePerLogicalProcessor();
         SampleTelemetry();
         _telemetryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _telemetryTimer.Tick += (_, _) => SampleTelemetry();
+        _telemetryTimer.Tick += (_, _) => _ = SampleTelemetryAsync();
         _telemetryTimer.Start();
+    }
+
+    private async Task SampleTelemetryAsync()
+    {
+        if (Interlocked.CompareExchange(ref _telemetryTickInFlight, 1, 0) != 0) return;
+        try
+        {
+            bool pollHybridWhea = HybridOcEnabled && (++_hybridWheaPollCounter % 2 == 0);
+            DateTime wheaSince = _lastHybridWheaCheckUtc;
+
+            var polled = await Task.Run(() =>
+            {
+                var cpu = _telemetryService.SamplePerLogicalProcessor();
+                var sensors = _smuBridge.ReadLiveSensors();
+                var mem = PowerPlanService.GetMemoryAndUptime();
+                int newWhea = 0;
+                if (pollHybridWhea)
+                {
+                    var list = _wheaService.QueryRecentWheaEvents(Topology, wheaSince.AddSeconds(-1), 5);
+                    newWhea = list.Count;
+                }
+                return (cpu, sensors, mem, newWhea);
+            });
+
+            if (pollHybridWhea) _lastHybridWheaCheckUtc = DateTime.UtcNow;
+            ApplySampledTelemetry(polled.cpu.CurrentMHz, polled.cpu.MaxMHz, polled.cpu.LoadPercent, polled.sensors, polled.mem, polled.newWhea);
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref _telemetryTickInFlight, 0);
+        }
     }
 
     public void SampleTelemetry()
     {
-        var tickSw = Stopwatch.StartNew();
         var (currentMhz, maxMhz, loads) = _telemetryService.SamplePerLogicalProcessor();
+        var sensors = _smuBridge.ReadLiveSensors();
+        var mem = PowerPlanService.GetMemoryAndUptime();
+        ApplySampledTelemetry(currentMhz, maxMhz, loads, sensors, mem, newHybridWheaCount: 0);
+    }
+
+    private void ApplySampledTelemetry(
+        double[] currentMhz,
+        double[] maxMhz,
+        double[] loads,
+        LiveHardwareSensors sensors,
+        SystemMemorySnapshot mem,
+        int newHybridWheaCount)
+    {
+        var tickSw = Stopwatch.StartNew();
         double sumMhz = 0;
         double peakMhz = 0;
         double sumLoad = 0;
@@ -773,8 +830,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             AverageLoadPercent = sumLoad / Cores.Count;
         }
 
-        // Poll Live SMU Hardware Sensors (PawnIO / ZenStates-Core if installed)
-        var sensors = _smuBridge.ReadLiveSensors();
+        // Live SMU Hardware Sensors (already polled off UI thread in SampleTelemetryAsync!)
         if (sensors.IsLiveSmuData)
         {
             bool isCached = sensors.IsCachedFallback;
@@ -849,13 +905,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             safety: Safety,
             smuLiveReady: _smuBridge.LiveSmuWriteReady);
 
-        // Tick Hybrid OC Watchdog if enabled
+        // Tick Hybrid OC Watchdog if enabled (now receives REAL incremental WHEA count!)
         if (HybridOcEnabled && SelectedProfile != null)
         {
-            _hybridOcEngine.Tick(AverageLoadPercent, sensors.TctlTempC, 0, SelectedProfile, BuildHybridConfig());
+            _hybridOcEngine.Tick(AverageLoadPercent, sensors.TctlTempC, newHybridWheaCount, SelectedProfile, BuildHybridConfig());
         }
 
-        var mem = PowerPlanService.GetMemoryAndUptime();
         RamUsageText = $"{mem.UsedRamGB:F1} / {mem.TotalRamGB:F1} GB ({mem.MemoryLoadPercent}%)";
         UptimeText = $"Uptime {(int)mem.Uptime.TotalHours}h {mem.Uptime.Minutes:D2}m";
 
@@ -1122,6 +1177,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             SecondsPerCore = SecondsPerCore,
             Passes = DiagnosticPasses,
+            CoreCycler247Mode = CoreCycler247Mode,
             AutoApplyCoBetweenPasses = AutoApplyCoBetweenPasses,
             WorkloadMode = SelectedWorkload,
             UseBothSmtThreads = UseBothSmtThreads,
@@ -1137,7 +1193,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         try
         {
-            await _stressEngine.RunDiagnosticAsync(Topology, targets, options, _diagnosticCts.Token);
+            await _stressEngine.RunDiagnosticAsync(
+                Topology, targets, options, _diagnosticCts.Token,
+                onCoreCompletedAsync: HandleCoreTestCompletedAsync);
             var createdProfile = SaveAutoTunerCoAsNewProfile();
             DiagnosticProgress = 100;
             DiagnosticStatus = $"Auto-Tuner completato! Creato e attivato il nuovo profilo '{createdProfile.Name}'.";
@@ -1544,7 +1602,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             WheaCount = RecentWheaCount,
             BenchmarkSc = LatestSingleCoreScore,
             BenchmarkMc = LatestMultiCoreScore,
-            AppVersion = "4.6.1",
+            AppVersion = AutoUpdateService.GetCurrentAppVersion(),
             TimestampUtc = DateTime.UtcNow
         };
     }
@@ -1708,6 +1766,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         row.PropertyChanged += (_, e) =>
         {
+            if (_suppressProfilesTableSave) return;
             if (e.PropertyName is nameof(ProfileTableRow.Enabled) or nameof(ProfileTableRow.VidMv)
                 or nameof(ProfileTableRow.TargetFreqMHz) or nameof(ProfileTableRow.Dynamic)
                 or nameof(ProfileTableRow.ThermalLimitC))
@@ -1808,8 +1867,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var actions = new List<string>();
         bool tableChanged = false;
         int maxVidMv = (int)Math.Round(Safety.HardMaxVoltageV * 1000.0);
-
-        if (isManualFreqCrash && crashedFreqMHz > Safety.MinManualFreqMHz)
+        _suppressProfilesTableSave = true;
+        try
+        {
+            if (isManualFreqCrash && crashedFreqMHz > Safety.MinManualFreqMHz)
         {
             int safeCeilingMHz = Safety.ClampFrequencyMHz(crashedFreqMHz - 50);
             foreach (var row in ProfilesTable)
@@ -1902,6 +1963,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 }
             }
         }
+        }
+        finally
+        {
+            _suppressProfilesTableSave = false;
+        }
 
         if (tableChanged)
         {
@@ -1919,6 +1985,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         int vidMv = (int)Math.Round(Safety.ClampVoltage(res.RecommendedVoltageV) * 1000.0);
         int maxVidMv = (int)Math.Round(Safety.HardMaxVoltageV * 1000.0);
+        _suppressProfilesTableSave = true;
+        try
+        {
 
         var manualRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("MANUAL OC", StringComparison.OrdinalIgnoreCase));
         if (manualRow != null)
@@ -1971,6 +2040,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             allGameRow.VidMv = vidMv;
             allGameRow.UpdatedAtUtc = DateTime.UtcNow;
         }
+        }
+        finally
+        {
+            _suppressProfilesTableSave = false;
+        }
 
         _profileService.SaveProfilesTable(ProfilesTable);
         AppendLog($"[Profiles Table] Ricalibrati TUTTI i tier da All-Core OC: MANUAL {res.RecommendedFreqMHz} MHz, ALL (GAME) {Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 25)} MHz, 5T-8T {Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 50)} MHz, 1T-4T {Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 100)} MHz.");
@@ -1983,6 +2057,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         int top1T = Safety.ClampFrequencyMHz(Math.Max(peak1T, allGameMHz + 50));
         int gamingVidMv = (int)Math.Round(Safety.ClampVoltage(res.ValidatedGamingVoltageV > 0.5 ? res.ValidatedGamingVoltageV : Safety.DefaultAllCoreVoltageV) * 1000.0);
         var gp = res.GeneratedGamingProfile;
+        _suppressProfilesTableSave = true;
+        try
+        {
 
         var allGameRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase));
         if (allGameRow != null)
@@ -2026,6 +2103,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             row9T.VidMv = Math.Max(950, gamingVidMv - 15);
             row9T.PerCoreCo = new Dictionary<int, int>(res.OptimalCoPerCore);
             row9T.UpdatedAtUtc = DateTime.UtcNow;
+        }
+        }
+        finally
+        {
+            _suppressProfilesTableSave = false;
         }
 
         _profileService.SaveProfilesTable(ProfilesTable);
@@ -2478,9 +2560,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         });
     }
 
-    private void OnCoreTestCompleted(object? sender, CoreTestResult result)
+    private async Task HandleCoreTestCompletedAsync(CoreTestResult result)
     {
-        Application.Current?.Dispatcher.BeginInvoke(() =>
+        // Deterministic, race-free CO update & SMU apply BEFORE the next pass starts!
+        int? nextCoToApply = null;
+        int coreIdxToApply = result.PhysicalCoreIndex;
+
+        void UpdateUiAndState()
         {
             var core = Cores.FirstOrDefault(c => c.CoreIndex == result.PhysicalCoreIndex);
             if (core == null) return;
@@ -2491,8 +2577,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 _coSearchStates[core.CoreIndex] = searchState;
             }
 
+            // Capture the ACTUAL tested CO BEFORE mutating core.CurveOptimizerOffset!
+            int testedCo = core.CurveOptimizerOffset;
+
             var decision = CurveOptimizerAdvisor.EvaluateStep(
-                core.CurveOptimizerOffset,
+                testedCo,
                 result,
                 searchState,
                 Safety,
@@ -2511,10 +2600,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (AutoApplyCoBetweenPasses)
             {
                 core.CurveOptimizerOffset = decision.NextTestOffset;
-                if (_smuBridge.LiveSmuWriteReady && SelectedProfile != null)
+                if (SelectedProfile != null)
                 {
-                    _smuBridge.ApplyPerCoreCurveOptimizer(SelectedProfile.PerCoreCoOffsets);
+                    // Explicitly sync into SelectedProfile even while IsDiagnosticRunning == true!
+                    SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = decision.NextTestOffset;
                 }
+                nextCoToApply = decision.NextTestOffset;
             }
 
             if (result.Passed)
@@ -2536,17 +2627,33 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 core.StatusNote = decision.Explanation;
             }
 
-            // Online ML training: observe every CO test outcome live!
+            // Online ML training: observe the ACTUAL testedCo (never the untested NextTestOffset!)
             _mlEngine.ObserveCoreTest(
                 Topology,
                 core.CoreIndex,
-                testedCo: core.CurveOptimizerOffset,
+                testedCo: testedCo,
                 freqMHz: (int)Math.Round(core.CurrentClockMHz > 500 ? core.CurrentClockMHz : Safety.DefaultAllCoreFreqMHz),
                 voltV: ActiveManualVoltageV,
                 passed: result.Passed,
                 hadWhea: result.DetectedWheaEvents.Count > 0);
             RefreshAiPredictions();
-        });
+        }
+
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+        {
+            await Application.Current.Dispatcher.InvokeAsync(UpdateUiAndState);
+        }
+        else
+        {
+            UpdateUiAndState();
+        }
+
+        // Apply the single core's new CO offset to SMU synchronously on worker thread BEFORE starting the next core/pass!
+        if (nextCoToApply.HasValue && _smuBridge.LiveSmuWriteReady)
+        {
+            int newVal = nextCoToApply.Value;
+            await Task.Run(() => _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [coreIdxToApply] = newVal }));
+        }
     }
 
     private void AppendLog(string message)

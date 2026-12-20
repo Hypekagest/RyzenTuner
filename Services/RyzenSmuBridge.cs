@@ -127,21 +127,25 @@ public sealed class RyzenSmuBridge : IDisposable
     {
         if (LiveSmuWriteReady)
         {
-            // If a previous polling IPC timed out, recover cleanly with cooldown (writes recover immediately in SendCommand!)
-            if (_pipeDesynced || _hostProcess == null || _hostProcess.HasExited)
+            bool needsRecovery = false;
+            lock (_ipcLock)
             {
-                if ((DateTime.UtcNow - _lastAutoRestartUtc).TotalSeconds >= 10.0)
+                if (_pipeDesynced || _hostProcess == null || _hostProcess.HasExited)
                 {
-                    _lastAutoRestartUtc = DateTime.UtcNow;
-                    lock (_ipcLock)
+                    if ((DateTime.UtcNow - _lastAutoRestartUtc).TotalSeconds >= 10.0)
                     {
+                        _lastAutoRestartUtc = DateTime.UtcNow;
                         TryRecoverHostLocked("polling");
                     }
+                    else
+                    {
+                        needsRecovery = true;
+                    }
                 }
-                else
-                {
-                    return ReturnCachedOrEmpty();
-                }
+            }
+            if (needsRecovery)
+            {
+                return ReturnCachedOrEmpty();
             }
 
             string? resp = SendCommand("SENSORS", isWriteOrCritical: false);
@@ -362,11 +366,9 @@ public sealed class RyzenSmuBridge : IDisposable
         foreach (var kv in offsets.OrderBy(k => k.Key))
         {
             int safeCo = env.ClampCo(kv.Value);
-            var mapping = _topology.CoreMappings.FirstOrDefault(m => m.PhysicalCoreIndex == kv.Key);
-            uint ccd = (uint)(mapping?.CcdIndex ?? (kv.Key / 8));
-            uint coreInCcd = (uint)(kv.Key % 8);
+            var (ccd, coreInCcd, logicalCore) = ResolveCoreAddressing(kv.Key);
 
-            string? resp = SendCommand($"CO|{coreInCcd}|{ccd}|{safeCo}", isWriteOrCritical: true);
+            string? resp = SendCommand($"CO|{coreInCcd}|{ccd}|{safeCo}|{logicalCore}", isWriteOrCritical: true);
             if (!string.IsNullOrEmpty(resp) && (resp == "OK" || resp.StartsWith("OK|", StringComparison.Ordinal)))
             {
                 applied++;
@@ -379,7 +381,7 @@ public sealed class RyzenSmuBridge : IDisposable
             }
             else
             {
-                DiagnosticLogged?.Invoke("SMU_WRITE", $"CO|{coreInCcd}|{ccd}|{safeCo} => {resp ?? "null"}");
+                DiagnosticLogged?.Invoke("SMU_WRITE", $"CO|{coreInCcd}|{ccd}|{safeCo}|{logicalCore} => {resp ?? "null"}");
             }
         }
 
@@ -426,17 +428,19 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        uint vid = VoltsToSvi2Vid(safeVolt);
-        string cmd = $"OC|{safeFreq}|{vid}";
+        int mv = (int)Math.Round(safeVolt * 1000.0);
+        uint vidPreview = VoltsToVid(safeVolt, IsSvi3Generation);
+        string cmd = $"OC_MV|{safeFreq}|{mv}";
         string? resp = SendCommand(cmd, isWriteOrCritical: true);
-        DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} ({safeVolt:F3}V) => {resp ?? "null"}");
-        if (resp == "OK")
+        DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} ({safeVolt:F3}V, {(IsSvi3Generation ? "SVI3" : "SVI2")} 0x{vidPreview:X2}) => {resp ?? "null"}");
+        if (!string.IsNullOrEmpty(resp) && (resp == "OK" || resp.StartsWith("OK|", StringComparison.Ordinal)))
         {
+            string vidLabel = resp.StartsWith("OK|", StringComparison.Ordinal) ? resp.Substring(3) : $"0x{vidPreview:X2}";
             return new SmuApplyResult
             {
                 Success = true,
                 SimulatedOnly = false,
-                Message = $"All-Core OC applicato LIVE: {safeFreq} MHz @ {safeVolt:F3}V (VID 0x{vid:X2})."
+                Message = $"All-Core OC applicato LIVE: {safeFreq} MHz @ {safeVolt:F3}V ({(IsSvi3Generation ? "SVI3" : "SVI2")} VID {vidLabel})."
             };
         }
 
@@ -505,7 +509,8 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        string? resp = SendCommand($"BIOS_SYNC|{_topology.PhysicalCores}");
+        string logicalCsv = string.Join(",", Enumerable.Range(0, _topology.PhysicalCores).Select(i => ResolveCoreAddressing(i).LogicalCore));
+        string? resp = SendCommand($"BIOS_SYNC|{_topology.PhysicalCores}|{logicalCsv}", isWriteOrCritical: false);
         if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK|", StringComparison.Ordinal))
         {
             return new BiosSmuSyncSnapshot
@@ -571,7 +576,7 @@ public sealed class RyzenSmuBridge : IDisposable
             return new CppcCcdTelemetrySnapshot { IsLiveData = false };
         }
 
-        string? resp = SendCommand($"CPPC_CCD|{_topology.PhysicalCores}");
+        string? resp = SendCommand($"CPPC_CCD|{_topology.PhysicalCores}", isWriteOrCritical: false);
         if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK|", StringComparison.Ordinal))
         {
             return new CppcCcdTelemetrySnapshot { IsLiveData = false };
@@ -630,7 +635,7 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        string? resp = SendCommand("MEM_INFO");
+        string? resp = SendCommand("MEM_INFO", isWriteOrCritical: false);
         if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK|", StringComparison.Ordinal))
         {
             return new MemoryTimingsSnapshot
@@ -703,7 +708,7 @@ public sealed class RyzenSmuBridge : IDisposable
 
         if (LiveSmuWriteReady)
         {
-            string? resp = SendCommand("MEM_SPD");
+            string? resp = SendCommand("MEM_SPD", isWriteOrCritical: false);
             if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
             {
                 string[] p = resp.Split('|');
@@ -747,7 +752,7 @@ public sealed class RyzenSmuBridge : IDisposable
     public int[]? ReadCurveShaperMargins()
     {
         if (!LiveSmuWriteReady || !_topology.SafetyEnvelope.SupportsCurveShaper) return null;
-        string? resp = SendCommand("CURVE_SHAPER_GET");
+        string? resp = SendCommand("CURVE_SHAPER_GET", isWriteOrCritical: false);
         if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK|", StringComparison.Ordinal)) return null;
         string payload = resp.Substring(3);
         var values = new List<int>();
@@ -832,8 +837,8 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        uint vid = VoltsToSvi2Vid(safeVolt);
-        string? resp = SendCommand($"OC_CCD|{safeCcd}|{safeFreq}|{vid}");
+        int mv = (int)Math.Round(safeVolt * 1000.0);
+        string? resp = SendCommand($"OC_CCD_MV|{safeCcd}|{safeFreq}|{mv}", isWriteOrCritical: true);
         return resp == "OK"
             ? new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"OC Asimmetrico LIVE applicato su CCD{safeCcd}: {safeFreq} MHz @ {safeVolt:F3}V." }
             : new SmuApplyResult { Success = false, Message = $"Errore OC CCD{safeCcd}: {resp ?? "timeout"}" };
@@ -852,9 +857,7 @@ public sealed class RyzenSmuBridge : IDisposable
 
         int safeFreq = env.ClampFrequencyMHz(freqMHz);
         double safeVolt = env.ClampVoltage(voltageV);
-        var mapping = _topology.CoreMappings.FirstOrDefault(m => m.PhysicalCoreIndex == physicalCoreIndex);
-        uint ccd = (uint)(mapping?.CcdIndex ?? (physicalCoreIndex / 8));
-        uint coreInCcd = (uint)(physicalCoreIndex % 8);
+        var (ccd, coreInCcd, logicalCore) = ResolveCoreAddressing(physicalCoreIndex);
 
         if (!LiveSmuWriteReady)
         {
@@ -866,8 +869,8 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        uint vid = VoltsToSvi2Vid(safeVolt);
-        string? resp = SendCommand($"OC_CORE|{coreInCcd}|{ccd}|{safeFreq}|{vid}");
+        int mv = (int)Math.Round(safeVolt * 1000.0);
+        string? resp = SendCommand($"OC_CORE_MV|{logicalCore}|{coreInCcd}|{ccd}|{safeFreq}|{mv}", isWriteOrCritical: true);
         return resp == "OK"
             ? new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"OC Per-Core LIVE applicato su Core #{physicalCoreIndex} (CCD{ccd}): {safeFreq} MHz @ {safeVolt:F3}V." }
             : new SmuApplyResult { Success = false, Message = $"Errore OC Core #{physicalCoreIndex}: {resp ?? "timeout"}" };
@@ -879,7 +882,7 @@ public sealed class RyzenSmuBridge : IDisposable
     public int? ReadIgpuCurveOptimizer()
     {
         if (!LiveSmuWriteReady) return null;
-        string? resp = SendCommand("IGPU_GET");
+        string? resp = SendCommand("IGPU_GET", isWriteOrCritical: false);
         if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal) &&
             int.TryParse(resp.Substring(3), NumberStyles.Integer, CultureInfo.InvariantCulture, out int margin))
         {
@@ -896,7 +899,7 @@ public sealed class RyzenSmuBridge : IDisposable
         int safeCo = Math.Clamp(coMargin, -30, 15);
         int safeFreq = gfxFreqMHz > 0 ? Math.Clamp(gfxFreqMHz, 600, 3000) : 0;
         double safeVolt = Math.Clamp(gfxVoltageV, 0.850, 1.250);
-        uint vid = safeFreq > 0 ? VoltsToSvi2Vid(safeVolt) : 0u;
+        int mv = safeFreq > 0 ? (int)Math.Round(safeVolt * 1000.0) : 0;
 
         if (!LiveSmuWriteReady)
         {
@@ -908,7 +911,7 @@ public sealed class RyzenSmuBridge : IDisposable
             };
         }
 
-        string? resp = SendCommand($"IGPU_SET|{safeCo}|{safeFreq}|{vid}");
+        string? resp = SendCommand($"IGPU_SET_MV|{safeCo}|{safeFreq}|{mv}", isWriteOrCritical: true);
         if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
         {
             string[] p = resp.Split('|');
@@ -934,12 +937,39 @@ public sealed class RyzenSmuBridge : IDisposable
         return parts.Length > idx && int.TryParse(parts[idx], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
     }
 
+    public bool IsSvi3Generation => _topology.Generation >= RyzenGeneration.Zen4Raphael;
+
+    public (uint Ccd, uint CoreInCcd, int LogicalCore) ResolveCoreAddressing(int physicalCoreIndex)
+    {
+        var mapping = _topology.CoreMappings.FirstOrDefault(m => m.PhysicalCoreIndex == physicalCoreIndex);
+        int ccd = mapping?.CcdIndex ?? (physicalCoreIndex / 8);
+        var sameCcdCores = _topology.CoreMappings
+            .Where(m => m.CcdIndex == ccd)
+            .OrderBy(m => m.PhysicalCoreIndex)
+            .ToList();
+        int idxInCcd = sameCcdCores.FindIndex(m => m.PhysicalCoreIndex == physicalCoreIndex);
+        if (idxInCcd < 0) idxInCcd = physicalCoreIndex % 8;
+        // ZenStates-Core MakeCoreMaskForLogicalCore(int) indexes ApobCoreMap.Cores[0..PhysicalCores-1] (enabled physical core index, NOT OS SMT thread ID!)
+        int activeCoreIndex = Math.Max(0, physicalCoreIndex);
+        return ((uint)Math.Max(0, ccd), (uint)Math.Max(0, idxInCcd), activeCoreIndex);
+    }
+
     public static uint VoltsToSvi2Vid(double volts)
     {
         double clamped = Math.Clamp(volts, 0.800, 1.350);
         int vid = (int)Math.Round((1.550 - clamped) / 0.00625);
         return (uint)Math.Clamp(vid, 0x20, 0x78);
     }
+
+    public static uint VoltsToSvi3Vid(double volts)
+    {
+        double clamped = Math.Clamp(volts, 0.800, 1.350);
+        int vid = (int)Math.Round((clamped - 0.245) / 0.005);
+        return (uint)Math.Clamp(vid, 0x6F, 0xDD);
+    }
+
+    public static uint VoltsToVid(double volts, bool isSvi3) =>
+        isSvi3 ? VoltsToSvi3Vid(volts) : VoltsToSvi2Vid(volts);
 
     private void TryStartHostLocked(string hostExe, string zenDllPath)
     {
@@ -976,6 +1006,9 @@ public sealed class RyzenSmuBridge : IDisposable
             string? readyLine = readTask.Result;
             if (!string.IsNullOrEmpty(readyLine) && readyLine.StartsWith("READY|OK", StringComparison.Ordinal))
             {
+                // Drain StandardError asynchronously so >4KB stderr output from SmuHost/ZenStates-Core can never deadlock the pipe!
+                proc.ErrorDataReceived += (_, _) => { };
+                try { proc.BeginErrorReadLine(); } catch { }
                 _hostProcess = proc;
                 ZenStatesCoreLoaded = true;
                 return;

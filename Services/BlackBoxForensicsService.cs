@@ -11,9 +11,10 @@ public sealed class BlackBoxSessionState
 {
     public bool CleanExit { get; set; }
     public string SessionId { get; set; } = string.Empty;
-    public string AppVersion { get; set; } = "5.1.19";
+    public string AppVersion { get; set; } = "5.1.20";
     public DateTime StartedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime LastHeartbeatUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? SystemBootUtc { get; set; }
     public string CpuModel { get; set; } = string.Empty;
     public string CpuCodename { get; set; } = string.Empty;
     public string GpuModel { get; set; } = string.Empty;
@@ -81,9 +82,13 @@ public sealed class BlackBoxForensicsService
         BlackBoxPath = Path.Combine(dir, "session_blackbox.json");
     }
 
+    public static DateTime GetCurrentSystemBootUtc() =>
+        DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+
     public HardRebootForensicReport? CheckPreviousSessionAndCollectForensics(
         Func<string>? readMcaBanks = null,
-        bool queryWindowsEventLogs = true)
+        bool queryWindowsEventLogs = true,
+        DateTime? currentBootUtcOverride = null)
     {
         BlackBoxSessionState? prev = null;
         lock (_fileLock)
@@ -105,14 +110,24 @@ public sealed class BlackBoxForensicsService
             return null;
         }
 
-        var report = new HardRebootForensicReport { PreviousSession = prev };
-
-        if (queryWindowsEventLogs)
+        // Prevent false-positive hard-reboot alerts when the app was closed via Task Manager, updater, or .NET crash
+        // WITHOUT the PC actually rebooting! Compare recorded Windows boot timestamp against current boot timestamp.
+        DateTime currentBootUtc = currentBootUtcOverride ?? GetCurrentSystemBootUtc();
+        if (prev.SystemBootUtc.HasValue &&
+            Math.Abs((currentBootUtc - prev.SystemBootUtc.Value).TotalSeconds) <= 20.0 &&
+            queryWindowsEventLogs)
         {
-            QueryKernelPowerAndShutdownEvents(prev.LastHeartbeatUtc, report);
-            ScanRecentMinidumps(prev.LastHeartbeatUtc, report);
+            return null;
+        }
+        if (currentBootUtcOverride.HasValue && prev.SystemBootUtc.HasValue &&
+            Math.Abs((currentBootUtcOverride.Value - prev.SystemBootUtc.Value).TotalSeconds) <= 20.0)
+        {
+            return null;
         }
 
+        var report = new HardRebootForensicReport { PreviousSession = prev };
+
+        // Read surviving AMD SMCA hardware banks FIRST so a CPU hard-lockup followed by power-button reset is NEVER discarded!
         if (readMcaBanks != null)
         {
             try
@@ -124,6 +139,24 @@ public sealed class BlackBoxForensicsService
                 }
             }
             catch { }
+        }
+
+        if (queryWindowsEventLogs)
+        {
+            QueryKernelPowerAndShutdownEvents(prev.LastHeartbeatUtc, report);
+            ScanRecentMinidumps(prev.LastHeartbeatUtc, report);
+
+            // If Windows explicitly recorded that the user held the physical power button (PowerButtonTimestamp != 0)
+            // and there is no BugCheck/Minidump/MCA hardware fault, treat it as manual shutdown instead of CPU instability.
+            bool manualPowerButton = report.KernelPower41Found &&
+                                     report.KernelPower41PowerButtonTs != 0 &&
+                                     report.KernelPower41BugcheckCode == 0 &&
+                                     report.RecentMinidumps.Count == 0 &&
+                                     string.IsNullOrEmpty(report.McaHardwareSummary);
+            if (manualPowerButton)
+            {
+                return null;
+            }
         }
 
         report.ProbableCause = DiagnoseProbableCause(report);
@@ -159,6 +192,7 @@ public sealed class BlackBoxForensicsService
             AppVersion = AutoUpdateService.GetCurrentAppVersion(),
             StartedAtUtc = _startedAtUtc,
             LastHeartbeatUtc = DateTime.UtcNow,
+            SystemBootUtc = GetCurrentSystemBootUtc(),
             CpuModel = cpuModel,
             CpuCodename = cpuCodename,
             GpuModel = gpuModel,
@@ -208,7 +242,12 @@ public sealed class BlackBoxForensicsService
             try
             {
                 string tmp = BlackBoxPath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(state, JsonOptions));
+                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
                 File.Move(tmp, BlackBoxPath, overwrite: true);
             }
             catch { }

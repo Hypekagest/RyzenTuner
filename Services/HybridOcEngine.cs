@@ -46,11 +46,24 @@ public sealed class HybridOcEngine
 
         if (!enabled)
         {
+            bool wasInManualP2 = CurrentState == HybridOcState.ProfileP2HeavyAllCore;
             CurrentState = HybridOcState.Inactive;
+            SmuApplyResult? revertRes = null;
+            if (wasInManualP2)
+            {
+                // Safely release Manual All-Core OC back to PBO2 + CO when Hybrid OC is switched OFF during P2
+                revertRes = _smuBridge.ApplyPboLimits(
+                    activeProfile.PptWatts, activeProfile.TdcAmps, activeProfile.EdcAmps,
+                    activeProfile.ThermalThrottleLimitC, activeProfile.PboScalar);
+                _smuBridge.ApplyPerCoreCurveOptimizer(activeProfile.PerCoreCoOffsets);
+            }
             StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
             {
                 NewState = CurrentState,
-                Reason = "Hybrid OC disattivato."
+                Reason = wasInManualP2
+                    ? "Hybrid OC disattivato (uscita sicura da P2 All-Core -> PBO2 + CO ripristinato)."
+                    : "Hybrid OC disattivato.",
+                ApplyResult = revertRes
             });
             return;
         }
@@ -66,7 +79,7 @@ public sealed class HybridOcEngine
         TuningProfile activeProfile,
         HybridOcConfig config)
     {
-        if (!config.Enabled || CurrentState == HybridOcState.Inactive)
+        if (!config.Enabled || CurrentState is HybridOcState.Inactive or HybridOcState.SafetyReverted)
         {
             return;
         }
@@ -126,8 +139,10 @@ public sealed class HybridOcEngine
     private void EnterP1(TuningProfile profile, string reason)
     {
         CurrentState = HybridOcState.ProfileP1GamingPbo;
-        _smuBridge.RevertToSafeStock();
-        var resPbo = _smuBridge.ApplyPboLimits(profile.PptWatts, profile.TdcAmps, profile.EdcAmps);
+        // ApplyPboLimits cleanly exits Manual OC mode without zeroing CO margins first
+        var resPbo = _smuBridge.ApplyPboLimits(
+            profile.PptWatts, profile.TdcAmps, profile.EdcAmps,
+            profile.ThermalThrottleLimitC, profile.PboScalar);
         _smuBridge.ApplyPerCoreCurveOptimizer(profile.PerCoreCoOffsets);
 
         StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
@@ -145,7 +160,13 @@ public sealed class HybridOcEngine
 
         if (_topology.SafetyEnvelope.SupportsManualAllCoreOc)
         {
-            res = _smuBridge.ApplySafeAllCoreOc(config.P2AllCoreFreqMHz, config.P2TargetVoltageV);
+            int targetFreq = config.P2AllCoreFreqMHz > 0
+                ? config.P2AllCoreFreqMHz
+                : (profile.ManualAllCoreFreqMHz > 0 ? profile.ManualAllCoreFreqMHz : _topology.SafetyEnvelope.DefaultAllCoreFreqMHz);
+            double targetVolt = config.P2TargetVoltageV > 0.5
+                ? config.P2TargetVoltageV
+                : (profile.ManualVoltageV > 0.5 ? profile.ManualVoltageV : _topology.SafetyEnvelope.DefaultAllCoreVoltageV);
+            res = _smuBridge.ApplySafeAllCoreOc(targetFreq, targetVolt);
         }
         else
         {

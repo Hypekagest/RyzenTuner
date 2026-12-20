@@ -280,6 +280,8 @@ public sealed class PerCoreOcAutoTuner
         bool usedActiveFreqOc = false;
         bool doubleConfirmed = false;
 
+        try
+        {
         if (env.SupportsManualAllCoreOc)
         {
             usedActiveFreqOc = true;
@@ -301,7 +303,7 @@ public sealed class PerCoreOcAutoTuner
             if (resumeDirectToStage2Verify)
             {
                 int resumeFreq = TuningCheckpointService.ComputeResumeVerifyFreqMHz(resumeFromCrash!, env);
-                testFreq = resumeFreq + 25; // Backoff loop starts at testFreq - 25 = resumeFreq
+                testFreq = resumeFreq + 50; // Backoff loop starts at testFreq - 50 = resumeFreq
                 Log($"[ALL (GAME) Crash Recovery] Salto la salita (crash rilevato a {resumeFromCrash!.AttemptedFreqMHz} MHz) -> parto direttamente dalla verifica 2/2 a {resumeFreq} MHz!");
             }
             else
@@ -319,8 +321,14 @@ public sealed class PerCoreOcAutoTuner
                     _checkpointService?.SaveCheckpoint(cp);
 
                     var applyOc = _smuBridge.ApplySafeAllCoreOc(testFreq, validatedGamingVoltV);
-                    await Task.Delay(150, cancellationToken);
                     Log($"[ALL (GAME) Salita +{step}MHz] Applico {testFreq} MHz @ {validatedGamingVoltV:F3}V ({(applyOc.SimulatedOnly ? "Validazione" : "SMU Live")})...");
+                    if (!applyOc.Success)
+                    {
+                        hitInstability = true;
+                        Log($"[ALL (GAME)] SMU ha rifiutato {testFreq} MHz ({applyOc.Message}) -> torno indietro + doppia verifica 2/2!");
+                        break;
+                    }
+                    await Task.Delay(150, cancellationToken);
 
                     double pctStart = 45.0 + (Math.Min(stepsDone, estSteps - 2) / (double)estSteps) * 40.0;
                     var (stepOk, avgRealMhz, stepReason) = await RunMultiCoreGameBurstAsync(
@@ -364,7 +372,13 @@ public sealed class PerCoreOcAutoTuner
                 cp.LastStableFreqMHz = bestStableGamingMHz;
                 _checkpointService?.SaveCheckpoint(cp);
 
-                _smuBridge.ApplySafeAllCoreOc(verifyFreq, validatedGamingVoltV);
+                var applyVer = _smuBridge.ApplySafeAllCoreOc(verifyFreq, validatedGamingVoltV);
+                if (!applyVer.Success)
+                {
+                    Log($"[ALL (GAME) Verifica 1/2] SMU ha rifiutato {verifyFreq} MHz ({applyVer.Message}) -> scendo di -25 MHz.");
+                    verifyFreq -= 25;
+                    continue;
+                }
                 await Task.Delay(150, cancellationToken);
                 Log($"[ALL (GAME) Verifica 1/2] Test stabilità a {verifyFreq} MHz @ {validatedGamingVoltV:F3}V...");
 
@@ -431,6 +445,42 @@ public sealed class PerCoreOcAutoTuner
             {
                 doubleConfirmed = true;
             }
+        }
+        }
+        catch (OperationCanceledException)
+        {
+            // Ensure cancellation during any Task.Delay exits Manual All-Core OC back to safe PBO2 + CO!
+            if (_smuBridge.LiveSmuWriteReady)
+            {
+                _smuBridge.ApplyPboLimits(targetPpt, targetTdc, targetEdc, safeThermalAbort, pboScalar: 1);
+                if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coByCore);
+            }
+            _checkpointService?.ClearCheckpoint();
+            throw;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            if (_smuBridge.LiveSmuWriteReady)
+            {
+                _smuBridge.ApplyPboLimits(targetPpt, targetTdc, targetEdc, safeThermalAbort, pboScalar: 1);
+                if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coByCore);
+            }
+            _checkpointService?.ClearCheckpoint();
+            var cancelledProfile = BuildAutoGamingProfile(topology, coByCore, peakByCore, measuredAllGameMHz, validatedGamingVoltV);
+            return new PerCoreOcResult
+            {
+                Success = false,
+                GeneratedGamingProfile = cancelledProfile,
+                MeasuredPeakMHzPerCore = peakByCore,
+                OptimalCoPerCore = coByCore,
+                MeasuredAllGameMHz = measuredAllGameMHz,
+                ValidatedGamingVoltageV = validatedGamingVoltV,
+                UsedActiveFreqOverclock = false,
+                DoubleConfirmed = false,
+                AppliedLiveToSmu = false,
+                Summary = "Gaming OC Auto interrotto dall'utente (SMU ripristinato in sicurezza)."
+            };
         }
 
         // Sync final CO back into core rows
@@ -553,60 +603,68 @@ public sealed class PerCoreOcAutoTuner
 
         var detector = new PreCrashInstabilityDetector();
         var sw = Stopwatch.StartNew();
-        while (sw.Elapsed.TotalSeconds < durationSec && !cancellationToken.IsCancellationRequested)
+        try
         {
-            await Task.Delay(150, cancellationToken);
-            long nowTick = Environment.TickCount64;
-            bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
-                                 heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
-
-            var (currMhz, _, loads) = _telemetryService.SamplePerLogicalProcessor();
-            double avgMhz = currMhz.Length > 0 ? currMhz.Average() : topology.SafetyEnvelope.DefaultAllCoreFreqMHz;
-            double avgLoad = loads.Length > 0 ? loads.Average() : 75.0;
-            if (avgMhz > 500) samples.Add(avgMhz);
-
-            var sensors = _smuBridge.ReadLiveSensors();
-            var whea = _wheaMonitor.QueryRecentWheaEvents(topology, startUtc.AddSeconds(-1), 5);
-            bool mismatch = Volatile.Read(ref mismatchMulti) != 0;
-
-            var assessment = detector.EvaluateSample(
-                targetFreqMHz: targetFreqMHz,
-                targetVoltV: targetVoltV,
-                safeThermalAbortC: safeThermalAbort,
-                measuredAvgClockMHz: avgMhz,
-                measuredAvgLoadPct: avgLoad,
-                sensors: sensors,
-                wheaCount: whea.Count,
-                firstWheaType: whea.FirstOrDefault()?.ErrorType,
-                checksumMismatch: mismatch,
-                workerStalled: workerStalled,
-                nowTickMs: nowTick,
-                enforceTargetClockCheck: targetFreqMHz > 0 && _smuBridge.LiveSmuWriteReady && sw.ElapsedMilliseconds > 1500);
-
-            if (assessment.InstabilityDetected)
+            while (sw.Elapsed.TotalSeconds < durationSec && !cancellationToken.IsCancellationRequested)
             {
-                // EMERGENCY SMU CUT BEFORE BSOD!
-                if (targetFreqMHz > 0 && _smuBridge.LiveSmuWriteReady)
+                await Task.Delay(150, cancellationToken);
+                long nowTick = Environment.TickCount64;
+                bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
+                                     heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
+
+                var (currMhz, _, loads) = _telemetryService.SamplePerLogicalProcessor();
+                double avgMhz = currMhz.Length > 0 ? currMhz.Average() : topology.SafetyEnvelope.DefaultAllCoreFreqMHz;
+                double avgLoad = loads.Length > 0 ? loads.Average() : 75.0;
+                if (avgMhz > 500) samples.Add(avgMhz);
+
+                var sensors = _smuBridge.ReadLiveSensors();
+                var whea = _wheaMonitor.QueryRecentWheaEvents(topology, startUtc.AddSeconds(-1), 5);
+                bool mismatch = Volatile.Read(ref mismatchMulti) != 0;
+
+                var assessment = detector.EvaluateSample(
+                    targetFreqMHz: targetFreqMHz,
+                    targetVoltV: targetVoltV,
+                    safeThermalAbortC: safeThermalAbort,
+                    measuredAvgClockMHz: avgMhz,
+                    measuredAvgLoadPct: avgLoad,
+                    sensors: sensors,
+                    wheaCount: whea.Count,
+                    firstWheaType: whea.FirstOrDefault()?.ErrorType,
+                    checksumMismatch: mismatch,
+                    workerStalled: workerStalled,
+                    nowTickMs: nowTick,
+                    enforceTargetClockCheck: targetFreqMHz > 0 && _smuBridge.LiveSmuWriteReady && sw.ElapsedMilliseconds > 1500);
+
+                if (assessment.InstabilityDetected)
                 {
-                    _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, targetVoltV);
+                    // EMERGENCY SMU CUT BEFORE BSOD!
+                    if (targetFreqMHz > 0 && _smuBridge.LiveSmuWriteReady)
+                    {
+                        _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, targetVoltV);
+                    }
+                    return (false, samples.Count > 0 ? samples.Average() : avgMhz, assessment.Reason);
                 }
-                cts.Cancel();
-                try { await Task.WhenAll(tasks); } catch { }
-                return (false, samples.Count > 0 ? samples.Average() : avgMhz, assessment.Reason);
-            }
 
-            double pctWithTime = Math.Min(98.5, progressPct + (sw.Elapsed.TotalSeconds / Math.Max(1.0, durationSec)) * 3.5);
-            ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
+                double pctWithTime = Math.Min(98.5, progressPct + (sw.Elapsed.TotalSeconds / Math.Max(1.0, durationSec)) * 3.5);
+                ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
+                {
+                    CurrentCoreIndex = -1,
+                    ProgressPercent = pctWithTime,
+                    LiveClockMHz = avgMhz,
+                    StatusText = $"{statusLabel} ({sw.Elapsed.TotalSeconds:F0}/{durationSec}s) • Reale: {avgMhz:F0} MHz"
+                });
+            }
+        }
+        finally
+        {
+            if (cancellationToken.IsCancellationRequested && targetFreqMHz > 0 && _smuBridge.LiveSmuWriteReady)
             {
-                CurrentCoreIndex = -1,
-                ProgressPercent = pctWithTime,
-                LiveClockMHz = avgMhz,
-                StatusText = $"{statusLabel} ({sw.Elapsed.TotalSeconds:F0}/{durationSec}s) • Reale: {avgMhz:F0} MHz"
-            });
+                _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, targetVoltV);
+            }
+            cts.Cancel();
+            try { await Task.WhenAll(tasks); } catch { }
         }
 
-        cts.Cancel();
-        try { await Task.WhenAll(tasks); } catch { }
         return (!cancellationToken.IsCancellationRequested, samples.Count > 0 ? samples.Average() : topology.SafetyEnvelope.DefaultAllCoreFreqMHz, "OK");
     }
 
@@ -673,73 +731,77 @@ public sealed class PerCoreOcAutoTuner
 
             var detector = new PreCrashInstabilityDetector();
             var sw = Stopwatch.StartNew();
-            while (sw.Elapsed.TotalSeconds < stageSec && !cancellationToken.IsCancellationRequested)
+            try
             {
-                await Task.Delay(150, cancellationToken);
-                long nowTick = Environment.TickCount64;
-                bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
-                                     heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
-
-                var (currMhz, _, _) = _telemetryService.SamplePerLogicalProcessor();
-                double coreClock = 0;
-                foreach (int tid in logicalThreads)
+                while (sw.Elapsed.TotalSeconds < stageSec && !cancellationToken.IsCancellationRequested)
                 {
-                    if (tid >= 0 && tid < currMhz.Length)
+                    await Task.Delay(150, cancellationToken);
+                    long nowTick = Environment.TickCount64;
+                    bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
+                                         heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
+
+                    var (currMhz, _, _) = _telemetryService.SamplePerLogicalProcessor();
+                    double coreClock = 0;
+                    foreach (int tid in logicalThreads)
                     {
-                        coreClock = Math.Max(coreClock, currMhz[tid]);
-                    }
-                }
-                if (coreClock > peakClockMHz) peakClockMHz = coreClock;
-
-                var sensors = _smuBridge.ReadLiveSensors();
-                var whea = _wheaMonitor.QueryRecentWheaEvents(topology, startUtc.AddSeconds(-1), 5);
-                bool mismatch = Volatile.Read(ref mismatchFlag) != 0;
-
-                var assessment = detector.EvaluateSample(
-                    targetFreqMHz: 0,
-                    targetVoltV: topology.SafetyEnvelope.DefaultAllCoreVoltageV,
-                    safeThermalAbortC: safeThermalAbort,
-                    measuredAvgClockMHz: coreClock,
-                    measuredAvgLoadPct: 100.0,
-                    sensors: sensors,
-                    wheaCount: whea.Count,
-                    firstWheaType: whea.FirstOrDefault()?.ErrorType,
-                    checksumMismatch: mismatch,
-                    workerStalled: workerStalled,
-                    nowTickMs: nowTick,
-                    enforceTargetClockCheck: false);
-
-                if (assessment.InstabilityDetected)
-                {
-                    // Emergency CO backoff on SMU before BSOD!
-                    if (_smuBridge.LiveSmuWriteReady && topology.SafetyEnvelope.SupportsCurveOptimizer)
-                    {
-                        _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int>
+                        if (tid >= 0 && tid < currMhz.Length)
                         {
-                            [core.CoreIndex] = topology.SafetyEnvelope.ClampCo(testedCo + 5)
-                        });
+                            coreClock = Math.Max(coreClock, currMhz[tid]);
+                        }
                     }
-                    stageCts.Cancel();
-                    try { await Task.WhenAll(workers); } catch { }
-                    return (false, peakClockMHz, assessment.Reason);
+                    if (coreClock > peakClockMHz) peakClockMHz = coreClock;
+
+                    var sensors = _smuBridge.ReadLiveSensors();
+                    var whea = _wheaMonitor.QueryRecentWheaEvents(topology, startUtc.AddSeconds(-1), 5);
+                    bool mismatch = Volatile.Read(ref mismatchFlag) != 0;
+
+                    var assessment = detector.EvaluateSample(
+                        targetFreqMHz: 0,
+                        targetVoltV: topology.SafetyEnvelope.DefaultAllCoreVoltageV,
+                        safeThermalAbortC: safeThermalAbort,
+                        measuredAvgClockMHz: coreClock,
+                        measuredAvgLoadPct: 100.0,
+                        sensors: sensors,
+                        wheaCount: whea.Count,
+                        firstWheaType: whea.FirstOrDefault()?.ErrorType,
+                        checksumMismatch: mismatch,
+                        workerStalled: workerStalled,
+                        nowTickMs: nowTick,
+                        enforceTargetClockCheck: false);
+
+                    if (assessment.InstabilityDetected)
+                    {
+                        // Emergency CO backoff on SMU before BSOD!
+                        if (_smuBridge.LiveSmuWriteReady && topology.SafetyEnvelope.SupportsCurveOptimizer)
+                        {
+                            _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int>
+                            {
+                                [core.CoreIndex] = topology.SafetyEnvelope.ClampCo(testedCo + 5)
+                            });
+                        }
+                        return (false, peakClockMHz, assessment.Reason);
+                    }
+
+                    double localFrac = Math.Clamp((elapsedTotal + sw.Elapsed.TotalSeconds) / Math.Max(1.0, totalSeconds), 0.0, 1.0);
+                    double coreFrac = phaseStartFrac + (phaseEndFrac - phaseStartFrac) * localFrac;
+                    double overallPct = ((coreIdx + coreFrac) / Math.Max(1, totalCores)) * 45.0;
+
+                    ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
+                    {
+                        CurrentCoreIndex = core.CoreIndex,
+                        ProgressPercent = overallPct,
+                        LiveClockMHz = coreClock,
+                        StatusText = $"Core #{core.CoreIndex} ({coreIdx + 1}/{totalCores}) • {phaseLabel} [{stage.Label}] • Picco {peakClockMHz:F0} MHz • CO {testedCo}"
+                    });
                 }
-
-                double localFrac = Math.Clamp((elapsedTotal + sw.Elapsed.TotalSeconds) / Math.Max(1.0, totalSeconds), 0.0, 1.0);
-                double coreFrac = phaseStartFrac + (phaseEndFrac - phaseStartFrac) * localFrac;
-                double overallPct = ((coreIdx + coreFrac) / Math.Max(1, totalCores)) * 45.0;
-
-                ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
-                {
-                    CurrentCoreIndex = core.CoreIndex,
-                    ProgressPercent = overallPct,
-                    LiveClockMHz = coreClock,
-                    StatusText = $"Core #{core.CoreIndex} ({coreIdx + 1}/{totalCores}) • {phaseLabel} [{stage.Label}] • Picco {peakClockMHz:F0} MHz • CO {testedCo}"
-                });
+            }
+            finally
+            {
+                stageCts.Cancel();
+                try { await Task.WhenAll(workers); } catch { }
             }
 
             elapsedTotal += stageSec;
-            stageCts.Cancel();
-            try { await Task.WhenAll(workers); } catch { }
         }
 
         return (true, peakClockMHz, "OK");

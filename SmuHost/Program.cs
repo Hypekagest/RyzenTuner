@@ -11,6 +11,7 @@ namespace RyzenTuner.SmuHost
         private static Type _cpuType;
         private static Assembly _zenAsm;
         private static bool _isSvi3;
+        private static string _codename = "Ryzen";
         private static DateTime _lastPmResolveAttemptUtc = DateTime.MinValue;
         private static bool _pmTableResolved;
         private static int _pmResolveFailures;
@@ -89,6 +90,7 @@ namespace RyzenTuner.SmuHost
                         object cnVal = cnField != null ? cnField.GetValue(infoObj) : null;
                         if (cnVal != null) codename = Sanitize(cnVal.ToString());
                     }
+                    _codename = codename;
                     _isSvi3 = codename.IndexOf("Raphael", StringComparison.OrdinalIgnoreCase) >= 0 ||
                               codename.IndexOf("Granite", StringComparison.OrdinalIgnoreCase) >= 0 ||
                               codename.IndexOf("Phoenix", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -130,7 +132,11 @@ namespace RyzenTuner.SmuHost
                         }
                         else if (cmd == "OC" && parts.Length >= 3)
                         {
-                            HandleOc(parts);
+                            HandleOc(parts, isMillivolts: false);
+                        }
+                        else if (cmd == "OC_MV" && parts.Length >= 3)
+                        {
+                            HandleOc(parts, isMillivolts: true);
                         }
                         else if (cmd == "RESET" && parts.Length >= 4)
                         {
@@ -162,11 +168,19 @@ namespace RyzenTuner.SmuHost
                         }
                         else if (cmd == "OC_CCD" && parts.Length >= 4)
                         {
-                            HandleOcCcd(parts);
+                            HandleOcCcd(parts, isMillivolts: false);
+                        }
+                        else if (cmd == "OC_CCD_MV" && parts.Length >= 4)
+                        {
+                            HandleOcCcd(parts, isMillivolts: true);
                         }
                         else if (cmd == "OC_CORE" && parts.Length >= 5)
                         {
-                            HandleOcCore(parts);
+                            HandleOcCore(parts, isMillivolts: false);
+                        }
+                        else if (cmd == "OC_CORE_MV" && parts.Length >= 6)
+                        {
+                            HandleOcCore(parts, isMillivolts: true);
                         }
                         else if (cmd == "IGPU_GET")
                         {
@@ -174,7 +188,11 @@ namespace RyzenTuner.SmuHost
                         }
                         else if (cmd == "IGPU_SET" && parts.Length >= 4)
                         {
-                            HandleIgpuSet(parts);
+                            HandleIgpuSet(parts, isMillivolts: false);
+                        }
+                        else if (cmd == "IGPU_SET_MV" && parts.Length >= 4)
+                        {
+                            HandleIgpuSet(parts, isMillivolts: true);
                         }
                         else if (cmd == "DIAG_RAW")
                         {
@@ -262,12 +280,14 @@ namespace RyzenTuner.SmuHost
 
                     PropertyInfo tableProp = ptType.GetProperty("Table");
                     float[] tableObj = tableProp != null ? tableProp.GetValue(pt, null) as float[] : null;
-                    if (tableObj != null && tableObj.Length >= 8)
+                    bool isVermeerOrMatisse = !_isSvi3 &&
+                        (_codename.IndexOf("Vermeer", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         _codename.IndexOf("Matisse", StringComparison.OrdinalIgnoreCase) >= 0);
+                    if (isVermeerOrMatisse && tableObj != null && tableObj.Length >= 10)
                     {
                         if (!ppt.HasValue && tableObj[1] > 1.0f && tableObj[1] < 400.0f) ppt = tableObj[1];
                         if (!tdc.HasValue && tableObj[3] > 0.5f && tableObj[3] < 300.0f) tdc = tableObj[3];
-                        if (!edc.HasValue && tableObj[5] > 0.5f && tableObj[5] < 350.0f && (!temp.HasValue || Math.Abs(tableObj[5] - temp.Value) > 5.0)) edc = tableObj[5];
-                        if (!temp.HasValue && tableObj[5] > 15.0f && tableObj[5] < 115.0f) temp = tableObj[5];
+                        if (!edc.HasValue && tableObj[9] > 0.5f && tableObj[9] < 350.0f) edc = tableObj[9];
                     }
 
                     if (!ppt.HasValue && vcore.HasValue && vddCurrent.HasValue && vddCurrent.Value > 0.5)
@@ -440,10 +460,16 @@ namespace RyzenTuner.SmuHost
                     }
                 }
 
-                // Fallback positional indices for common Vermeer/Zen3 PM Table if structure names didn't cover PPT/TDC/EDC
-                if (!ppt.HasValue && pm.Length > 1 && pm[1] >= 3.0f && pm[1] <= 350.0f) { ppt = pm[1]; populatedAny = true; }
-                if (!tdc.HasValue && pm.Length > 3 && pm[3] >= 0.5f && pm[3] <= 300.0f) { tdc = pm[3]; populatedAny = true; }
-                if (!edc.HasValue && pm.Length > 9 && pm[9] >= 0.5f && pm[9] <= 350.0f) { edc = pm[9]; populatedAny = true; }
+                // Fallback positional indices ONLY for Vermeer/Matisse PM Table (never Cezanne/Renoir/Zen4/Zen5 where layout differs!)
+                bool isVermeerMatissePm = !_isSvi3 &&
+                    (_codename.IndexOf("Vermeer", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     _codename.IndexOf("Matisse", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (isVermeerMatissePm)
+                {
+                    if (!ppt.HasValue && pm.Length > 1 && pm[1] >= 3.0f && pm[1] <= 350.0f) { ppt = pm[1]; populatedAny = true; }
+                    if (!tdc.HasValue && pm.Length > 3 && pm[3] >= 0.5f && pm[3] <= 300.0f) { tdc = pm[3]; populatedAny = true; }
+                    if (!edc.HasValue && pm.Length > 9 && pm[9] >= 0.5f && pm[9] <= 350.0f) { edc = pm[9]; populatedAny = true; }
+                }
                 if ((dict == null || dict.Count == 0) && !populatedAny)
                 {
                     _pmEmptyTicks++;
@@ -758,8 +784,8 @@ namespace RyzenTuner.SmuHost
         }
 
         /// <summary>
-        /// Reliably exits AMD SMU Manual All-Core OC mode so Precision Boost 2 / PBO2 + CO resumes dynamic clocks.
-        /// Retries DisableOcMode and clears latched VID/frequency overrides if GetOcMode() stays true!
+        /// Safely exits AMD SMU Manual All-Core OC mode so Precision Boost 2 / PBO2 + CO resumes dynamic clocks.
+        /// Retries DisableOcMode + StopBtcMode ONLY (NEVER writes VID=0 which maps to 1.550V on SVI2 / 0.245V blackout on SVI3!).
         /// </summary>
         private static bool TryExitManualOcMode()
         {
@@ -772,22 +798,7 @@ namespace RyzenTuner.SmuHost
                 }
                 catch { }
 
-                System.Threading.Thread.Sleep(40);
-                if (!ReadOcModeFlag())
-                {
-                    return true;
-                }
-
-                // Fallback release sequence for SMU firmware that latches static multiplier/VID until explicitly cleared
-                try
-                {
-                    InvokeSmuStatusUint("SetOverclockCpuVid", 0u);
-                    InvokeBoolUint("SetFrequencyAllCore", 0u);
-                    InvokeOptional("DisableOcMode");
-                }
-                catch { }
-
-                System.Threading.Thread.Sleep(40);
+                System.Threading.Thread.Sleep(50);
                 if (!ReadOcModeFlag())
                 {
                     return true;
@@ -797,28 +808,93 @@ namespace RyzenTuner.SmuHost
             return !ReadOcModeFlag();
         }
 
-        private static int? ReadCorePsmMargin(uint coreInCcd, uint ccd)
+        /// <summary>
+        /// Encodes millivolts to the exact AMD SVI2 (Zen 2/3) or SVI3 (Zen 4/5) VID using ZenStates.Core.Utils when available.
+        /// </summary>
+        private static uint EncodeMillivoltsToVid(uint mv)
+        {
+            double volts = mv / 1000.0;
+            if (volts < 0.800) volts = 0.800;
+            if (volts > 1.350) volts = 1.350;
+
+            try
+            {
+                Type utilsType = _zenAsm != null ? _zenAsm.GetType("ZenStates.Core.Utils") : null;
+                if (utilsType != null)
+                {
+                    string methodName = _isSvi3 ? "VoltageToVidSVI3" : "VoltageToVid";
+                    MethodInfo m = utilsType.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static, null, new Type[] { typeof(double) }, null);
+                    if (m != null)
+                    {
+                        object r = m.Invoke(null, new object[] { volts });
+                        if (r is uint) return (uint)r;
+                        if (r is int && (int)r > 0) return (uint)(int)r;
+                    }
+                }
+            }
+            catch { }
+
+            if (_isSvi3)
+            {
+                int vid3 = (int)Math.Round((volts - 0.245) / 0.005);
+                if (vid3 < 0x6F) vid3 = 0x6F;
+                if (vid3 > 0xDD) vid3 = 0xDD;
+                return (uint)vid3;
+            }
+            else
+            {
+                int vid2 = (int)Math.Round((1.550 - volts) / 0.00625);
+                if (vid2 < 0x20) vid2 = 0x20;
+                if (vid2 > 0x78) vid2 = 0x78;
+                return (uint)vid2;
+            }
+        }
+
+        /// <summary>
+        /// Resolves the true SMU hardware core mask skipping fused-off cores on 6-core (5600/7600X/9600X)
+        /// and 12-core dual-CCD (5900X/7900X/9900X) Ryzen CPUs via ZenStates.Core.Cpu.MakeCoreMaskForLogicalCore.
+        /// </summary>
+        private static uint? ResolveCoreMask(int logicalCoreIndex, uint coreInCcd, uint ccd)
         {
             try
             {
-                MethodInfo getCoCcd = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
-                MethodInfo getCoMask = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint) });
+                if (logicalCoreIndex >= 0)
+                {
+                    MethodInfo makeLogical = _cpuType.GetMethod("MakeCoreMaskForLogicalCore", new Type[] { typeof(int) });
+                    if (makeLogical != null)
+                    {
+                        object mr = makeLogical.Invoke(_cpu, new object[] { logicalCoreIndex });
+                        if (mr is uint) return (uint)mr;
+                    }
+                }
+
                 MethodInfo makeMask = _cpuType.GetMethod("MakeCoreMask", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
+                if (makeMask != null)
+                {
+                    object mr = makeMask.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
+                    if (mr is uint) return (uint)mr;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static int? ReadCorePsmMargin(uint coreInCcd, uint ccd, int logicalCoreIndex)
+        {
+            try
+            {
+                MethodInfo getCoMask = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint) });
+                MethodInfo getCoCcd = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
 
                 object r = null;
-                if (getCoCcd != null)
+                uint? resolvedMask = ResolveCoreMask(logicalCoreIndex, coreInCcd, ccd);
+                if (resolvedMask.HasValue && getCoMask != null)
+                {
+                    r = getCoMask.Invoke(_cpu, new object[] { resolvedMask.Value });
+                }
+                if (r == null && getCoCcd != null)
                 {
                     r = getCoCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
-                }
-                if (r == null && getCoMask != null)
-                {
-                    uint mask = coreInCcd;
-                    if (makeMask != null)
-                    {
-                        object mr = makeMask.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
-                        if (mr is uint) mask = (uint)mr;
-                    }
-                    r = getCoMask.Invoke(_cpu, new object[] { mask });
                 }
 
                 if (r is uint)
@@ -869,50 +945,62 @@ namespace RyzenTuner.SmuHost
             uint coreInCcd = uint.Parse(parts[1], CultureInfo.InvariantCulture);
             uint ccd = uint.Parse(parts[2], CultureInfo.InvariantCulture);
             int margin = int.Parse(parts[3], CultureInfo.InvariantCulture);
+            int logicalCore = parts.Length >= 5 ? int.Parse(parts[4], CultureInfo.InvariantCulture) : -1;
 
-            MethodInfo setSingleCcd = _cpuType.GetMethod("SetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint), typeof(int) });
             MethodInfo setSingleMask = _cpuType.GetMethod("SetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(int) });
-            MethodInfo makeMask = _cpuType.GetMethod("MakeCoreMask", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
+            MethodInfo setSingleCcd = _cpuType.GetMethod("SetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint), typeof(int) });
+            uint? resolvedMask = ResolveCoreMask(logicalCore, coreInCcd, ccd);
 
             bool ok = false;
-            if (setSingleCcd != null)
+            for (int attempt = 0; attempt < 2 && !ok; attempt++)
             {
-                object res = setSingleCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u, margin });
-                ok = res is bool && (bool)res;
-            }
-            if (!ok && setSingleMask != null)
-            {
-                uint mask = coreInCcd;
-                if (makeMask != null)
+                if (attempt > 0) System.Threading.Thread.Sleep(25);
+
+                // Prefer MakeCoreMaskForLogicalCore mask FIRST so fused-off cores on 6-core (5600/7600X/9600X)
+                // and 12-core dual-CCD (5900X/7900X/9900X) are automatically skipped!
+                if (resolvedMask.HasValue && setSingleMask != null)
                 {
-                    object mRes = makeMask.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
-                    if (mRes is uint) mask = (uint)mRes;
+                    object res = setSingleMask.Invoke(_cpu, new object[] { resolvedMask.Value, margin });
+                    ok = res is bool && (bool)res;
                 }
-                object res = setSingleMask.Invoke(_cpu, new object[] { mask, margin });
-                ok = res is bool && (bool)res;
+                if (!ok && setSingleCcd != null)
+                {
+                    object res = setSingleCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u, margin });
+                    ok = res is bool && (bool)res;
+                }
             }
 
             if (ok)
             {
-                int? readback = ReadCorePsmMargin(coreInCcd, ccd);
+                int? readback = ReadCorePsmMargin(coreInCcd, ccd, logicalCore);
                 WriteLine(readback.HasValue ? ("OK|" + readback.Value.ToString(CultureInfo.InvariantCulture)) : "OK");
             }
             else
             {
-                WriteLine("ERR|SetPsmMarginSingleCore returned false");
+                WriteLine("ERR|SetPsmMarginSingleCore returned false (core=" + coreInCcd + ",ccd=" + ccd + ",log=" + logicalCore + ")");
             }
         }
 
-        private static void HandleOc(string[] parts)
+        private static void HandleOc(string[] parts, bool isMillivolts)
         {
             uint freqMHz = uint.Parse(parts[1], CultureInfo.InvariantCulture);
-            uint vid = uint.Parse(parts[2], CultureInfo.InvariantCulture);
+            uint rawArg = uint.Parse(parts[2], CultureInfo.InvariantCulture);
+            uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
 
             InvokeOptional("EnableOcMode");
             bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
             bool okFreq = InvokeBoolUint("SetFrequencyAllCore", freqMHz);
 
-            WriteLine((okFreq || okVolt) ? "OK" : "ERR|OC rejected (freq=" + freqMHz + ", vid=0x" + vid.ToString("X2") + ")");
+            if (okFreq && okVolt)
+            {
+                WriteLine("OK|0x" + vid.ToString("X2"));
+            }
+            else
+            {
+                // Safety: never leave OC half-applied (e.g., high freq with rejected VID or vice versa!)
+                TryExitManualOcMode();
+                WriteLine("ERR|OC rejected (freqOk=" + (okFreq ? "1" : "0") + ",voltOk=" + (okVolt ? "1" : "0") + ",freq=" + freqMHz + ",vid=0x" + vid.ToString("X2") + ")");
+            }
         }
 
         private static void HandleReset(string[] parts)
@@ -1011,11 +1099,24 @@ namespace RyzenTuner.SmuHost
             catch { }
 
             System.Text.StringBuilder coSb = new System.Text.StringBuilder();
+            // Optional comma-separated logical core indices in parts[2] (e.g. "0,2,4,6,8,10")
+            int[] logicalCores = null;
+            if (parts.Length >= 3 && !string.IsNullOrEmpty(parts[2]))
+            {
+                string[] lp = parts[2].Split(',');
+                logicalCores = new int[lp.Length];
+                for (int k = 0; k < lp.Length; k++)
+                {
+                    int parsed;
+                    logicalCores[k] = int.TryParse(lp[k], NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) ? parsed : k;
+                }
+            }
             for (int i = 0; i < coreCount; i++)
             {
                 uint ccd = (uint)(i / 8);
                 uint coreInCcd = (uint)(i % 8);
-                int? margin = ReadCorePsmMargin(coreInCcd, ccd);
+                int logCore = (logicalCores != null && i < logicalCores.Length) ? logicalCores[i] : i;
+                int? margin = ReadCorePsmMargin(coreInCcd, ccd, logCore);
 
                 if (margin.HasValue && margin.Value >= -60 && margin.Value <= 60)
                 {
@@ -1425,41 +1526,69 @@ namespace RyzenTuner.SmuHost
             WriteLine(ok ? "OK" : "ERR|SMU Curve Shaper rejected (" + (res != null ? Sanitize(res.ToString()) : "null") + ")");
         }
 
-        private static void HandleOcCcd(string[] parts)
+        private static void HandleOcCcd(string[] parts, bool isMillivolts)
         {
             uint ccdIdx = uint.Parse(parts[1], CultureInfo.InvariantCulture);
             uint freqMHz = uint.Parse(parts[2], CultureInfo.InvariantCulture);
-            uint vid = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint rawArg = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
 
             InvokeOptional("EnableOcMode");
             bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
             MethodInfo setCcd = _cpuType.GetMethod("SetFrequencyCCD", new Type[] { typeof(uint), typeof(uint) });
+            uint? ccdMask = ResolveCoreMask(-1, 0u, ccdIdx);
+            uint maskArg = ccdMask.HasValue ? ccdMask.Value : (ccdIdx << 28);
             bool okFreq = false;
             if (setCcd != null)
             {
-                object r = setCcd.Invoke(_cpu, new object[] { ccdIdx, freqMHz });
+                object r = setCcd.Invoke(_cpu, new object[] { maskArg, freqMHz });
                 okFreq = r is bool && (bool)r;
             }
-            WriteLine((okFreq || okVolt) ? "OK" : "ERR|SetFrequencyCCD rejected");
+            if (okFreq && okVolt)
+            {
+                WriteLine("OK");
+            }
+            else
+            {
+                TryExitManualOcMode();
+                WriteLine("ERR|SetFrequencyCCD rejected (freqOk=" + (okFreq ? "1" : "0") + ",voltOk=" + (okVolt ? "1" : "0") + ")");
+            }
         }
 
-        private static void HandleOcCore(string[] parts)
+        private static void HandleOcCore(string[] parts, bool isMillivolts)
         {
-            uint coreInCcd = uint.Parse(parts[1], CultureInfo.InvariantCulture);
-            uint ccdIdx = uint.Parse(parts[2], CultureInfo.InvariantCulture);
-            uint freqMHz = uint.Parse(parts[3], CultureInfo.InvariantCulture);
-            uint vid = uint.Parse(parts[4], CultureInfo.InvariantCulture);
+            int logicalCore = isMillivolts ? int.Parse(parts[1], CultureInfo.InvariantCulture) : -1;
+            uint coreInCcd = uint.Parse(parts[isMillivolts ? 2 : 1], CultureInfo.InvariantCulture);
+            uint ccdIdx = uint.Parse(parts[isMillivolts ? 3 : 2], CultureInfo.InvariantCulture);
+            uint freqMHz = uint.Parse(parts[isMillivolts ? 4 : 3], CultureInfo.InvariantCulture);
+            uint rawArg = uint.Parse(parts[isMillivolts ? 5 : 4], CultureInfo.InvariantCulture);
+            uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
 
             InvokeOptional("EnableOcMode");
             bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
-            MethodInfo setSingle = _cpuType.GetMethod("SetFrequencySingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint), typeof(uint) });
+            MethodInfo setSingleMask = _cpuType.GetMethod("SetFrequencySingleCore", new Type[] { typeof(uint), typeof(uint) });
+            MethodInfo setSingleCcd = _cpuType.GetMethod("SetFrequencySingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint), typeof(uint) });
             bool okFreq = false;
-            if (setSingle != null)
+            uint? resolvedMask = ResolveCoreMask(logicalCore, coreInCcd, ccdIdx);
+            if (resolvedMask.HasValue && setSingleMask != null)
             {
-                object r = setSingle.Invoke(_cpu, new object[] { coreInCcd, ccdIdx, 0u, freqMHz });
+                object r = setSingleMask.Invoke(_cpu, new object[] { resolvedMask.Value, freqMHz });
                 okFreq = r is bool && (bool)r;
             }
-            WriteLine((okFreq || okVolt) ? "OK" : "ERR|SetFrequencySingleCore rejected");
+            if (!okFreq && setSingleCcd != null)
+            {
+                object r = setSingleCcd.Invoke(_cpu, new object[] { coreInCcd, ccdIdx, 0u, freqMHz });
+                okFreq = r is bool && (bool)r;
+            }
+            if (okFreq && okVolt)
+            {
+                WriteLine("OK");
+            }
+            else
+            {
+                TryExitManualOcMode();
+                WriteLine("ERR|SetFrequencySingleCore rejected (freqOk=" + (okFreq ? "1" : "0") + ",voltOk=" + (okVolt ? "1" : "0") + ")");
+            }
         }
 
         private static void HandleIgpuGet()
@@ -1470,7 +1599,16 @@ namespace RyzenTuner.SmuHost
                 if (m != null)
                 {
                     object r = m.Invoke(_cpu, null);
-                    if (r is int)
+                    if (r is uint)
+                    {
+                        int signedVal = (int)(short)((uint)r & 0xFFFFu);
+                        if (signedVal >= -60 && signedVal <= 60)
+                        {
+                            WriteLine("OK|" + signedVal.ToString(CultureInfo.InvariantCulture));
+                            return;
+                        }
+                    }
+                    else if (r is int)
                     {
                         WriteLine("OK|" + ((int)r).ToString(CultureInfo.InvariantCulture));
                         return;
@@ -1484,11 +1622,12 @@ namespace RyzenTuner.SmuHost
             }
         }
 
-        private static void HandleIgpuSet(string[] parts)
+        private static void HandleIgpuSet(string[] parts, bool isMillivolts)
         {
             int coMargin = int.Parse(parts[1], CultureInfo.InvariantCulture);
             uint gfxFreq = uint.Parse(parts[2], CultureInfo.InvariantCulture);
-            uint gfxVid = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint rawVolt = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint gfxVid = (rawVolt > 0u) ? (isMillivolts ? EncodeMillivoltsToVid(rawVolt) : rawVolt) : 0u;
 
             bool okCo = false;
             try

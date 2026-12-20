@@ -727,6 +727,9 @@ public sealed class RadeonGpuBridge : IDisposable
         }
 
         if (_adlContext == IntPtr.Zero || _primaryAdapterIndex < 0)
+        {
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = "ADL/ADLX non inizializzato: ripristina Stock da AMD Adrenalin." };
+        }
 
         try
         {

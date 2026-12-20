@@ -110,8 +110,8 @@ public sealed class PreCrashInstabilityDetector
             _lastTempTickMs = nowTickMs;
         }
 
-        // 5. Severe Vdroop collapse detection (3 consecutive strikes ~450ms)
-        if (enforceTargetClockCheck && sensors.VcoreVolts.HasValue && targetVoltV > 0.85)
+        // 5. Severe Vdroop collapse detection (only on real SVI2/PM Vcore, NEVER on fallback requested VID!)
+        if (enforceTargetClockCheck && sensors.VcoreVolts.HasValue && sensors.VcoreIsActual && targetVoltV > 0.85)
         {
             double droopV = targetVoltV - sensors.VcoreVolts.Value;
             if (measuredAvgLoadPct >= 65.0 && droopV >= 0.065)

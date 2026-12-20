@@ -65,9 +65,9 @@ public sealed class WheaMonitorService
                    EvtNext(queryHandle, (uint)handles.Length, handles, 1000, 0, out uint returned) &&
                    returned > 0)
             {
-                for (int i = 0; i < returned; i++)
+                try
                 {
-                    try
+                    for (int i = 0; i < returned; i++)
                     {
                         string? xml = RenderXml(handles[i]);
                         if (!string.IsNullOrEmpty(xml))
@@ -88,9 +88,17 @@ public sealed class WheaMonitorService
                             }
                         }
                     }
-                    finally
+                }
+                finally
+                {
+                    // Always close ALL returned EVT_HANDLEs even on early return/break (prevents native handle leak!)
+                    for (int j = 0; j < returned; j++)
                     {
-                        EvtClose(handles[i]);
+                        if (handles[j] != IntPtr.Zero)
+                        {
+                            EvtClose(handles[j]);
+                            handles[j] = IntPtr.Zero;
+                        }
                     }
                 }
             }

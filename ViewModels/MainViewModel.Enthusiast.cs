@@ -26,11 +26,15 @@ public sealed partial class MainViewModel
 {
     private readonly ClockStretchingIpcDetector _ipcStretchDetector = new();
     private readonly VrmLlcAdvisorService _vrmLlcAdvisor = new();
+    private readonly FrametimeMonitorService _frametimeMonitor = new();
     private CpuCapabilityProfile _capabilities = new();
     private AppAwareProfileService? _appAwareService;
     private CancellationTokenSource? _vrmLlcCts;
     private int _enthusiastTickCounter;
+    private int _cppcRefreshInFlight;
     private LiveHardwareSensors? _lastSensorsForEnthusiast;
+    private string _x3dHealthSummary = "Analisi X3D Core Parking pronta.";
+    private string _backupStatusText = "Esporta/importa in 1 click tutti i profili CPU, Profiles Table, DRAM/GPU AI e Impostazioni HUD (.zip).";
 
     // Disclaimer gate state
     private bool _disclaimerCheckboxChecked;
@@ -78,10 +82,11 @@ public sealed partial class MainViewModel
         ExpectedGainSummary = "Premi 'Avvia Auto-Calibrazione LLC (10s)' per analizzare i VRM della tua scheda madre."
     };
 
-    // #11 Gaming Micro-HUD Overlay event
+    // #11 Gaming Micro-HUD Overlay & Global Hotkeys events
     public event EventHandler<bool>? GamingOverlayToggled;
     public event EventHandler<HudTelemetrySnapshot>? GamingOverlayTelemetryUpdated;
     public event EventHandler<HudOverlaySettings>? HudSettingsUpdated;
+    public event EventHandler<bool>? GlobalHotkeysChanged;
 
     // #12 Silicon Certificate status
     private string _certificateStatusText = "Esporta una card PNG 1200×675 firmata Hypekagest con Silicon Score, mappa CO, impedenza VRM e hash SHA-256.";
@@ -113,6 +118,37 @@ public sealed partial class MainViewModel
     public bool HudShowGpuClockVram { get => HudSettings.ShowGpuClockVram; set { HudSettings.ShowGpuClockVram = value; SaveAndNotifyHudSettings(); } }
     public bool HudShowGpuTemp { get => HudSettings.ShowGpuTemp; set { HudSettings.ShowGpuTemp = value; SaveAndNotifyHudSettings(); } }
     public bool HudShowGpuPowerFan { get => HudSettings.ShowGpuPowerFan; set { HudSettings.ShowGpuPowerFan = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowFrametime { get => HudSettings.ShowFrametime; set { HudSettings.ShowFrametime = value; SaveAndNotifyHudSettings(); } }
+
+    public bool MinimizeToTray
+    {
+        get => _appSettings.MinimizeToTray;
+        set { if (_appSettings.MinimizeToTray != value) { _appSettings.MinimizeToTray = value; _settingsService.Save(_appSettings); OnPropertyChanged(); } }
+    }
+
+    public bool GlobalHotkeysEnabled
+    {
+        get => _appSettings.GlobalHotkeysEnabled;
+        set
+        {
+            if (_appSettings.GlobalHotkeysEnabled != value)
+            {
+                _appSettings.GlobalHotkeysEnabled = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+                GlobalHotkeysChanged?.Invoke(this, value);
+            }
+        }
+    }
+
+    public bool SyncGpuProfileWithGame
+    {
+        get => _appSettings.SyncGpuProfileWithGame;
+        set { if (_appSettings.SyncGpuProfileWithGame != value) { _appSettings.SyncGpuProfileWithGame = value; _settingsService.Save(_appSettings); OnPropertyChanged(); } }
+    }
+
+    public string X3dHealthSummary { get => _x3dHealthSummary; private set { _x3dHealthSummary = value; OnPropertyChanged(); } }
+    public string BackupStatusText { get => _backupStatusText; private set { _backupStatusText = value; OnPropertyChanged(); } }
 
     private void SaveAndNotifyHudSettings([System.Runtime.CompilerServices.CallerMemberName] string? propName = null)
     {
@@ -155,7 +191,7 @@ public sealed partial class MainViewModel
             s.ShowGpuClockVram = true; s.ShowGpuTemp = true; s.ShowGpuPowerFan = true;
         }
         _settingsService.Save(_appSettings);
-        foreach (string p in new[] { nameof(HudPositionSetting), nameof(HudVerticalLayout), nameof(HudOpacityPercent), nameof(HudFontSize), nameof(HudShowProfile), nameof(HudShowCpuClock), nameof(HudShowCpuLoad), nameof(HudShowCpuTemp), nameof(HudShowVdroop), nameof(HudShowCpuPower), nameof(HudShowLimiter), nameof(HudShowGpuClockVram), nameof(HudShowGpuTemp), nameof(HudShowGpuPowerFan) })
+        foreach (string p in new[] { nameof(HudPositionSetting), nameof(HudVerticalLayout), nameof(HudOpacityPercent), nameof(HudFontSize), nameof(HudShowProfile), nameof(HudShowCpuClock), nameof(HudShowCpuLoad), nameof(HudShowCpuTemp), nameof(HudShowVdroop), nameof(HudShowCpuPower), nameof(HudShowLimiter), nameof(HudShowGpuClockVram), nameof(HudShowGpuTemp), nameof(HudShowGpuPowerFan), nameof(HudShowFrametime) })
             OnPropertyChanged(p);
         HudSettingsUpdated?.Invoke(this, HudSettings);
     }
@@ -442,6 +478,7 @@ public sealed partial class MainViewModel
         }
 
         RebuildVfCurve();
+        AuditX3dHealth();
     }
 
     public bool UnlockEnthusiastLab()
@@ -508,11 +545,31 @@ public sealed partial class MainViewModel
         AppendLog("[BIOS/SMU Sync] Offset Curve Optimizer live importati dal BIOS nel profilo corrente.");
     }
 
+    public async Task RefreshCppcAndCcdHotspotsAsync()
+    {
+        if (Interlocked.CompareExchange(ref _cppcRefreshInFlight, 1, 0) != 0) return;
+        try
+        {
+            var snap = await Task.Run(() => _smuBridge.ReadCppcAndCcdSnapshot());
+            if (!snap.IsLiveData) return;
+            ApplyCppcCcdSnapshot(snap);
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref _cppcRefreshInFlight, 0);
+        }
+    }
+
     public void RefreshCppcAndCcdHotspots()
     {
         var snap = _smuBridge.ReadCppcAndCcdSnapshot();
         if (!snap.IsLiveData) return;
+        ApplyCppcCcdSnapshot(snap);
+    }
 
+    private void ApplyCppcCcdSnapshot(CppcCcdTelemetrySnapshot snap)
+    {
         // Rank CPPC scores descending (Rank 1 = Gold Star ★, Rank 2 = Silver Star ☆)
         var ranked = snap.PerCoreCppcScore
             .OrderByDescending(kv => kv.Value)
@@ -567,6 +624,124 @@ public sealed partial class MainViewModel
             currentClockStretchPct: ProTelemetry.ClockStretchPercent);
         OnPropertyChanged(nameof(VfCurvePoints));
         VfCurveUpdated?.Invoke(this, _vfCurvePoints);
+    }
+
+    public void ApplyCurveShaperPreset(string presetName)
+    {
+        if (CurveShaperBands.Count < 5) return;
+        if (presetName == "Stock")
+        {
+            foreach (var b in CurveShaperBands) { b.LowTempMargin = 0; b.MedTempMargin = 0; b.HighTempMargin = 0; }
+            LastSmuActionBanner = "Zen 5 Curve Shaper impostato a Stock (0 su tutti i 15 punti).";
+        }
+        else if (presetName == "AntiIdle")
+        {
+            // Eliminate random Zen 5 idle/low-load reboots (+5/+3 on Min/Low) while undervolting Med/High/Max!
+            int[,] m = { { +5, +5, 0 }, { +3, 0, -5 }, { -10, -15, -15 }, { -10, -15, -20 }, { -5, -10, -15 } };
+            for (int i = 0; i < 5; i++) { CurveShaperBands[i].LowTempMargin = m[i, 0]; CurveShaperBands[i].MedTempMargin = m[i, 1]; CurveShaperBands[i].HighTempMargin = m[i, 2]; }
+            LastSmuActionBanner = "Zen 5 Curve Shaper: caricato preset '🛡 Anti-Idle Crash' (+5 Min/Low, -15/-20 High Gaming).";
+        }
+        else // GamingBoost
+        {
+            int[,] m = { { 0, 0, 0 }, { 0, -5, -5 }, { -15, -20, -20 }, { -15, -20, -25 }, { -10, -15, -20 } };
+            for (int i = 0; i < 5; i++) { CurveShaperBands[i].LowTempMargin = m[i, 0]; CurveShaperBands[i].MedTempMargin = m[i, 1]; CurveShaperBands[i].HighTempMargin = m[i, 2]; }
+            LastSmuActionBanner = "Zen 5 Curve Shaper: caricato preset '🎮 Gaming Max Boost' (spinge High/Max Freq per FPS massimi).";
+        }
+        // Force DataGrid refresh
+        var snap = CurveShaperBands.ToList();
+        CurveShaperBands.Clear();
+        foreach (var b in snap) CurveShaperBands.Add(b);
+        AppendLog($"[Zen 5 Curve Shaper] {LastSmuActionBanner}");
+    }
+
+    public X3dParkingHealthReport AuditX3dHealth()
+    {
+        var report = X3dAffinityOptimizerService.AuditHealth(Topology, PowerPlans);
+        X3dHealthSummary = report.Summary;
+        return report;
+    }
+
+    public int PinBackgroundAppsToCcd1Now()
+    {
+        int moved = X3dAffinityOptimizerService.PinBackgroundAppsToCcd1(Topology);
+        string msg = moved > 0
+            ? $"✓ X3D Affinity: spostati {moved} processi in background (Discord/OBS/Browser) su CCD1 → CCD0 (3D V-Cache) libero per i giochi!"
+            : (Topology.CcdCount >= 2
+                ? "Nessuna app background pesante rilevata da spostare su CCD1 in questo momento."
+                : "La tua CPU è Single-CCD: tutte le app condividono già l'unico CCD.");
+        X3dHealthSummary = msg;
+        LastSmuActionBanner = msg;
+        AppendLog($"[X3D Optimizer] {msg}");
+        return moved;
+    }
+
+    public ProfileBackupSummary ExportFullBackupZip(string destinationZipPath)
+    {
+        SaveCurrentProfile();
+        _profileService.SaveProfilesTable(ProfilesTable);
+        var res = ProfileBackupService.ExportBackupZip(_profileService.ProfilesDirectory, destinationZipPath);
+        BackupStatusText = res.Message;
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Backup] {res.Message}");
+        return res;
+    }
+
+    public ProfileBackupSummary ImportFullBackupZip(string sourceZipPath)
+    {
+        var res = ProfileBackupService.ImportBackupZip(sourceZipPath, _profileService.ProfilesDirectory);
+        BackupStatusText = res.Message;
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[Backup] {res.Message}");
+        if (res.Success)
+        {
+            // Reload restored _settings.json BEFORE setting SelectedProfile (whose setter persists _appSettings!)
+            var restoredSettings = _settingsService.Load();
+            _appSettings.LastActiveProfileName = restoredSettings.LastActiveProfileName;
+            _appSettings.LastActiveMode = restoredSettings.LastActiveMode;
+            _appSettings.AutoApplyOnStartup = restoredSettings.AutoApplyOnStartup;
+            _appSettings.StartMinimizedOnStartup = restoredSettings.StartMinimizedOnStartup;
+            _appSettings.HybridOcAutoStart = restoredSettings.HybridOcAutoStart;
+            _appSettings.CloudFleetOptIn = restoredSettings.CloudFleetOptIn;
+            _appSettings.IpcClockStretchGuardEnabled = restoredSettings.IpcClockStretchGuardEnabled;
+            _appSettings.AppAwareSwitcherEnabled = restoredSettings.AppAwareSwitcherEnabled;
+            _appSettings.X3dSmartParkingEnabled = restoredSettings.X3dSmartParkingEnabled;
+            _appSettings.GamingOverlayEnabled = restoredSettings.GamingOverlayEnabled;
+            _appSettings.AutoCheckUpdatesOnStartup = restoredSettings.AutoCheckUpdatesOnStartup;
+            _appSettings.GameCrashGuardEnabled = restoredSettings.GameCrashGuardEnabled;
+            _appSettings.AutoWatchdogTelemetryEnabled = restoredSettings.AutoWatchdogTelemetryEnabled;
+            _appSettings.MinimizeToTray = restoredSettings.MinimizeToTray;
+            _appSettings.GlobalHotkeysEnabled = restoredSettings.GlobalHotkeysEnabled;
+            _appSettings.SyncGpuProfileWithGame = restoredSettings.SyncGpuProfileWithGame;
+            _appSettings.Am5McrEnabled = restoredSettings.Am5McrEnabled;
+            _appSettings.Am5PdmEnabled = restoredSettings.Am5PdmEnabled;
+            _appSettings.HudSettings = restoredSettings.HudSettings ?? new HudOverlaySettings();
+            _appSettings.CustomAppRules = restoredSettings.CustomAppRules ?? new List<AppProfileRule>();
+
+            var reloaded = _profileService.LoadAllProfiles(Topology.PhysicalCores, Safety);
+            Profiles.Clear();
+            foreach (var p in reloaded) Profiles.Add(p);
+            SelectedProfile = Profiles.FirstOrDefault(p => p.Name.Equals(_appSettings.LastActiveProfileName, StringComparison.OrdinalIgnoreCase))
+                              ?? Profiles.FirstOrDefault();
+            InitializeProfilesTable();
+            RefreshAutoTunerProfileCards();
+
+            foreach (string prop in new[]
+            {
+                nameof(MinimizeToTray), nameof(GlobalHotkeysEnabled), nameof(SyncGpuProfileWithGame),
+                nameof(AppAwareSwitcherEnabled), nameof(X3dSmartParkingEnabled), nameof(GamingOverlayEnabled),
+                nameof(GameCrashGuardEnabled), nameof(AutoWatchdogTelemetryEnabled), nameof(Am5McrEnabled), nameof(Am5PdmEnabled),
+                nameof(Am5NitroAdvice), nameof(HudPositionSetting), nameof(HudVerticalLayout), nameof(HudOpacityPercent),
+                nameof(HudFontSize), nameof(HudShowProfile), nameof(HudShowCpuClock), nameof(HudShowCpuLoad), nameof(HudShowCpuTemp),
+                nameof(HudShowVdroop), nameof(HudShowCpuPower), nameof(HudShowLimiter), nameof(HudShowGpuClockVram),
+                nameof(HudShowGpuTemp), nameof(HudShowGpuPowerFan), nameof(HudShowFrametime)
+            })
+            {
+                OnPropertyChanged(prop);
+            }
+            HudSettingsUpdated?.Invoke(this, HudSettings);
+            GlobalHotkeysChanged?.Invoke(this, GlobalHotkeysEnabled);
+        }
+        return res;
     }
 
     public SmuApplyResult ApplyCurveShaperLive()
@@ -749,7 +924,7 @@ public sealed partial class MainViewModel
 
         if (_smuBridge.LiveSmuWriteReady && (_enthusiastTickCounter % 3 == 0))
         {
-            RefreshCppcAndCcdHotspots();
+            _ = RefreshCppcAndCcdHotspotsAsync();
         }
 
         if (AppAwareSwitcherEnabled && _appAwareService != null && (_enthusiastTickCounter % 2 == 0) &&
@@ -773,6 +948,16 @@ public sealed partial class MainViewModel
                     {
                         ActivateProfileTableRow(row);
                     }
+                    // Coordinated CPU + GPU Game Auto-Switch!
+                    if (swEvent.IsGameDetected && SyncGpuProfileWithGame && IsRadeonGpuSupported && _radeonBridge != null)
+                    {
+                        var gpuRes = _radeonBridge.ApplyProfileLive(RadeonProfile);
+                        AppendLog($"[App-Aware GPU Sync] Applicato profilo Radeon per '{swEvent.ActiveAppName}': {gpuRes.Message}");
+                    }
+                    if (swEvent.IsGameDetected && X3dSmartParkingEnabled && IsDualCcdX3d)
+                    {
+                        X3dAffinityOptimizerService.PinBackgroundAppsToCcd1(Topology);
+                    }
                 }
             }
         }
@@ -781,6 +966,8 @@ public sealed partial class MainViewModel
         {
             string activeRowName = ProfilesTable.FirstOrDefault(r => r.IsActive)?.Name ?? ActiveProfileDisplay;
             bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
+            var ft = HudSettings.ShowFrametime ? _frametimeMonitor.Sample() : new FrametimeSnapshot { IsLive = false };
+            string ftHex = ft.StutterPercent >= 8.0 ? "#E05D66" : (ft.StutterPercent >= 2.5 ? "#E5A93C" : "#43C481");
             GamingOverlayTelemetryUpdated?.Invoke(this, new HudTelemetrySnapshot
             {
                 Profile = activeRowName,
@@ -795,7 +982,9 @@ public sealed partial class MainViewModel
                 HasGpuData = hasGpu,
                 GpuClockVram = hasGpu ? $"{RadeonTelemetry.CoreClockMHz} / {RadeonTelemetry.MemoryClockMHz} MHz" : "N/D",
                 GpuTemp = hasGpu ? $"{RadeonTelemetry.EdgeTempC:F0}° / {RadeonTelemetry.HotspotTempC:F0}°C" : "N/D",
-                GpuPowerFan = hasGpu ? $"{RadeonTelemetry.BoardPowerWatts:F0}W • {RadeonTelemetry.FanRpm} RPM" : "N/D"
+                GpuPowerFan = hasGpu ? $"{RadeonTelemetry.BoardPowerWatts:F0}W • {RadeonTelemetry.FanRpm} RPM" : "N/D",
+                FrametimeText = ft.IsLive ? $"{ft.AverageFps:F0} FPS (1%L {ft.OnePercentLowFps:F0} • {ft.StatusBadge})" : "-",
+                FrametimeHex = ftHex
             });
         }
 

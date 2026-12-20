@@ -155,7 +155,7 @@ public sealed class GameCrashGuardService
     }
 
     /// <summary>
-    /// Polls for any NEW real-game CPU WHEA 18/19 error and returns the failing core index to heal (+4 CO backoff).
+    /// Polls for any NEW real-game CPU WHEA 18/19 error and returns the failing core index (or -1 if unmapped/global) to heal.
     /// </summary>
     public int? PollNewCpuWheaCore(WheaMonitorService wheaService, CpuTopologyInfo topology)
     {
@@ -171,6 +171,7 @@ public sealed class GameCrashGuardService
 
         _lastCpuHealUtc = now;
         TotalCpuAutoHeals++;
-        return hit.MappedPhysicalCore ?? 0;
+        // Never falsely blame Core #0 when WHEA has no APIC ID (e.g. PCIe/memory/Northbridge WHEA): return -1 for global handling!
+        return hit.MappedPhysicalCore ?? -1;
     }
 }

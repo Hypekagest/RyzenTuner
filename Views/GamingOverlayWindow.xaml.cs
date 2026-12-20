@@ -108,6 +108,7 @@ public partial class GamingOverlayWindow : Window
         TxtGpuClockVram.FontSize = fs;
         TxtGpuTemp.FontSize = fs;
         TxtGpuPowerFan.FontSize = fs;
+        TxtFrametime.FontSize = fs;
         TxtLimiter.FontSize = Math.Max(9.5, fs - 0.5);
 
         // Visibility toggles
@@ -120,6 +121,7 @@ public partial class GamingOverlayWindow : Window
         PillGpuClock.Visibility = _settings.ShowGpuClockVram ? Visibility.Visible : Visibility.Collapsed;
         PillGpuTemp.Visibility = _settings.ShowGpuTemp ? Visibility.Visible : Visibility.Collapsed;
         PillGpuPower.Visibility = _settings.ShowGpuPowerFan ? Visibility.Visible : Visibility.Collapsed;
+        PillFrametime.Visibility = _settings.ShowFrametime ? Visibility.Visible : Visibility.Collapsed;
         LimiterBadge.Visibility = _settings.ShowLimiter ? Visibility.Visible : Visibility.Collapsed;
 
         UpdateLayout();
@@ -175,16 +177,19 @@ public partial class GamingOverlayWindow : Window
         TxtGpuClockVram.Text = snap.GpuClockVram;
         TxtGpuTemp.Text = snap.GpuTemp;
         TxtGpuPowerFan.Text = snap.GpuPowerFan;
+        TxtFrametime.Text = snap.FrametimeText;
 
         // Auto-hide GPU pills if user has no supported AMD Radeon GPU telemetry
         PillGpuClock.Visibility = (_settings.ShowGpuClockVram && snap.HasGpuData) ? Visibility.Visible : Visibility.Collapsed;
         PillGpuTemp.Visibility = (_settings.ShowGpuTemp && snap.HasGpuData) ? Visibility.Visible : Visibility.Collapsed;
         PillGpuPower.Visibility = (_settings.ShowGpuPowerFan && snap.HasGpuData) ? Visibility.Visible : Visibility.Collapsed;
+        PillFrametime.Visibility = (_settings.ShowFrametime && !string.IsNullOrEmpty(snap.FrametimeText) && snap.FrametimeText != "-") ? Visibility.Visible : Visibility.Collapsed;
 
         try
         {
             TxtVdroop.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(snap.VdroopHex));
             TxtLimiter.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(snap.LimiterHex));
+            TxtFrametime.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(snap.FrametimeHex));
         }
         catch { }
 

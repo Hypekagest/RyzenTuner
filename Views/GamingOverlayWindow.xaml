@@ -65,6 +65,11 @@
                 <TextBlock x:Name="TxtGpuPowerFan" Text="245W • 1600 RPM" Foreground="#C8CFD8" FontSize="11.5" VerticalAlignment="Center" />
             </StackPanel>
 
+            <StackPanel x:Name="PillFrametime" Orientation="Horizontal" Margin="0,0,10,0">
+                <TextBlock Text="FT " Foreground="#56C2D6" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtFrametime" Text="60 FPS (1%L 59)" Foreground="#43C481" FontSize="11.5" VerticalAlignment="Center" />
+            </StackPanel>
+
             <Border x:Name="LimiterBadge" Background="#1B2B23" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
                 <TextBlock x:Name="TxtLimiter" Text="LIBERO" Foreground="#43C481" FontSize="10.5" />
             </Border>

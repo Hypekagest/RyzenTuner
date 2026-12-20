@@ -108,16 +108,18 @@ public sealed partial class MainViewModel
         try
         {
             var progress = new Progress<double>(pct => UpdateDownloadProgress = pct);
+            var statusProgress = new Progress<string>(status => UpdateStatusText = status);
             var (ready, msg) = await _autoUpdateService.DownloadAndLaunchSelfUpdateAsync(
                 _latestUpdateResult,
                 progress,
-                status => UpdateStatusText = status);
+                status => ((IProgress<string>)statusProgress).Report(status));
 
             UpdateStatusText = msg;
             AppendLog($"[Auto-Updater] {msg}");
 
             if (ready)
             {
+                MarkWatchdogCleanExit();
                 RestartForUpdateRequested?.Invoke(this, EventArgs.Empty);
             }
             return (ready, msg);

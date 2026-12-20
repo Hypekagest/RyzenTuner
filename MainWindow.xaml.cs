@@ -17,6 +17,9 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
     private GamingOverlayWindow? _gamingOverlay;
+    private readonly Services.SystemTrayService _trayService = new();
+    private readonly Services.GlobalHotkeyService _hotkeyService = new();
+    private bool _allowTrueExit;
     private int _draggedFanPointIndex = -1;
 
     [DllImport("dwmapi.dll")]
@@ -25,7 +28,11 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        SourceInitialized += (_, _) => ApplyDarkWindowFrame();
+        SourceInitialized += (_, _) =>
+        {
+            ApplyDarkWindowFrame();
+            InitializeTrayAndHotkeys();
+        };
         StateChanged += (_, _) => UpdateWindowChromeState();
         UpdateWindowChromeState();
 
@@ -44,7 +51,8 @@ public partial class MainWindow : Window
         _vm.GamingOverlayToggled += (_, enabled) => Dispatcher.BeginInvoke(() => ToggleGamingOverlay(enabled));
         _vm.HudSettingsUpdated += (_, cfg) => Dispatcher.BeginInvoke(() => _gamingOverlay?.ApplySettings(cfg));
         _vm.GamingOverlayTelemetryUpdated += (_, hud) => Dispatcher.BeginInvoke(() => _gamingOverlay?.UpdateTelemetry(hud));
-        _vm.RestartForUpdateRequested += (_, _) => Dispatcher.BeginInvoke(() => Application.Current.Shutdown());
+        _vm.GlobalHotkeysChanged += (_, enabled) => Dispatcher.BeginInvoke(() => _hotkeyService.Attach(this, enabled));
+        _vm.RestartForUpdateRequested += (_, _) => Dispatcher.BeginInvoke(() => { _allowTrueExit = true; Application.Current.Shutdown(); });
 
         ClockChart.AddSample(_vm.AverageClockMHz, _vm.PeakClockMHz);
         LoadChart.AddSample(_vm.AverageLoadPercent);
@@ -120,11 +128,47 @@ public partial class MainWindow : Window
             }
         };
 
+        if (Application.Current != null)
+        {
+            Application.Current.SessionEnding += (_, _) => _allowTrueExit = true;
+        }
+
+        Closing += (_, args) =>
+        {
+            if (!_allowTrueExit && _vm.MinimizeToTray && _trayService.IsAttached)
+            {
+                args.Cancel = true;
+                Hide();
+            }
+        };
+
         Closed += (_, _) =>
         {
+            try { _hotkeyService.Dispose(); } catch { }
+            try { _trayService.Dispose(); } catch { }
             try { _gamingOverlay?.Close(); } catch { }
             _vm.Dispose();
         };
+    }
+
+    private void InitializeTrayAndHotkeys()
+    {
+        _trayService.RestoreRequested += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        });
+        _trayService.ToggleHudRequested += (_, _) => Dispatcher.BeginInvoke(() => _vm.GamingOverlayEnabled = !_vm.GamingOverlayEnabled);
+        _trayService.SwitchPbo2Requested += (_, _) => Dispatcher.BeginInvoke(() => { _vm.ActiveMode = OperatingMode.Pbo2CurveOptimizer; _vm.ApplyActiveModeToSmu(); });
+        _trayService.SwitchHybridRequested += (_, _) => Dispatcher.BeginInvoke(() => { _vm.HybridOcEnabled = true; });
+        _trayService.RevertStockRequested += (_, _) => Dispatcher.BeginInvoke(() => { _vm.RevertToSafeStock(); });
+        _trayService.ExitRequested += (_, _) => Dispatcher.BeginInvoke(() => { _allowTrueExit = true; Close(); });
+        _trayService.Attach(this);
+
+        _hotkeyService.ToggleHudPressed += (_, _) => Dispatcher.BeginInvoke(() => _vm.GamingOverlayEnabled = !_vm.GamingOverlayEnabled);
+        _hotkeyService.EmergencyStockPressed += (_, _) => Dispatcher.BeginInvoke(() => _vm.RevertToSafeStock());
+        _hotkeyService.Attach(this, _vm.GlobalHotkeysEnabled);
     }
 
     private void ApplyDarkWindowFrame()
@@ -201,6 +245,11 @@ public partial class MainWindow : Window
 
     private void WindowClose_Click(object sender, RoutedEventArgs e)
     {
+        if (_vm.MinimizeToTray && _trayService.IsAttached && !_allowTrueExit)
+        {
+            Hide();
+            return;
+        }
         SystemCommands.CloseWindow(this);
     }
 
@@ -1138,6 +1187,44 @@ public partial class MainWindow : Window
         MessageBox.Show(res.Message, "iGPU Radeon Tuner", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 
+    private void CurveShaperPresetStock_Click(object sender, RoutedEventArgs e) => _vm.ApplyCurveShaperPreset("Stock");
+    private void CurveShaperPresetAntiIdle_Click(object sender, RoutedEventArgs e) => _vm.ApplyCurveShaperPreset("AntiIdle");
+    private void CurveShaperPresetGaming_Click(object sender, RoutedEventArgs e) => _vm.ApplyCurveShaperPreset("GamingBoost");
+    private void AuditX3dHealth_Click(object sender, RoutedEventArgs e) => _vm.AuditX3dHealth();
+    private void PinBgAppsCcd1_Click(object sender, RoutedEventArgs e) => _vm.PinBackgroundAppsToCcd1Now();
+    private void ApplyRecommendedTrefi_Click(object sender, RoutedEventArgs e) => _vm.ApplyRecommendedTrefiToEditor();
+
+    private void ExportFullBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new SaveFileDialog
+        {
+            Title = "Esporta Backup Completo RyzenTuner",
+            Filter = "Archivio Backup RyzenTuner (*.zip)|*.zip",
+            FileName = $"RyzenTuner_Backup_{DateTime.Now:yyyyMMdd_HHmm}.zip"
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            var res = _vm.ExportFullBackupZip(dlg.FileName);
+            MessageBox.Show(res.Message, "RyzenTuner — Backup Completo", MessageBoxButton.OK,
+                res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+    }
+
+    private void ImportFullBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Ripristina Backup Completo RyzenTuner",
+            Filter = "Archivio Backup RyzenTuner (*.zip)|*.zip"
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            var res = _vm.ImportFullBackupZip(dlg.FileName);
+            MessageBox.Show(res.Message, "RyzenTuner — Ripristino Backup", MessageBoxButton.OK,
+                res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+    }
+
     // =========================================================================
     // v5.1.0 — DRAM OC LAB, AMD RADEON GPU LAB & HTML GUIDE HANDLERS
     // =========================================================================
@@ -1148,7 +1235,7 @@ public partial class MainWindow : Window
         {
             System.IO.Path.Combine(AppContext.BaseDirectory, "GUIDA_COMPLETA.html"),
             System.IO.Path.Combine(AppContext.BaseDirectory, "..", "GUIDA_COMPLETA.html"),
-            @"f:\src\RyzenTuner\GUIDA_COMPLETA.html"
+            System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "GUIDA_COMPLETA.html")
         };
         string? htmlPath = candidates.FirstOrDefault(File.Exists);
         if (htmlPath != null)

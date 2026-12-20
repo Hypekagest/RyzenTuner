@@ -18,8 +18,9 @@ public sealed class DiagnosticOptions
     public int MinCoLimit { get; set; } = -30;
     public int MaxCoLimit { get; set; } = 10;
 
-    // Multi-pass & External Stress Runner (e.g., y-cruncher / Prime95)
+    // Multi-pass, CoreCycler 24/7 mode & External Stress Runner (e.g., y-cruncher / Prime95)
     public int Passes { get; set; } = 1;
+    public bool CoreCycler247Mode { get; set; } = false;
     public bool AutoApplyCoBetweenPasses { get; set; } = false;
     public bool UseExternalStressTool { get; set; } = false;
     public string ExternalExecutablePath { get; set; } = string.Empty;
@@ -73,16 +74,17 @@ public sealed class PerCoreStressEngine
         CpuTopologyInfo topology,
         IReadOnlyList<CoreTelemetry> targetCores,
         DiagnosticOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<CoreTestResult, Task>? onCoreCompletedAsync = null)
     {
         var allResults = new List<CoreTestResult>();
-        int totalPasses = Math.Clamp(options.Passes, 1, 10);
+        int totalPasses = Math.Clamp(options.Passes, 1, 24);
         int totalSteps = targetCores.Count * totalPasses;
         int completedSteps = 0;
 
         string modeLabel = options.UseExternalStressTool
             ? $"Tool Esterno ({System.IO.Path.GetFileName(options.ExternalExecutablePath)})"
-            : options.WorkloadMode.ToString();
+            : (options.CoreCycler247Mode ? $"CoreCycler 24/7 ({options.WorkloadMode} ↔ DCFR Idle)" : options.WorkloadMode.ToString());
 
         Log($"Avvio diagnostica per-core ({targetCores.Count} core × {totalPasses} cicli, {options.SecondsPerCore}s/core, modalità: {modeLabel}).");
 
@@ -93,6 +95,26 @@ public sealed class PerCoreStressEngine
                 Log($"--- Ciclo {pass}/{totalPasses} ---");
             }
 
+            // In CoreCycler 24/7 mode, alternate odd/even passes between main workload and Idle/C-State DCFR transients
+            var passOptions = options;
+            if (options.CoreCycler247Mode && !options.UseExternalStressTool && (pass % 2 == 0))
+            {
+                passOptions = new DiagnosticOptions
+                {
+                    SecondsPerCore = options.SecondsPerCore,
+                    WorkloadMode = WorkloadMode.IdleTransientDcfr,
+                    UseBothSmtThreads = false, // 1T idle C-state spikes catch idle WHEA-18 much better
+                    StopOnFirstError = options.StopOnFirstError,
+                    CoStepBackOnFailure = options.CoStepBackOnFailure,
+                    CoStepAggressiveOnPass = options.CoStepAggressiveOnPass,
+                    MinCoLimit = options.MinCoLimit,
+                    MaxCoLimit = options.MaxCoLimit,
+                    Passes = options.Passes,
+                    CoreCycler247Mode = true,
+                    AutoApplyCoBetweenPasses = options.AutoApplyCoBetweenPasses
+                };
+            }
+
             foreach (var core in targetCores)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -100,7 +122,7 @@ public sealed class PerCoreStressEngine
                 DateTime coreStartUtc = DateTime.UtcNow;
                 var sw = Stopwatch.StartNew();
 
-                var logicalIds = options.UseBothSmtThreads
+                var logicalIds = passOptions.UseBothSmtThreads
                     ? core.LogicalIndices
                     : core.LogicalIndices.Take(1).ToList();
 
@@ -111,12 +133,16 @@ public sealed class PerCoreStressEngine
 
                 Log($"[Ciclo {pass} | Core #{core.CoreIndex}] Avvio test sui thread logici [{string.Join(", ", logicalIds)}]...");
 
-                CoreTestResult result = options.UseExternalStressTool && !string.IsNullOrWhiteSpace(options.ExternalExecutablePath)
-                    ? await RunExternalToolOnCoreAsync(topology, core, logicalIds, options, pass, totalPasses, completedSteps, totalSteps, coreStartUtc, sw, cancellationToken)
-                    : await RunBuiltInWorkloadOnCoreAsync(topology, core, logicalIds, options, pass, totalPasses, completedSteps, totalSteps, coreStartUtc, sw, cancellationToken);
+                CoreTestResult result = passOptions.UseExternalStressTool && !string.IsNullOrWhiteSpace(passOptions.ExternalExecutablePath)
+                    ? await RunExternalToolOnCoreAsync(topology, core, logicalIds, passOptions, pass, totalPasses, completedSteps, totalSteps, coreStartUtc, sw, cancellationToken)
+                    : await RunBuiltInWorkloadOnCoreAsync(topology, core, logicalIds, passOptions, pass, totalPasses, completedSteps, totalSteps, coreStartUtc, sw, cancellationToken);
 
                 allResults.Add(result);
                 completedSteps++;
+                if (onCoreCompletedAsync != null)
+                {
+                    await onCoreCompletedAsync(result);
+                }
                 CoreCompleted?.Invoke(this, result);
                 Log($"[Core #{core.CoreIndex}] {result.Message}");
 
@@ -146,7 +172,7 @@ public sealed class PerCoreStressEngine
         CancellationToken cancellationToken)
     {
         using var coreCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        bool computationMismatch = false;
+        int mismatchFlag = 0;
         long totalIterations = 0;
         var workerTasks = new List<Task>();
 
@@ -169,7 +195,7 @@ public sealed class PerCoreStressEngine
                     Interlocked.Add(ref totalIterations, iterations);
                     if (!ok)
                     {
-                        computationMismatch = true;
+                        Interlocked.Exchange(ref mismatchFlag, 1);
                     }
                 }
                 finally
@@ -185,39 +211,45 @@ public sealed class PerCoreStressEngine
         var detectedWhea = new List<WheaEventEntry>();
         int durationMs = Math.Max(1000, options.SecondsPerCore * 1000);
 
-        while (sw.ElapsedMilliseconds < durationMs && !cancellationToken.IsCancellationRequested)
+        try
         {
-            await Task.Delay(500, cancellationToken);
-
-            double pct = Math.Min(100.0, (sw.ElapsedMilliseconds / (double)durationMs) * 100.0);
-            ProgressChanged?.Invoke(this, new DiagnosticProgressEventArgs
+            while (sw.ElapsedMilliseconds < durationMs && !cancellationToken.IsCancellationRequested)
             {
-                CurrentCoreIndex = core.CoreIndex,
-                CompletedCores = completedSteps,
-                TotalCores = totalSteps,
-                CoreProgressPercent = pct,
-                StatusText = $"Ciclo {pass}/{totalPasses} • Test Core #{core.CoreIndex} ({options.WorkloadMode}) - {sw.Elapsed.TotalSeconds:F0}/{options.SecondsPerCore}s"
-            });
+                await Task.Delay(500, cancellationToken);
 
-            var recentWhea = _wheaMonitor.QueryRecentWheaEvents(topology, coreStartUtc.AddSeconds(-1), 10);
-            if (recentWhea.Count > 0)
-            {
-                detectedWhea = recentWhea;
-                Log($"[Core #{core.CoreIndex}] Rilevati {recentWhea.Count} eventi WHEA durante il test!");
-                break;
-            }
+                double pct = Math.Min(100.0, (sw.ElapsedMilliseconds / (double)durationMs) * 100.0);
+                ProgressChanged?.Invoke(this, new DiagnosticProgressEventArgs
+                {
+                    CurrentCoreIndex = core.CoreIndex,
+                    CompletedCores = completedSteps,
+                    TotalCores = totalSteps,
+                    CoreProgressPercent = pct,
+                    StatusText = $"Ciclo {pass}/{totalPasses} • Test Core #{core.CoreIndex} ({options.WorkloadMode}) - {sw.Elapsed.TotalSeconds:F0}/{options.SecondsPerCore}s"
+                });
 
-            if (computationMismatch)
-            {
-                Log($"[Core #{core.CoreIndex}] Errore di calcolo rilevato dal worker (checksum mismatch)!");
-                break;
+                var recentWhea = _wheaMonitor.QueryRecentWheaEvents(topology, coreStartUtc.AddSeconds(-1), 10);
+                if (recentWhea.Count > 0)
+                {
+                    detectedWhea = recentWhea;
+                    Log($"[Core #{core.CoreIndex}] Rilevati {recentWhea.Count} eventi WHEA durante il test!");
+                    break;
+                }
+
+                if (Volatile.Read(ref mismatchFlag) != 0)
+                {
+                    Log($"[Core #{core.CoreIndex}] Errore di calcolo rilevato dal worker (checksum mismatch)!");
+                    break;
+                }
             }
         }
-
-        coreCts.Cancel();
-        try { await Task.WhenAll(workerTasks); } catch (OperationCanceledException) { }
+        finally
+        {
+            coreCts.Cancel();
+            try { await Task.WhenAll(workerTasks); } catch { }
+        }
 
         sw.Stop();
+        bool computationMismatch = Volatile.Read(ref mismatchFlag) != 0;
         bool passed = !computationMismatch && detectedWhea.Count == 0 && !cancellationToken.IsCancellationRequested;
         string message = passed
             ? $"Superato ({totalIterations:N0} cicli, 0 errori WHEA)"
@@ -284,11 +316,32 @@ public sealed class PerCoreStressEngine
         };
 
         var detectedWhea = new List<WheaEventEntry>();
-        bool processError = false;
+        int externalErrorFlag = 0;
         string errorDetail = string.Empty;
 
         using var proc = new Process { StartInfo = psi };
+        // Drain stdout & stderr asynchronously so >4KB output from y-cruncher / Prime95 NEVER deadlocks the pipe,
+        // and detect live computation errors (CoreCycler-style)!
+        void InspectExternalLine(string? line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return;
+            string upper = line.ToUpperInvariant();
+            if (upper.Contains("FATAL ERROR") || upper.Contains("ROUNDING WAS") ||
+                upper.Contains("HARDWARE FAILURE") || upper.Contains("COEFFICIENT TOO LARGE") ||
+                upper.Contains("MISMATCH") || upper.Contains("SUMOUT ERROR"))
+            {
+                if (Interlocked.Exchange(ref externalErrorFlag, 1) == 0)
+                {
+                    errorDetail = line.Trim();
+                }
+            }
+        }
+        proc.OutputDataReceived += (_, e) => InspectExternalLine(e.Data);
+        proc.ErrorDataReceived += (_, e) => InspectExternalLine(e.Data);
+
         proc.Start();
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
         try
         {
             proc.ProcessorAffinity = new IntPtr(unchecked((long)maskValue));
@@ -314,6 +367,12 @@ public sealed class PerCoreStressEngine
                     StatusText = $"Ciclo {pass}/{totalPasses} • Core #{core.CoreIndex} ({System.IO.Path.GetFileName(options.ExternalExecutablePath)}) - {sw.Elapsed.TotalSeconds:F0}/{options.SecondsPerCore}s"
                 });
 
+                if (Volatile.Read(ref externalErrorFlag) != 0)
+                {
+                    Log($"[Core #{core.CoreIndex}] Errore rilevato in output tool esterno: {errorDetail}");
+                    break;
+                }
+
                 var recentWhea = _wheaMonitor.QueryRecentWheaEvents(topology, coreStartUtc.AddSeconds(-1), 10);
                 if (recentWhea.Count > 0)
                 {
@@ -322,9 +381,9 @@ public sealed class PerCoreStressEngine
                 }
             }
 
-            if (proc.HasExited && proc.ExitCode != 0)
+            if (proc.HasExited && proc.ExitCode != 0 && Volatile.Read(ref externalErrorFlag) == 0)
             {
-                processError = true;
+                Interlocked.Exchange(ref externalErrorFlag, 1);
                 errorDetail = $"ExitCode={proc.ExitCode}";
             }
         }
@@ -338,6 +397,7 @@ public sealed class PerCoreStressEngine
         }
 
         sw.Stop();
+        bool processError = Volatile.Read(ref externalErrorFlag) != 0;
         bool passed = !processError && detectedWhea.Count == 0 && !cancellationToken.IsCancellationRequested;
         string message = passed
             ? $"Tool esterno superato ({sw.Elapsed.TotalSeconds:F0}s, 0 errori WHEA)"

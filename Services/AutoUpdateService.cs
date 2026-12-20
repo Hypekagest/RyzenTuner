@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -21,6 +22,7 @@ public sealed class UpdateCheckResult
     public string DownloadUrl { get; init; } = string.Empty;
     public string AssetFileName { get; init; } = string.Empty;
     public long AssetSizeBytes { get; init; }
+    public string ChecksumsUrl { get; init; } = string.Empty;
     public string StatusMessage { get; init; } = string.Empty;
 }
 
@@ -41,7 +43,7 @@ public sealed class AutoUpdateService
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-AutoUpdater/5.1.19");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"RyzenTuner-AutoUpdater/{GetCurrentAppVersion()}");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -51,7 +53,7 @@ public sealed class AutoUpdateService
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         if (ver != null && ver.Major > 0)
             return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
-        return "5.1.19";
+        return "5.1.20";
     }
 
     public static Version ParseVersion(string raw)
@@ -84,6 +86,7 @@ public sealed class AutoUpdateService
             string dlUrl = string.Empty;
             string assetName = string.Empty;
             long assetSize = 0;
+            string checksumsUrl = string.Empty;
 
             if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
             {
@@ -93,13 +96,20 @@ public sealed class AutoUpdateService
                     string aUrl = a.TryGetProperty("browser_download_url", out var au) ? (au.GetString() ?? string.Empty) : string.Empty;
                     long aSize = a.TryGetProperty("size", out var asz) && asz.TryGetInt64(out long sz) ? sz : 0;
 
-                    if (aName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                    if (aName.Equals("checksums.txt", StringComparison.OrdinalIgnoreCase) &&
                         aUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                     {
-                        dlUrl = aUrl;
-                        assetName = aName;
-                        assetSize = aSize;
-                        if (aName.Contains("win-x64", StringComparison.OrdinalIgnoreCase)) break;
+                        checksumsUrl = aUrl;
+                    }
+                    else if (aName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                             aUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.IsNullOrEmpty(dlUrl) || aName.Contains("win-x64", StringComparison.OrdinalIgnoreCase))
+                        {
+                            dlUrl = aUrl;
+                            assetName = aName;
+                            assetSize = aSize;
+                        }
                     }
                 }
             }
@@ -125,6 +135,7 @@ public sealed class AutoUpdateService
                 DownloadUrl = dlUrl,
                 AssetFileName = assetName,
                 AssetSizeBytes = assetSize,
+                ChecksumsUrl = checksumsUrl,
                 StatusMessage = newer
                     ? (!string.IsNullOrWhiteSpace(dlUrl)
                         ? $"🚀 Nuovo aggiornamento disponibile: v{latestClean} (installata: v{currentVersion})!"
@@ -193,40 +204,100 @@ public sealed class AutoUpdateService
         }
     }
 
-    public static string BuildApplyUpdateScript(int parentPid, string stagingDir, string targetInstallDir, string exeName = "RyzenTuner.exe", string newVersion = "")
+    public static string ComputeFileSha256(string filePath)
     {
-        string safeStage = stagingDir.Replace("'", "''");
+        using var fs = File.OpenRead(filePath);
+        byte[] hash = SHA256.HashData(fs);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    public static bool VerifySha256AgainstManifest(string filePath, string assetFileName, string checksumsManifestContent, out string computedHash, out string? expectedHash)
+    {
+        computedHash = ComputeFileSha256(filePath);
+        expectedHash = null;
+        if (string.IsNullOrWhiteSpace(checksumsManifestContent)) return false;
+
+        foreach (string rawLine in checksumsManifestContent.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = rawLine.Trim();
+            if (line.Length < 65 || line.StartsWith("#")) continue;
+            var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
+            {
+                string h = parts[0].Trim().ToLowerInvariant();
+                string f = parts[^1].Trim().TrimStart('*');
+                if (f.Equals(assetFileName, StringComparison.OrdinalIgnoreCase) && h.Length == 64)
+                {
+                    expectedHash = h;
+                    return string.Equals(computedHash, expectedHash, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+        }
+        return false;
+    }
+
+    public static string BuildApplyUpdateScript(
+        int parentPid,
+        string payloadDir,
+        string targetInstallDir,
+        string exeName = "RyzenTuner.exe",
+        string newVersion = "",
+        string cleanupRootDir = "",
+        string cleanupZipPath = "")
+    {
+        string safePayload = payloadDir.Replace("'", "''");
         string safeTarget = targetInstallDir.TrimEnd('\\').Replace("'", "''");
         string safeExe = exeName.Replace("'", "''");
         string safeVer = (newVersion ?? string.Empty).Replace("'", "''");
+        string safeCleanupStage = (string.IsNullOrWhiteSpace(cleanupRootDir) ? payloadDir : cleanupRootDir).Replace("'", "''");
+        string safeCleanupZip = (cleanupZipPath ?? string.Empty).Replace("'", "''");
 
         var sb = new StringBuilder();
-        sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
         sb.AppendLine($"$parentPid = {parentPid}");
-        sb.AppendLine($"$stage = '{safeStage}'");
+        sb.AppendLine($"$payload = '{safePayload}'");
         sb.AppendLine($"$target = '{safeTarget}'");
+        sb.AppendLine($"$cleanupStage = '{safeCleanupStage}'");
+        sb.AppendLine($"$cleanupZip = '{safeCleanupZip}'");
+        sb.AppendLine("$logPath = Join-Path (Split-Path $cleanupStage -Parent) 'update_error.log'");
         sb.AppendLine("$deadline = (Get-Date).AddSeconds(20)");
         sb.AppendLine("while ((Get-Date) -lt $deadline) {");
-        sb.AppendLine("    if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }");
+        sb.AppendLine("    $mainAlive = Get-Process -Id $parentPid -ErrorAction SilentlyContinue");
+        sb.AppendLine("    $smuAlive = Get-Process -Name 'RyzenTuner.SmuHost' -ErrorAction SilentlyContinue");
+        sb.AppendLine("    if (-not $mainAlive -and -not $smuAlive) { break }");
+        sb.AppendLine("    if (-not $mainAlive -and $smuAlive) { $smuAlive | Stop-Process -Force -ErrorAction SilentlyContinue }");
         sb.AppendLine("    Start-Sleep -Milliseconds 300");
         sb.AppendLine("}");
         sb.AppendLine("Start-Sleep -Milliseconds 400");
-        sb.AppendLine("if (Test-Path $stage) {");
-        sb.AppendLine("    Get-ChildItem -Path $stage -Force | ForEach-Object {");
-        sb.AppendLine("        $dest = Join-Path $target $_.Name");
-        sb.AppendLine("        if ($_.PSIsContainer) {");
-        sb.AppendLine("            Copy-Item -Path $_.FullName -Destination $target -Recurse -Force");
-        sb.AppendLine("        } else {");
-        sb.AppendLine("            Copy-Item -Path $_.FullName -Destination $dest -Force");
+        sb.AppendLine("$copiedOk = $false");
+        sb.AppendLine("for ($try = 1; $try -le 3; $try++) {");
+        sb.AppendLine("    try {");
+        sb.AppendLine("        if (Test-Path $payload) {");
+        sb.AppendLine("            Get-ChildItem -Path $payload -Force | ForEach-Object {");
+        sb.AppendLine("                $dest = Join-Path $target $_.Name");
+        sb.AppendLine("                if ($_.PSIsContainer) {");
+        sb.AppendLine("                    Copy-Item -Path $_.FullName -Destination $target -Recurse -Force");
+        sb.AppendLine("                } else {");
+        sb.AppendLine("                    Copy-Item -Path $_.FullName -Destination $dest -Force");
+        sb.AppendLine("                }");
+        sb.AppendLine("            }");
+        sb.AppendLine("            $copiedOk = $true; break");
         sb.AppendLine("        }");
+        sb.AppendLine("    } catch {");
+        sb.AppendLine("        Set-Content -Path $logPath -Value \"[Try $try] $($_.Exception.Message)\" -ErrorAction SilentlyContinue");
+        sb.AppendLine("        Start-Sleep -Milliseconds 600");
         sb.AppendLine("    }");
-        sb.AppendLine("    Remove-Item -Path $stage -Recurse -Force -ErrorAction SilentlyContinue");
         sb.AppendLine("}");
+        sb.AppendLine("if ($copiedOk) {");
+        sb.AppendLine("    Remove-Item -Path $cleanupStage -Recurse -Force -ErrorAction SilentlyContinue");
+        sb.AppendLine("    if ($cleanupZip -and (Test-Path $cleanupZip)) { Remove-Item -Path $cleanupZip -Force -ErrorAction SilentlyContinue }");
+        sb.AppendLine("    Remove-Item -Path $logPath -Force -ErrorAction SilentlyContinue");
         if (!string.IsNullOrWhiteSpace(safeVer))
         {
-            sb.AppendLine("$uninstKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RyzenTuner_Hypekagest'");
-            sb.AppendLine($"if (Test-Path $uninstKey) {{ Set-ItemProperty -Path $uninstKey -Name 'DisplayVersion' -Value '{safeVer}' }}");
+            sb.AppendLine("    $uninstKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RyzenTuner_Hypekagest'");
+            sb.AppendLine($"    if (Test-Path $uninstKey) {{ Set-ItemProperty -Path $uninstKey -Name 'DisplayVersion' -Value '{safeVer}' -ErrorAction SilentlyContinue }}");
         }
+        sb.AppendLine("}");
         sb.AppendLine($"$exePath = Join-Path $target '{safeExe}'");
         sb.AppendLine("if (Test-Path $exePath) { Start-Process -FilePath $exePath -WorkingDirectory $target }");
         return sb.ToString();
@@ -260,7 +331,7 @@ public sealed class AutoUpdateService
             onStatus?.Invoke($"Download RyzenTuner {update.TagName} in corso...");
             using (var dlClient = new HttpClient { Timeout = TimeSpan.FromMinutes(3) })
             {
-                dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-AutoUpdater/5.1.6");
+                dlClient.DefaultRequestHeaders.UserAgent.ParseAdd($"RyzenTuner-AutoUpdater/{GetCurrentAppVersion()}");
                 using var resp = await dlClient.GetAsync(update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 resp.EnsureSuccessStatusCode();
 
@@ -282,10 +353,22 @@ public sealed class AutoUpdateService
                 }
             }
 
-            onStatus?.Invoke("Verifica integrità pacchetto ZIP...");
+            onStatus?.Invoke("Verifica integrità pacchetto ZIP & firma SHA-256...");
             if (!ValidateUpdateArchive(zipPath))
             {
                 return (false, "Pacchetto aggiornamento non valido o danneggiato (manca RyzenTuner.exe/dll).");
+            }
+
+            if (!string.IsNullOrWhiteSpace(update.ChecksumsUrl))
+            {
+                using var sumClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+                sumClient.DefaultRequestHeaders.UserAgent.ParseAdd($"RyzenTuner-AutoUpdater/{GetCurrentAppVersion()}");
+                string manifest = await sumClient.GetStringAsync(update.ChecksumsUrl, ct).ConfigureAwait(false);
+                if (!VerifySha256AgainstManifest(zipPath, update.AssetFileName, manifest, out string got, out string? exp))
+                {
+                    try { File.Delete(zipPath); } catch { }
+                    return (false, $"Verifica SHA-256 fallita! Atteso: {exp ?? "non trovato"} • Calcolato: {got}. Aggiornamento annullato per sicurezza.");
+                }
             }
 
             onStatus?.Invoke("Estrazione file aggiornamento...");
@@ -301,7 +384,7 @@ public sealed class AutoUpdateService
             }
 
             string targetDir = AppContext.BaseDirectory;
-            string psScript = BuildApplyUpdateScript(Environment.ProcessId, payloadDir, targetDir, "RyzenTuner.exe", update.LatestVersion);
+            string psScript = BuildApplyUpdateScript(Environment.ProcessId, payloadDir, targetDir, "RyzenTuner.exe", update.LatestVersion, stageDir, zipPath);
             File.WriteAllText(scriptPath, psScript, new UTF8Encoding(false));
 
             onStatus?.Invoke($"Avvio installazione automatica v{update.LatestVersion} e riavvio...");

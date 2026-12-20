@@ -170,6 +170,40 @@ public sealed partial class MainViewModel
     public int ManualDramTrc { get => _manualDramTrc; set { _manualDramTrc = Math.Clamp(value, 30, 180); OnManualDramChanged(); } }
     public int ManualDramTrfc { get => _manualDramTrfc; set { _manualDramTrfc = Math.Clamp(value, 180, 1200); OnManualDramChanged(); } }
     public int ManualDramTrefi { get => _manualDramTrefi; set { _manualDramTrefi = Math.Clamp(value, 0, 65535); OnManualDramChanged(); } }
+
+    // --- v5.1.20 AM5 DDR5 NITRO MODE + MCR/PDM SAFETY ADVISOR + THERMAL tREFI ---
+    private double _estimatedRamTempC = 44.0;
+    public bool Am5McrEnabled
+    {
+        get => _appSettings.Am5McrEnabled;
+        set { if (_appSettings.Am5McrEnabled != value) { _appSettings.Am5McrEnabled = value; _settingsService.Save(_appSettings); OnPropertyChanged(); OnPropertyChanged(nameof(Am5NitroAdvice)); } }
+    }
+    public bool Am5PdmEnabled
+    {
+        get => _appSettings.Am5PdmEnabled;
+        set { if (_appSettings.Am5PdmEnabled != value) { _appSettings.Am5PdmEnabled = value; _settingsService.Save(_appSettings); OnPropertyChanged(); OnPropertyChanged(nameof(Am5NitroAdvice)); } }
+    }
+    public double EstimatedRamTempC
+    {
+        get => _estimatedRamTempC;
+        set { _estimatedRamTempC = Math.Clamp(value, 25.0, 70.0); OnPropertyChanged(); OnPropertyChanged(nameof(Am5NitroAdvice)); }
+    }
+    public Am5Ddr5NitroAdvice Am5NitroAdvice => Am5Ddr5NitroAdvisor.Evaluate(
+        Topology.Generation,
+        DramStick.DetectedDieType,
+        ManualDramSpeedMtps,
+        Am5McrEnabled,
+        Am5PdmEnabled,
+        EstimatedRamTempC);
+
+    public void ApplyRecommendedTrefiToEditor()
+    {
+        var adv = Am5NitroAdvice;
+        if (!adv.IsAm5Ddr5 || adv.RecommendedTrefi <= 0) return;
+        ManualDramTrefi = adv.RecommendedTrefi;
+        LastSmuActionBanner = $"✓ tREFI impostato a {adv.RecommendedTrefi} (sicuro per {EstimatedRamTempC:F0}°C RAM) • {adv.RecommendedNitroPreset}";
+        AppendLog($"[AM5 DDR5 Nitro] {LastSmuActionBanner}");
+    }
     public int ManualDramTrrds { get => _manualDramTrrds; set { _manualDramTrrds = Math.Clamp(value, 4, 16); OnManualDramChanged(); } }
     public int ManualDramTrrdl { get => _manualDramTrrdl; set { _manualDramTrrdl = Math.Clamp(value, 4, 24); OnManualDramChanged(); } }
     public int ManualDramTfaw { get => _manualDramTfaw; set { _manualDramTfaw = Math.Clamp(value, 16, 64); OnManualDramChanged(); } }
@@ -380,8 +414,30 @@ public sealed partial class MainViewModel
     public int RadeonSliderMinCoreHi => Math.Max(RadeonSliderMinCoreLo + 100, RadeonMaxClockMHz - 100);
     public int RadeonSliderMaxCoreLo => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwMaxCoreLo, _radeonGpu.Safety.MinCoreClockMHz) : _radeonGpu.Safety.MinCoreClockMHz;
     public int RadeonSliderMaxCoreHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwMaxCoreHi, _radeonGpu.Safety.HardMaxCoreClockMHz) : _radeonGpu.Safety.HardMaxCoreClockMHz;
-    public int RadeonSliderVoltLo => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwVoltageLo, _radeonGpu.Safety.MinSafeVoltageMv) : _radeonGpu.Safety.MinSafeVoltageMv;
-    public int RadeonSliderVoltHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwVoltageHi, _radeonGpu.Safety.MaxSafeVoltageMv) : _radeonGpu.Safety.MaxSafeVoltageMv;
+    public int RadeonSliderVoltLo
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.MinSafeVoltageMv;
+            if (_radeonGpu.Safety.UsesVoltageOffsetMv && _radeonDriverReadback.HwVoltageLo > 0)
+                return _radeonGpu.Safety.MinSafeVoltageMv;
+            int lo = Math.Max(_radeonDriverReadback.HwVoltageLo, _radeonGpu.Safety.MinSafeVoltageMv);
+            int hi = Math.Min(_radeonDriverReadback.HwVoltageHi, _radeonGpu.Safety.MaxSafeVoltageMv);
+            return lo <= hi ? lo : _radeonGpu.Safety.MinSafeVoltageMv;
+        }
+    }
+    public int RadeonSliderVoltHi
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.MaxSafeVoltageMv;
+            if (_radeonGpu.Safety.UsesVoltageOffsetMv && _radeonDriverReadback.HwVoltageLo > 0)
+                return _radeonGpu.Safety.MaxSafeVoltageMv;
+            int lo = Math.Max(_radeonDriverReadback.HwVoltageLo, _radeonGpu.Safety.MinSafeVoltageMv);
+            int hi = Math.Min(_radeonDriverReadback.HwVoltageHi, _radeonGpu.Safety.MaxSafeVoltageMv);
+            return lo <= hi ? hi : _radeonGpu.Safety.MaxSafeVoltageMv;
+        }
+    }
     public int RadeonSliderVramLo => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwVramLo : 1500;
     public int RadeonSliderVramHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwVramHi, _radeonGpu.Safety.HardMaxVramClockMHz) : _radeonGpu.Safety.HardMaxVramClockMHz;
     public int RadeonSliderPowerLo => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwPowerLimitLo, _radeonGpu.Safety.MinPowerLimitPct) : _radeonGpu.Safety.MinPowerLimitPct;
@@ -569,33 +625,38 @@ public sealed partial class MainViewModel
     public BitmapImage? GuideImgRadeonLab => LoadGuideScreenshot("11_radeon_gpu_lab.png");
     public BitmapImage? GuideImgHudSettings => LoadGuideScreenshot("12_impostazioni_hud.png");
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, BitmapImage?> GuideImageCache = new(StringComparer.OrdinalIgnoreCase);
+
     private static BitmapImage? LoadGuideScreenshot(string fileName)
     {
-        try
+        return GuideImageCache.GetOrAdd(fileName, static name =>
         {
-            string[] candidates =
+            try
             {
-                Path.Combine(AppContext.BaseDirectory, "docs", "screenshots", fileName),
-                Path.Combine(AppContext.BaseDirectory, "..", "docs", "screenshots", fileName),
-                Path.Combine(@"f:\src\RyzenTuner\docs\screenshots", fileName)
-            };
+                string[] candidates =
+                {
+                    Path.Combine(AppContext.BaseDirectory, "docs", "screenshots", name),
+                    Path.Combine(AppContext.BaseDirectory, "..", "docs", "screenshots", name),
+                    Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "docs", "screenshots", name)
+                };
 
-            string? found = candidates.FirstOrDefault(File.Exists);
-            if (found == null) return null;
+                string? found = candidates.FirstOrDefault(File.Exists);
+                if (found == null) return null;
 
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.UriSource = new Uri(Path.GetFullPath(found), UriKind.Absolute);
-            bmp.DecodePixelWidth = 1340;
-            bmp.EndInit();
-            bmp.Freeze();
-            return bmp;
-        }
-        catch
-        {
-            return null;
-        }
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.UriSource = new Uri(Path.GetFullPath(found), UriKind.Absolute);
+                bmp.DecodePixelWidth = 1340;
+                bmp.EndInit();
+                bmp.Freeze();
+                return bmp;
+            }
+            catch
+            {
+                return null;
+            }
+        });
     }
 
     private void InitializeDramAndRadeonLabs()
@@ -611,13 +672,16 @@ public sealed partial class MainViewModel
         RadeonDriverReadback = _radeonBridge.ReadDriverReadback();
         RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
         _crashGuard.ArmBaselineNow();
-        // Clamp initial sliders cleanly inside real ADLX VBIOS limits!
+        // Clamp initial sliders cleanly inside real ADLX VBIOS limits (RDNA 4 offset-safe)!
         if (RadeonDriverReadback.IsAvailable)
         {
-            RadeonProfile.VramClockMHz = Math.Clamp(RadeonProfile.VramClockMHz, RadeonDriverReadback.HwVramLo, RadeonDriverReadback.HwVramHi);
-            RadeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(RadeonProfile.CoreVoltageOrOffsetMv, RadeonDriverReadback.HwVoltageLo, RadeonDriverReadback.HwVoltageHi);
-            RadeonProfile.MaxCoreClockMHz = Math.Clamp(RadeonProfile.MaxCoreClockMHz, RadeonDriverReadback.HwMaxCoreLo, RadeonDriverReadback.HwMaxCoreHi);
-            RadeonProfile.PowerLimitPercent = Math.Clamp(RadeonProfile.PowerLimitPercent, RadeonDriverReadback.HwPowerLimitLo, RadeonDriverReadback.HwPowerLimitHi);
+            if (RadeonDriverReadback.HwVramLo <= RadeonDriverReadback.HwVramHi)
+                RadeonProfile.VramClockMHz = Math.Clamp(RadeonProfile.VramClockMHz, RadeonDriverReadback.HwVramLo, RadeonDriverReadback.HwVramHi);
+            RadeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(RadeonProfile.CoreVoltageOrOffsetMv, RadeonSliderVoltLo, RadeonSliderVoltHi);
+            if (RadeonDriverReadback.HwMaxCoreLo <= RadeonDriverReadback.HwMaxCoreHi)
+                RadeonProfile.MaxCoreClockMHz = Math.Clamp(RadeonProfile.MaxCoreClockMHz, RadeonDriverReadback.HwMaxCoreLo, RadeonDriverReadback.HwMaxCoreHi);
+            if (RadeonDriverReadback.HwPowerLimitLo <= RadeonDriverReadback.HwPowerLimitHi)
+                RadeonProfile.PowerLimitPercent = Math.Clamp(RadeonProfile.PowerLimitPercent, RadeonDriverReadback.HwPowerLimitLo, RadeonDriverReadback.HwPowerLimitHi);
         }
         RadeonStatusText = RadeonDriverReadback.IsAvailable ? RadeonDriverReadback.Summary : RadeonGpu.CompatibilityNotice;
         AutoDetectSelectedGpuToolPath();
@@ -988,10 +1052,12 @@ public sealed partial class MainViewModel
 
         try
         {
+            var statusProg = new Progress<string>(msg => DramTestStatus = msg);
             var res = await _dramStabilityEngine.RunQuickVerifyAndBenchmarkAsync(
                 DramTestDurationSec,
-                msg => DramTestStatus = msg,
-                _dramTestCts.Token);
+                msg => ((IProgress<string>)statusProg).Report(msg),
+                _dramTestCts.Token,
+                l3CacheMb: Topology.L3CacheMBTotal);
 
             LastDramTestResult = res;
             DramTestStatus = res.Summary;
@@ -1175,27 +1241,55 @@ public sealed partial class MainViewModel
             int? failingCoreIdx = _crashGuard.PollNewCpuWheaCore(_wheaService, Topology);
             if (failingCoreIdx.HasValue)
             {
-                _watchdog.RecordIssue("ERROR", "CPU_WHEA", $"CPU_WHEA:CORE_{failingCoreIdx.Value}", $"WHEA detected on Core {failingCoreIdx.Value} ({Safety.Codename})", minIntervalSeconds: 30);
-                var targetCore = Cores.FirstOrDefault(c => c.CoreIndex == failingCoreIdx.Value);
-                if (targetCore != null && targetCore.CurveOptimizerOffset < 0)
+                string coreTag = failingCoreIdx.Value >= 0 ? $"CORE_{failingCoreIdx.Value}" : "UNMAPPED_BUS_OR_OC";
+                _watchdog.RecordIssue("ERROR", "CPU_WHEA", $"CPU_WHEA:{coreTag}", $"WHEA detected ({coreTag}, mode={ActiveMode}) on {Safety.Codename}", minIntervalSeconds: 30);
+
+                if (ActiveMode == OperatingMode.ManualAllCoreOc && Safety.SupportsManualAllCoreOc)
                 {
-                    int oldCo = targetCore.CurveOptimizerOffset;
-                    int newCo = GameCrashGuardService.HealCpuCoreCoAfterWhea(oldCo, Safety);
-                    if (newCo != oldCo)
+                    int oldFreq = ActiveManualFreqMHz;
+                    double oldVolt = ActiveManualVoltageV;
+                    ActiveManualFreqMHz = Safety.ClampFrequencyMHz(oldFreq - 25);
+                    ActiveManualVoltageV = Safety.ClampVoltage(oldVolt + 0.015);
+                    SaveCurrentProfile();
+                    HealProfilesTableAfterCrash(isManualFreqCrash: true, crashedFreqMHz: oldFreq, isIdleCoCrash: false);
+                    if (_smuBridge.LiveSmuWriteReady)
                     {
-                        targetCore.CurveOptimizerOffset = newCo;
-                        targetCore.RecommendedCoOffset = newCo;
-                        _mlEngine.ObserveCoreTest(Topology, targetCore.CoreIndex, oldCo, (int)Math.Round(targetCore.CurrentClockMHz), Safety.DefaultAllCoreVoltageV, false, true);
-                        HealProfilesTableAfterCrash(isManualFreqCrash: false, crashedFreqMHz: 0, isIdleCoCrash: false, specificWheaCoreIndex: targetCore.CoreIndex);
-                        if (_smuBridge.LiveSmuWriteReady)
-                        {
-                            _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [targetCore.CoreIndex] = newCo });
-                        }
-                        string msg = $"🛡 Game Crash Guard: WHEA su Core #{targetCore.CoreIndex}! CO auto-stabilizzato {oldCo} → {newCo} (+4) e RyzenPilot AI aggiornata.";
-                        GameCrashGuardStatus = msg;
-                        LastSmuActionBanner = msg;
-                        AppendLog(msg);
+                        _smuBridge.ApplySafeAllCoreOc(ActiveManualFreqMHz, ActiveManualVoltageV);
                     }
+                    string msg = $"🛡 Game Crash Guard: WHEA durante Manual OC! Auto-stabilizzato {oldFreq} → {ActiveManualFreqMHz} MHz ({ActiveManualVoltageV:F3}V).";
+                    GameCrashGuardStatus = msg;
+                    LastSmuActionBanner = msg;
+                    AppendLog(msg);
+                }
+                else if (failingCoreIdx.Value >= 0)
+                {
+                    var targetCore = Cores.FirstOrDefault(c => c.CoreIndex == failingCoreIdx.Value);
+                    if (targetCore != null && targetCore.CurveOptimizerOffset < 0)
+                    {
+                        int oldCo = targetCore.CurveOptimizerOffset;
+                        int newCo = GameCrashGuardService.HealCpuCoreCoAfterWhea(oldCo, Safety);
+                        if (newCo != oldCo)
+                        {
+                            targetCore.CurveOptimizerOffset = newCo;
+                            targetCore.RecommendedCoOffset = newCo;
+                            _mlEngine.ObserveCoreTest(Topology, targetCore.CoreIndex, oldCo, (int)Math.Round(targetCore.CurrentClockMHz), Safety.DefaultAllCoreVoltageV, false, true);
+                            HealProfilesTableAfterCrash(isManualFreqCrash: false, crashedFreqMHz: 0, isIdleCoCrash: false, specificWheaCoreIndex: targetCore.CoreIndex);
+                            if (_smuBridge.LiveSmuWriteReady)
+                            {
+                                _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [targetCore.CoreIndex] = newCo });
+                            }
+                            string msg = $"🛡 Game Crash Guard: WHEA su Core #{targetCore.CoreIndex}! CO auto-stabilizzato {oldCo} → {newCo} (+4) e RyzenPilot AI aggiornata.";
+                            GameCrashGuardStatus = msg;
+                            LastSmuActionBanner = msg;
+                            AppendLog(msg);
+                        }
+                    }
+                }
+                else
+                {
+                    string msg = "🛡 Game Crash Guard: rilevato errore WHEA di sistema (PCIe/Bus/Memoria, nessun core specifico) — Core #0 preservato.";
+                    GameCrashGuardStatus = msg;
+                    AppendLog(msg);
                 }
             }
         }

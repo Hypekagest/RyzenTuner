@@ -11,21 +11,31 @@ namespace RyzenTuner.Services;
 /// </summary>
 public sealed class DramStabilityEngine
 {
+    public static int ComputeLatencyChainLength(int l3CacheMb)
+    {
+        // Guarantee pointer-chasing buffer exceeds 2x total L3 cache (e.g. 256 MB on 9950X3D/7950X3D 128MB L3!)
+        // so X3D CPUs always measure real DRAM latency instead of L3 hit latency!
+        int targetMb = Math.Clamp(Math.Max(64, l3CacheMb * 2), 64, 256);
+        return targetMb * 256 * 1024; // 4 bytes per int -> targetMb MB
+    }
+
     public async Task<DramStabilityTestResult> RunQuickVerifyAndBenchmarkAsync(
         int durationSeconds,
         Action<string>? onProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        int l3CacheMb = 32)
     {
         int seconds = Math.Clamp(durationSeconds, 3, 60);
         return await Task.Run(() =>
         {
             var swTotal = Stopwatch.StartNew();
-            const int count = 16 * 1024 * 1024; // 128 MB (8 bytes * 16M = exceeds 32MB/96MB L3 cache!)
+            int bufferMb = Math.Clamp(Math.Max(128, l3CacheMb * 2), 128, 256);
+            int count = bufferMb * 128 * 1024; // 8 bytes per ulong -> bufferMb MB (always > 2x X3D L3!)
             ulong[] bufA = new ulong[count];
             ulong[] bufB = new ulong[count];
             int errors = 0;
 
-            onProgress?.Invoke("Fase 1/3: Misura Banda DRAM (Write / Copy / Read su 128 MB fuori L3)...");
+            onProgress?.Invoke($"Fase 1/3: Misura Banda DRAM (Write / Copy / Read su {bufferMb} MB fuori L3)...");
 
             // 1. Write bandwidth
             var sw = Stopwatch.StartNew();
@@ -60,11 +70,12 @@ public sealed class DramStabilityEngine
             sw.Stop();
             double readGBs = (count * 8.0 / 1e9) / Math.Max(0.001, sw.Elapsed.TotalSeconds);
 
-            // 4. Pointer-chasing random-stride DRAM latency (bypasses hardware prefetcher & L3)
-            onProgress?.Invoke("Fase 2/3: Misura Latenza DRAM reale (Pointer-Chasing random fuori L3)...");
-            const int chainLen = 8 * 1024 * 1024; // 32 MB of int indices (exceeds standard 32MB L3)
+            // 4. Pointer-chasing random-stride DRAM latency (bypasses hardware prefetcher & even 128MB X3D L3!)
+            int chainLen = ComputeLatencyChainLength(l3CacheMb);
+            int chainMb = (int)((long)chainLen * 4L / (1024L * 1024L));
+            onProgress?.Invoke($"Fase 2/3: Misura Latenza DRAM reale (Pointer-Chasing {chainMb} MB fuori L3)...");
             int[] next = new int[chainLen];
-            int stride = 104729; // large prime stride -> full cycle permutation without prefetcher predictability
+            int stride = 104729; // large prime stride -> full cycle permutation without prefetcher predictability (coprime with powers of 2)
             for (int i = 0; i < chainLen; i++)
             {
                 next[i] = (int)(((long)i + stride) % chainLen);
@@ -88,13 +99,16 @@ public sealed class DramStabilityEngine
             while (swTotal.Elapsed.TotalSeconds < seconds && !ct.IsCancellationRequested)
             {
                 ulong pat = patterns[pass % patterns.Length];
-                for (int i = 0; i < count; i += 8)
+                for (int i = 0; i < count; i += 4)
                 {
-                    bufA[i] = pat ^ (ulong)(i + pass);
+                    ulong val = pat ^ (ulong)(i + pass);
+                    bufA[i] = val;
+                    bufB[i] = ~val;
                 }
-                for (int i = 0; i < count; i += 8)
+                for (int i = 0; i < count; i += 4)
                 {
-                    if (bufA[i] != (pat ^ (ulong)(i + pass))) errors++;
+                    ulong expected = pat ^ (ulong)(i + pass);
+                    if (bufA[i] != expected || bufB[i] != ~expected) errors++;
                 }
                 pass++;
                 onProgress?.Invoke($"Verifica DRAM Pass #{pass} • Errori: {errors} • {swTotal.Elapsed.TotalSeconds:F0}/{seconds}s");

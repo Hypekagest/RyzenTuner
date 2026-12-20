@@ -64,8 +64,8 @@ public static class DramStickDetector
         {
             if (chipUp.Contains("HYNIX"))
             {
-                // 24Gb (24576 Mbit) or older stepping M-Die vs 16Gb A-Die
-                bool likelyADie = dieDensityMbit == 16384 && (dramStepping >= 0x41 || pnUp.Contains("C28") || pnUp.Contains("6400") || pnUp.Contains("6800") || pnUp.Contains("7200") || (liveTrfcNs > 100 && liveTrfcNs < 145));
+                // 24Gb (24576 Mbit) or older stepping M-Die vs 16Gb A-Die (allow density==0 on SMBIOS/partial SPD)
+                bool likelyADie = (dieDensityMbit == 16384 || dieDensityMbit == 0) && (dramStepping >= 0x41 || pnUp.Contains("C28") || pnUp.Contains("6400") || pnUp.Contains("6800") || pnUp.Contains("7200") || (liveTrfcNs > 100 && liveTrfcNs < 145));
                 if (likelyADie)
                 {
                     dieType = DramDieType.Ddr5HynixADie;
@@ -297,8 +297,8 @@ public static class DramStickDetector
                 dieDensityMbit: 0,
                 dramStepping: 0,
                 ranks: firstRanks,
-                hasXmp: !isDdr5,
-                hasExpo: isDdr5,
+                hasXmp: false,
+                hasExpo: false,
                 liveTcl: liveTcl,
                 liveTrfcNs: liveTrfcNs);
         }

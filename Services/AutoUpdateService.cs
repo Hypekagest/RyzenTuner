@@ -41,7 +41,7 @@ public sealed class AutoUpdateService
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-AutoUpdater/5.1.18");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-AutoUpdater/5.1.19");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -51,7 +51,7 @@ public sealed class AutoUpdateService
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         if (ver != null && ver.Major > 0)
             return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
-        return "5.1.18";
+        return "5.1.19";
     }
 
     public static Version ParseVersion(string raw)

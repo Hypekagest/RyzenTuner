@@ -711,7 +711,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.18 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.19 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -2124,6 +2124,55 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         return res;
     }
 
+    public bool DeleteProfileTableRow(ProfileTableRow? row)
+    {
+        if (row == null || !ProfilesTable.Contains(row))
+            return false;
+
+        if (ProfilesTable.Count <= 1)
+        {
+            LastSmuActionBanner = "Impossibile eliminare l'ultima riga rimasta nella Profiles Table (usa '↺ Reset' per ripristinare i default).";
+            AppendLog($"[Profiles Table] {LastSmuActionBanner}");
+            return false;
+        }
+
+        string name = row.Name;
+        int removedIdx = ProfilesTable.IndexOf(row);
+        bool wasActive = row.IsActive;
+        bool wasSelected = ReferenceEquals(SelectedProfileRow, row);
+
+        ProfilesTable.Remove(row);
+        _profileService.SaveProfilesTable(ProfilesTable);
+
+        if (wasSelected || SelectedProfileRow == null)
+        {
+            SelectedProfileRow = ProfilesTable[Math.Clamp(removedIdx, 0, ProfilesTable.Count - 1)];
+        }
+
+        // Remove any matching TuningProfile on disk too so deleted Auto-Tuner / table profiles never reappear on restart
+        var matchingProfile = Profiles.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (matchingProfile != null && Profiles.Count > 1)
+        {
+            bool wasSelectedProfile = ReferenceEquals(SelectedProfile, matchingProfile);
+            _profileService.DeleteProfile(matchingProfile.Name);
+            Profiles.Remove(matchingProfile);
+            if (wasSelectedProfile)
+            {
+                SelectedProfile = Profiles.FirstOrDefault();
+            }
+            RefreshAutoTunerProfileCards();
+        }
+
+        if (wasActive)
+        {
+            SyncActiveRowHighlight();
+        }
+
+        LastSmuActionBanner = $"Profilo '{name}' eliminato dalla Profiles Table.";
+        AppendLog($"[Profiles Table] {LastSmuActionBanner}");
+        return true;
+    }
+
     public void DeleteAutoTunerProfile(TuningProfile profile)
     {
         if (Profiles.Count <= 1) return;
@@ -2131,12 +2180,28 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         bool wasSelected = ReferenceEquals(SelectedProfile, profile);
         _profileService.DeleteProfile(name);
         Profiles.Remove(profile);
+        RemoveMatchingRowFromProfilesTable(name);
         if (wasSelected)
         {
             SelectedProfile = Profiles.FirstOrDefault();
         }
         RefreshAutoTunerProfileCards();
         AppendLog($"Eliminato profilo '{name}'.");
+    }
+
+    private void RemoveMatchingRowFromProfilesTable(string profileName)
+    {
+        if (ProfilesTable.Count <= 1) return;
+        var row = ProfilesTable.FirstOrDefault(r => r.Name.Equals(profileName, StringComparison.OrdinalIgnoreCase));
+        if (row == null) return;
+        int idx = ProfilesTable.IndexOf(row);
+        bool wasSelected = ReferenceEquals(SelectedProfileRow, row);
+        ProfilesTable.Remove(row);
+        _profileService.SaveProfilesTable(ProfilesTable);
+        if (wasSelected)
+        {
+            SelectedProfileRow = ProfilesTable[Math.Clamp(idx, 0, ProfilesTable.Count - 1)];
+        }
     }
 
     public void RefreshAutoTunerProfileCards()
@@ -2273,6 +2338,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         string name = SelectedProfile.Name;
         _profileService.DeleteProfile(name);
         Profiles.Remove(SelectedProfile);
+        RemoveMatchingRowFromProfilesTable(name);
         SelectedProfile = Profiles.FirstOrDefault();
         RefreshAutoTunerProfileCards();
     }

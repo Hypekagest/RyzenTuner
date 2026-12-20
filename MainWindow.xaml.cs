@@ -277,6 +277,45 @@ public partial class MainWindow : Window
         }
     }
 
+    private void DeleteProfileRow_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is ProfileTableRow row)
+        {
+            ConfirmAndDeleteProfileRow(row);
+        }
+    }
+
+    private void DeleteSelectedProfileRow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedProfileRow != null)
+        {
+            ConfirmAndDeleteProfileRow(_vm.SelectedProfileRow);
+        }
+    }
+
+    private void ConfirmAndDeleteProfileRow(ProfileTableRow row)
+    {
+        if (_vm.ProfilesTable.Count <= 1)
+        {
+            MessageBox.Show(
+                "Deve rimanere almeno una riga nella Profiles Table.\nUsa '↺ Reset' per ripristinare i profili di default.",
+                "RyzenTuner — Profiles Table",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            $"Eliminare il profilo '{row.Name}' dalla Profiles Table?\n\n(Se esiste un file profilo con lo stesso nome verrà rimosso definitivamente così non ricomparirà al riavvio.)",
+            "RyzenTuner — Elimina Profilo",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm == MessageBoxResult.Yes)
+        {
+            _vm.DeleteProfileTableRow(row);
+        }
+    }
+
     private void DeleteAutoTunerProfile_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button btn && btn.Tag is AutoTunerProfileCardItem item)

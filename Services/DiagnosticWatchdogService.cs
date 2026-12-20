@@ -43,7 +43,7 @@ public sealed class WatchdogPerfMetrics
 public sealed class PendingCrashBreadcrumb
 {
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
-    public string AppVersion { get; set; } = "5.1.16";
+    public string AppVersion { get; set; } = "5.1.17";
     public string Source { get; set; } = "UnhandledException";
     public string ExceptionType { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
@@ -55,7 +55,7 @@ public sealed class DiagnosticSnapshotReport
 {
     public string TicketId { get; set; } = string.Empty;
     public string AnonymousClientId { get; set; } = string.Empty;
-    public string AppVersion { get; set; } = "5.1.16";
+    public string AppVersion { get; set; } = "5.1.17";
     public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
     public string OsVersion { get; set; } = Environment.OSVersion.VersionString;
     public string DotNetVersion { get; set; } = Environment.Version.ToString();
@@ -125,7 +125,7 @@ public sealed class DiagnosticWatchdogService
     private static HttpClient CreateHttpClient()
     {
         var c = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.16");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.17");
         return c;
     }
 
@@ -244,6 +244,16 @@ public sealed class DiagnosticWatchdogService
         {
             return false;
         }
+    }
+
+    public void RecordHardRebootForensics(HardRebootForensicReport report)
+    {
+        string stateTag = report.WasIdleCrash ? "IDLE" : "LOAD";
+        string sig = report.KernelPower41Found
+            ? $"HARD_REBOOT:{stateTag}:KP41_0x{report.KernelPower41BugcheckCode:X}"
+            : $"HARD_REBOOT:{stateTag}:SILENT";
+        RecordIssue("CRITICAL", "HARD_REBOOT", sig, report.CompactSummary, stackPreview: report.BugCheck1001Summary);
+        HasRecoveredPendingCrash = true;
     }
 
     public void RecordTickPerformance(double elapsedMs)
@@ -398,8 +408,8 @@ public sealed class DiagnosticWatchdogService
             if (_unflushedIssueEvents > 0 && minsSinceLast >= 3.0)
                 return true;
 
-            // 3. One clean healthy heartbeat after 90s so we also track working hardware & tick latency!
-            if (!_sentHealthyHeartbeat && sessionSecs >= 90.0 && _tickCount >= 15)
+            // 3. One clean healthy heartbeat after 45s so we also track working hardware & tick latency!
+            if (!_sentHealthyHeartbeat && sessionSecs >= 45.0 && _tickCount >= 10)
                 return true;
 
             return false;

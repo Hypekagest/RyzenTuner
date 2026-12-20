@@ -54,6 +54,7 @@ public sealed class RyzenSmuBridge : IDisposable
     public int TotalSensorTimeouts { get; private set; }
     public int TotalPipeRecoveries { get; private set; }
     public string LastIpcDiagnostic { get; private set; } = string.Empty;
+    public string LastCommandSent { get; private set; } = string.Empty;
     public event Action<string, string>? DiagnosticLogged;
 
     public string ModulesDirectory { get; }
@@ -245,6 +246,17 @@ public sealed class RyzenSmuBridge : IDisposable
 
         string? resp = SendCommand("DIAG_RAW", isWriteOrCritical: false);
         return string.IsNullOrEmpty(resp) ? "DIAG_RAW_EMPTY" : resp;
+    }
+
+    public string ReadMcaHardwareErrors()
+    {
+        if (!LiveSmuWriteReady || _pipeDesynced) return "NONE";
+        string? resp = SendCommand("MCA_CHECK", isWriteOrCritical: false);
+        if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
+        {
+            return resp.Substring(3);
+        }
+        return "NONE";
     }
 
     /// <summary>
@@ -1033,6 +1045,7 @@ public sealed class RyzenSmuBridge : IDisposable
 
                 try
                 {
+                    LastCommandSent = line.Length > 48 ? line[..48] : line;
                     _hostProcess.StandardInput.WriteLine(line);
                     _hostProcess.StandardInput.Flush();
 

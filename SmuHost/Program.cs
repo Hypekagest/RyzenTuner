@@ -14,6 +14,8 @@ namespace RyzenTuner.SmuHost
         private static DateTime _lastPmResolveAttemptUtc = DateTime.MinValue;
         private static bool _pmTableResolved;
         private static int _pmResolveFailures;
+        private static bool _pmTableUnsupported;
+        private static int _pmEmptyTicks;
 
         private static int Main(string[] args)
         {
@@ -183,6 +185,10 @@ namespace RyzenTuner.SmuHost
                             bool exited = TryExitManualOcMode();
                             WriteLine(exited ? "OK|0" : "OK|1");
                         }
+                        else if (cmd == "MCA_CHECK")
+                        {
+                            HandleMcaCheck();
+                        }
                         else
                         {
                             WriteLine("ERR|Unknown or malformed command");
@@ -324,15 +330,33 @@ namespace RyzenTuner.SmuHost
                     }
                 }
 
+                MethodInfo getStruct = smuType.GetMethod("GetPmTableStructure", Type.EmptyTypes);
+                System.Collections.IDictionary dict = getStruct != null ? getStruct.Invoke(ryzenSmu, null) as System.Collections.IDictionary : null;
+
+                // Universal Idle-Safe optimization (ALL Ryzen 3000/4000/5000/7000/8000G/9000):
+                // If this CPU's PM table version is unsupported (no named structure AND 3 empty reads),
+                // stop hammering UpdatePmTable() every 1s in idle and rely on lightweight SVI2/Tctl reads!
+                if (_pmTableUnsupported && (dict == null || dict.Count == 0))
+                {
+                    return;
+                }
+
                 MethodInfo updMethod = smuType.GetMethod("UpdatePmTable", Type.EmptyTypes);
                 if (updMethod != null) updMethod.Invoke(ryzenSmu, null);
 
                 MethodInfo getPm = smuType.GetMethod("GetPmTable", Type.EmptyTypes);
                 float[] pm = getPm != null ? getPm.Invoke(ryzenSmu, null) as float[] : null;
-                if (pm == null || pm.Length < 8) return;
+                if (pm == null || pm.Length < 8)
+                {
+                    if (dict == null || dict.Count == 0)
+                    {
+                        _pmEmptyTicks++;
+                        if (_pmEmptyTicks >= 3) _pmTableUnsupported = true;
+                    }
+                    return;
+                }
 
-                MethodInfo getStruct = smuType.GetMethod("GetPmTableStructure", Type.EmptyTypes);
-                System.Collections.IDictionary dict = getStruct != null ? getStruct.Invoke(ryzenSmu, null) as System.Collections.IDictionary : null;
+                bool populatedAny = false;
                 if (dict != null && dict.Count > 0)
                 {
                     foreach (System.Collections.DictionaryEntry entry in dict)
@@ -417,9 +441,14 @@ namespace RyzenTuner.SmuHost
                 }
 
                 // Fallback positional indices for common Vermeer/Zen3 PM Table if structure names didn't cover PPT/TDC/EDC
-                if (!ppt.HasValue && pm.Length > 1 && pm[1] >= 3.0f && pm[1] <= 350.0f) ppt = pm[1];
-                if (!tdc.HasValue && pm.Length > 3 && pm[3] >= 0.5f && pm[3] <= 300.0f) tdc = pm[3];
-                if (!edc.HasValue && pm.Length > 9 && pm[9] >= 0.5f && pm[9] <= 350.0f) edc = pm[9];
+                if (!ppt.HasValue && pm.Length > 1 && pm[1] >= 3.0f && pm[1] <= 350.0f) { ppt = pm[1]; populatedAny = true; }
+                if (!tdc.HasValue && pm.Length > 3 && pm[3] >= 0.5f && pm[3] <= 300.0f) { tdc = pm[3]; populatedAny = true; }
+                if (!edc.HasValue && pm.Length > 9 && pm[9] >= 0.5f && pm[9] <= 350.0f) { edc = pm[9]; populatedAny = true; }
+                if ((dict == null || dict.Count == 0) && !populatedAny)
+                {
+                    _pmEmptyTicks++;
+                    if (_pmEmptyTicks >= 3) _pmTableUnsupported = true;
+                }
             }
             catch { }
         }
@@ -671,6 +700,46 @@ namespace RyzenTuner.SmuHost
                 sb.Append(";ERR=").Append(Sanitize(ex.GetBaseException().Message));
             }
             WriteLine("OK|" + sb.ToString());
+        }
+
+        /// <summary>
+        /// Safe read-only check of AMD SMCA (Scalable Machine Check Architecture) status MSRs (0xC0002001..0xC0002171)
+        /// across all Zen 2/3/4/5 CPUs. On warm hard-reboots where Windows failed to flush WHEA-18,
+        /// bit 63 (Val) in MCA_STATUS often survives the reboot and exposes the exact hardware fault!
+        /// </summary>
+        private static void HandleMcaCheck()
+        {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            try
+            {
+                MethodInfo readMsr = _cpuType.GetMethod("ReadMsr", new Type[] { typeof(uint), typeof(uint).MakeByRefType(), typeof(uint).MakeByRefType() });
+                if (readMsr != null)
+                {
+                    int hits = 0;
+                    for (uint bank = 0u; bank < 24u; bank++)
+                    {
+                        uint msrStatus = 0xC0002001u + (bank * 0x10u);
+                        object[] args = new object[] { msrStatus, 0u, 0u };
+                        object okObj = readMsr.Invoke(_cpu, args);
+                        if (okObj is bool && (bool)okObj)
+                        {
+                            uint eax = (uint)args[1];
+                            uint edx = (uint)args[2];
+                            // Bit 63 (Val = 0x80000000 in EDX) indicates a valid logged MCA error
+                            if ((edx & 0x80000000u) != 0u && (eax != 0xFFFFFFFFu || edx != 0xFFFFFFFFu))
+                            {
+                                if (hits > 0) sb.Append(',');
+                                sb.Append("B").Append(bank.ToString(CultureInfo.InvariantCulture))
+                                  .Append("=0x").Append(edx.ToString("X8")).Append(eax.ToString("X8"));
+                                hits++;
+                                if (hits >= 6) break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            WriteLine("OK|" + (sb.Length > 0 ? sb.ToString() : "NONE"));
         }
 
         private static bool ReadOcModeFlag()

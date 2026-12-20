@@ -14,6 +14,13 @@ public partial class App : Application
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+        SessionEnding += OnSessionEnding;
+    }
+
+    private static void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
+    {
+        // Clean Windows shutdown / logoff / restart -> mark Black-Box clean so next boot doesn't false-alarm!
+        try { new BlackBoxForensicsService().MarkCleanExit(); } catch { }
     }
 
     protected override void OnStartup(StartupEventArgs e)

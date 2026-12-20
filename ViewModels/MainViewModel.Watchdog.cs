@@ -3,18 +3,19 @@ using RyzenTuner.Services;
 namespace RyzenTuner.ViewModels;
 
 /// <summary>
-/// v5.1.14 Advanced Fleet Diagnostic &amp; Performance Watchdog bindings:
-/// - Automatically consumes crash breadcrumbs from previous runs, tracks UI/SMU latency,
-///   SMU write rejections, ADLX errors, and WHEA/TDR anomalies.
-/// - Automatically syncs strictly anonymized digests to the centralized /watchdog/ingest feed
-///   so ALL issues across ALL PCs appear in 1 single permanent /watchdog/feed report (no Ticket IDs!).
+/// v5.1.17 Universal Fleet Watchdog &amp; Black-Box Flight Recorder (ALL Ryzen 3000/4000/5000/7000/8000G/9000):
+/// - Detects silent hard-reboots/black-screens via atomic session_blackbox.json even when Windows logs ZERO WHEA!
+/// - Correlates Kernel-Power 41, EventLog 6008, BugCheck 1001, recent Minidumps &amp; surviving AMD SMCA banks.
+/// - Tracks software crashes, UI latency stutters, SMU rejections, ADLX errors, TDR &amp; WHEA, and automatically
+///   streams anonymized digests into the single centralized /watchdog/feed endpoint.
 /// </summary>
 public sealed partial class MainViewModel
 {
     private readonly DiagnosticWatchdogService _watchdog = new();
+    private readonly BlackBoxForensicsService _blackBox = new();
     private bool _isUploadingDiagnostic;
     private int _watchdogTickCounter;
-    private string _watchdogStatusText = "Watchdog automatico attivo: raccoglie anomalie, crash e latenza in forma anonima e aggiorna il feed centrale.";
+    private string _watchdogStatusText = "Watchdog & Scatola Nera attivi: rileva anche riavvii improvvisi senza WHEA e aggiorna automaticamente il feed centrale.";
     private string _watchdogHealthSummary = "✓ 0 errori rilevati  •  Avvio in corso...";
 
     public bool AutoWatchdogTelemetryEnabled
@@ -28,8 +29,8 @@ public sealed partial class MainViewModel
                 _settingsService.Save(_appSettings);
                 OnPropertyChanged();
                 WatchdogStatusText = value
-                    ? "Watchdog automatico attivo: invio anonimo di crash, anomalie e metriche di stabilità al feed centrale."
-                    : "Invio automatico disattivato (log locale sempre attivo; puoi comunque esportare lo .zip o inviare manualmente).";
+                    ? "Watchdog & Scatola Nera attivi: invio anonimo automatico al feed centrale."
+                    : "Invio automatico disattivato (Scatola Nera e log locale restano sempre attivi).";
             }
         }
     }
@@ -62,17 +63,65 @@ public sealed partial class MainViewModel
 
         if (_watchdog.ConsumePendingCrash())
         {
-            WatchdogStatusText = "⚠ Rilevato crash della sessione precedente: invio automatico anonimo al feed diagnostico...";
-            AppendLog("[Watchdog] Rilevato crash della sessione precedente — report pronto per l'invio automatico.");
+            WatchdogStatusText = "⚠ Rilevato crash software della sessione precedente: invio automatico al feed diagnostico...";
+            AppendLog("[Watchdog] Rilevato crash software della sessione precedente — invio automatico pronto.");
         }
 
+        // Check Black-Box for silent hard-reboot / BSOD / power-cut in the previous session!
+        var hardReboot = _blackBox.CheckPreviousSessionAndCollectForensics(
+            readMcaBanks: () => _smuBridge.ReadMcaHardwareErrors(),
+            queryWindowsEventLogs: true);
+
+        if (hardReboot != null)
+        {
+            _watchdog.RecordHardRebootForensics(hardReboot);
+            string banner = $"⚠ SCATOLA NERA: rilevato riavvio imprevisto della sessione precedente! {hardReboot.ProbableCause}";
+            WatchdogStatusText = banner;
+            LastSmuActionBanner = banner;
+            AppendLog($"[Scatola Nera] {hardReboot.CompactSummary}");
+        }
+
+        // Arm Black-Box immediately for this new session (CleanExit=false until graceful close)
+        WriteBlackBoxHeartbeatNow(scanMonitors: true);
         WatchdogHealthSummary = _watchdog.GetLiveHealthSummary();
+    }
+
+    private void WriteBlackBoxHeartbeatNow(bool scanMonitors)
+    {
+        string coSummary = string.Join(",", Cores.Select(c => $"C{c.CoreIndex}:{c.CurveOptimizerOffset}"));
+        _blackBox.WriteHeartbeat(
+            cpuModel: Topology.ProcessorName,
+            cpuCodename: Safety.Codename,
+            gpuModel: RadeonGpu.AdapterName,
+            activeMode: ActiveMode.ToString(),
+            activeProfileName: ActiveProfileDisplay,
+            perCoreCoSummary: coSummary,
+            manualFreqMHz: ActiveManualFreqMHz,
+            manualVoltageV: ActiveManualVoltageV,
+            loadPct: AverageLoadPercent,
+            tempC: LiveTempValue,
+            vcoreDisplay: $"{LiveVcoreDisplay} [{LiveVcoreSub}]",
+            clockMHz: PeakClockMHz,
+            lastSmuCommand: _smuBridge.LastCommandSent,
+            smuTimeouts: _smuBridge.TotalSensorTimeouts,
+            scanMonitors: scanMonitors);
+    }
+
+    public void MarkWatchdogCleanExit()
+    {
+        _blackBox.MarkCleanExit();
     }
 
     private void TickDiagnosticWatchdog()
     {
         _watchdogTickCounter++;
         if (_watchdogTickCounter % 5 != 0) return;
+
+        // Refresh Black-Box every 10s (scan co-running monitor processes every 60s)
+        if (_watchdogTickCounter % 10 == 0)
+        {
+            WriteBlackBoxHeartbeatNow(scanMonitors: _watchdogTickCounter % 60 == 0);
+        }
 
         WatchdogHealthSummary = _watchdog.GetLiveHealthSummary();
 
@@ -131,7 +180,7 @@ public sealed partial class MainViewModel
             return (false, "Invio già in corso...");
 
         IsUploadingDiagnostic = true;
-        WatchdogStatusText = "Raccolta anomalie, prestazioni e dump SMU in corso...";
+        WatchdogStatusText = "Raccolta anomalie, prestazioni, Scatola Nera e dump SMU in corso...";
 
         try
         {

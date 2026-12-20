@@ -28,6 +28,8 @@ public sealed partial class MainViewModel
     private readonly VrmLlcAdvisorService _vrmLlcAdvisor = new();
     private readonly FrametimeMonitorService _frametimeMonitor = new();
     private System.Windows.Threading.DispatcherTimer? _hudFpsTimer;
+    private string _lastHudFpsText = "Idle (No 3D)";
+    private string _lastHudFpsHex = "#8B95A5";
     private CpuCapabilityProfile _capabilities = new();
     private AppAwareProfileService? _appAwareService;
     private CancellationTokenSource? _vrmLlcCts;
@@ -469,7 +471,7 @@ public sealed partial class MainViewModel
             AppAwareStatusText = "Monitoraggio attivo (ogni 2s): switch automatico tra Silent/Eco, ALL (GAME) e ALL (AVX2).";
         }
 
-        _hudFpsTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(333) };
+        _hudFpsTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _hudFpsTimer.Tick += (_, _) => TickFastHudFps();
         SyncHudFpsTimerState();
 
@@ -974,14 +976,6 @@ public sealed partial class MainViewModel
         {
             string activeRowName = ProfilesTable.FirstOrDefault(r => r.IsActive)?.Name ?? ActiveProfileDisplay;
             bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
-            int? driverFps = hasGpu && RadeonTelemetry.CurrentFps >= 5 ? RadeonTelemetry.CurrentFps : null;
-            var ft = HudSettings.ShowFrametime ? _frametimeMonitor.Sample(driverFps) : new FrametimeSnapshot { IsLive = false };
-            string ftHex = !ft.IsLive
-                ? "#8B95A5"
-                : (ft.StutterPercent >= 8.0 ? "#E05D66" : (ft.StutterPercent >= 2.5 ? "#E5A93C" : "#43C481"));
-            string ftText = ft.IsLive
-                ? $"{ft.AverageFps:F0} FPS ({ft.AverageFrametimeMs:F1}ms • 1%L {ft.OnePercentLowFps:F0})"
-                : ft.StatusBadge;
             GamingOverlayTelemetryUpdated?.Invoke(this, new HudTelemetrySnapshot
             {
                 Profile = activeRowName,
@@ -997,8 +991,8 @@ public sealed partial class MainViewModel
                 GpuClockVram = hasGpu ? $"{RadeonTelemetry.CoreClockMHz} / {RadeonTelemetry.MemoryClockMHz} MHz" : "N/D",
                 GpuTemp = hasGpu ? $"{RadeonTelemetry.EdgeTempC:F0}° / {RadeonTelemetry.HotspotTempC:F0}°C" : "N/D",
                 GpuPowerFan = hasGpu ? $"{RadeonTelemetry.BoardPowerWatts:F0}W • {RadeonTelemetry.FanRpm} RPM" : "N/D",
-                FrametimeText = ftText,
-                FrametimeHex = ftHex
+                FrametimeText = HudSettings.ShowFrametime ? _lastHudFpsText : "-",
+                FrametimeHex = _lastHudFpsHex
             });
         }
 
@@ -1053,13 +1047,13 @@ public sealed partial class MainViewModel
         bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
         int? driverFps = hasGpu && RadeonTelemetry.CurrentFps >= 5 ? RadeonTelemetry.CurrentFps : null;
         var ft = _frametimeMonitor.Sample(driverFps);
-        string ftHex = !ft.IsLive
+        _lastHudFpsHex = !ft.IsLive
             ? "#8B95A5"
             : (ft.StutterPercent >= 8.0 ? "#E05D66" : (ft.StutterPercent >= 2.5 ? "#E5A93C" : "#43C481"));
-        string ftText = ft.IsLive
+        _lastHudFpsText = ft.IsLive
             ? $"{ft.AverageFps:F0} FPS ({ft.AverageFrametimeMs:F1}ms • 1%L {ft.OnePercentLowFps:F0})"
             : ft.StatusBadge;
-        GamingOverlayFpsUpdated?.Invoke(this, (ftText, ftHex));
+        GamingOverlayFpsUpdated?.Invoke(this, (_lastHudFpsText, _lastHudFpsHex));
     }
 
     private void DisposeEnthusiastLab()

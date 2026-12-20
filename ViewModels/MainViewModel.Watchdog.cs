@@ -75,10 +75,21 @@ public sealed partial class MainViewModel
         if (hardReboot != null)
         {
             _watchdog.RecordHardRebootForensics(hardReboot);
-            string banner = $"⚠ SCATOLA NERA: rilevato riavvio imprevisto della sessione precedente! {hardReboot.ProbableCause}";
+
+            // Auto-heal Profiles Table & active profile to break infinite crash loops!
+            bool wasManualCrash = hardReboot.PreviousSession.ActiveMode.Contains("Manual", StringComparison.OrdinalIgnoreCase);
+            bool wasIdleCoCrash = hardReboot.WasIdleCrash && hardReboot.PreviousSession.PerCoreCoSummary.Contains('-');
+            string healNote = HealProfilesTableAfterCrash(
+                isManualFreqCrash: wasManualCrash || hardReboot.PreviousSession.LastClockMHz >= Safety.DefaultAllCoreFreqMHz + 150,
+                crashedFreqMHz: Math.Max(hardReboot.PreviousSession.ManualFreqMHz, (int)Math.Round(hardReboot.PreviousSession.LastClockMHz)),
+                isIdleCoCrash: wasIdleCoCrash);
+
+            string banner = $"⚠ SCATOLA NERA: rilevato riavvio imprevisto! {hardReboot.ProbableCause}" +
+                            (string.IsNullOrEmpty(healNote) ? string.Empty : $" | Auto-cura: {healNote}");
             WatchdogStatusText = banner;
             LastSmuActionBanner = banner;
             AppendLog($"[Scatola Nera] {hardReboot.CompactSummary}");
+            if (!string.IsNullOrEmpty(healNote)) AppendLog($"[Scatola Nera Auto-Cura] {healNote}");
         }
 
         // Arm Black-Box immediately for this new session (CleanExit=false until graceful close)

@@ -15,14 +15,14 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Hypekagest")]
 [assembly: AssemblyProduct("RyzenTuner by Hypekagest")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Hypekagest. Tutti i diritti riservati.")]
-[assembly: AssemblyVersion("5.1.17.0")]
-[assembly: AssemblyFileVersion("5.1.17.0")]
+[assembly: AssemblyVersion("5.1.18.0")]
+[assembly: AssemblyFileVersion("5.1.18.0")]
 
 namespace RyzenTunerSetup
 {
     internal static class Program
     {
-        public const string AppVersion = "5.1.17";
+        public const string AppVersion = "5.1.18";
         public const string AppDisplayName = "RyzenTuner";
         public const string Publisher = "Hypekagest";
         public const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RyzenTuner_Hypekagest";

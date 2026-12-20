@@ -711,7 +711,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.17 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.18 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -1763,9 +1763,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         foreach (var r in ProfilesTable) r.IsActive = ReferenceEquals(r, row);
         SelectedProfileRow = row;
 
-        // Propagate certified per-core CO curve cleanly to dynamic PBO2 workload tiers (1T-4T, 5T-8T, 9T-16T)
-        // WITHOUT overwriting ALL (GAME), ALL (AVX2), MANUAL OC, or user CUSTOM #1/#2 rows!
-        foreach (string tierName in new[] { "1T-4T", "5T-8T", "9T-16T" })
+        // Propagate certified per-core CO curve cleanly to ALL PBO2/Gaming workload tiers
+        foreach (string tierName in new[] { "1T-4T", "5T-8T", "9T-16T", "ALL (GAME)", "ALL (AVX2)" })
         {
             var tierRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals(tierName, StringComparison.OrdinalIgnoreCase));
             if (tierRow != null)
@@ -1778,16 +1777,155 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _profileService.SaveProfilesTable(ProfilesTable);
     }
 
+    /// <summary>
+    /// Resets the Profiles Table to clean hardware-calibrated defaults for the detected Ryzen CPU.
+    /// </summary>
+    public void ResetProfilesTableToDefaults()
+    {
+        var defaults = ProfileService.CreateDefaultProfilesTable(Topology.PhysicalCores, Safety);
+        ProfilesTable.Clear();
+        foreach (var row in defaults)
+        {
+            AttachProfileRowEvents(row);
+            ProfilesTable.Add(row);
+        }
+        _profileService.SaveProfilesTable(ProfilesTable);
+        SelectedProfileRow = ProfilesTable.FirstOrDefault();
+        LastSmuActionBanner = $"↺ Profiles Table ripristinata ai valori sicuri calibrati per {Safety.Codename}.";
+        AppendLog($"[Profiles Table] {LastSmuActionBanner}");
+    }
+
+    /// <summary>
+    /// Automatically softens Profiles Table &amp; active profile after a silent hard-reboot or CPU WHEA crash
+    /// to break infinite crash loops across ALL Ryzen generations!
+    /// </summary>
+    public string HealProfilesTableAfterCrash(
+        bool isManualFreqCrash,
+        int crashedFreqMHz,
+        bool isIdleCoCrash,
+        int? specificWheaCoreIndex = null)
+    {
+        var actions = new List<string>();
+        bool tableChanged = false;
+        int maxVidMv = (int)Math.Round(Safety.HardMaxVoltageV * 1000.0);
+
+        if (isManualFreqCrash && crashedFreqMHz > Safety.MinManualFreqMHz)
+        {
+            int safeCeilingMHz = Safety.ClampFrequencyMHz(crashedFreqMHz - 50);
+            foreach (var row in ProfilesTable)
+            {
+                if (row.TargetFreqMHz > safeCeilingMHz)
+                {
+                    row.TargetFreqMHz = safeCeilingMHz;
+                    row.VidMv = Math.Min(maxVidMv, row.VidMv + 15);
+                    row.UpdatedAtUtc = DateTime.UtcNow;
+                    tableChanged = true;
+                }
+            }
+            if (SelectedProfile != null && SelectedProfile.ManualAllCoreFreqMHz > safeCeilingMHz)
+            {
+                SelectedProfile.ManualAllCoreFreqMHz = safeCeilingMHz;
+                SelectedProfile.ManualVoltageV = Safety.ClampVoltage(SelectedProfile.ManualVoltageV + 0.015);
+                SaveCurrentProfile();
+                RaiseProfilePropertyChanges();
+            }
+            actions.Add($"Tetto frequenze Profiles Table abbassato a ≤ {safeCeilingMHz} MHz (+15 mV)");
+        }
+
+        if (isIdleCoCrash || specificWheaCoreIndex.HasValue)
+        {
+            var tierNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "1T-4T", "5T-8T", "9T-16T", "ALL (GAME)", "ALL (AVX2)"
+            };
+
+            if (specificWheaCoreIndex.HasValue)
+            {
+                int cIdx = specificWheaCoreIndex.Value;
+                var core = Cores.FirstOrDefault(c => c.CoreIndex == cIdx);
+                if (core != null)
+                {
+                    int healedCo = core.CurveOptimizerOffset;
+                    foreach (var row in ProfilesTable)
+                    {
+                        if (!row.IsManualOcRow && row.PerCoreCo.TryGetValue(cIdx, out int curCo) && curCo < healedCo)
+                        {
+                            row.PerCoreCo[cIdx] = healedCo;
+                            row.UpdatedAtUtc = DateTime.UtcNow;
+                            tableChanged = true;
+                        }
+                    }
+                    actions.Add($"Core {cIdx} CO aggiornato a {healedCo:+#;-#;0} in tutta la Profiles Table");
+                }
+            }
+            else
+            {
+                // Idle C-State crash: relax all negative CO values by +5 across active profile & table tiers
+                bool relaxedAnyCore = false;
+                foreach (var core in Cores)
+                {
+                    if (core.CurveOptimizerOffset < 0)
+                    {
+                        int relaxed = Math.Min(0, core.CurveOptimizerOffset + 5);
+                        core.CurveOptimizerOffset = relaxed;
+                        core.RecommendedCoOffset = relaxed;
+                        relaxedAnyCore = true;
+                    }
+                }
+                if (relaxedAnyCore && SelectedProfile != null)
+                {
+                    SaveCurrentProfile();
+                }
+
+                foreach (var row in ProfilesTable)
+                {
+                    if (row.IsManualOcRow) continue;
+                    if (!tierNames.Contains(row.Name) && !ProfileService.IsAutoTunerProfileName(row.Name)) continue;
+                    bool rowDirty = false;
+                    foreach (int k in row.PerCoreCo.Keys.ToList())
+                    {
+                        if (row.PerCoreCo[k] < 0)
+                        {
+                            row.PerCoreCo[k] = Math.Min(0, row.PerCoreCo[k] + 5);
+                            rowDirty = true;
+                        }
+                    }
+                    if (rowDirty)
+                    {
+                        row.UpdatedAtUtc = DateTime.UtcNow;
+                        tableChanged = true;
+                    }
+                }
+                if (relaxedAnyCore || tableChanged)
+                {
+                    actions.Add("CO negativi alleggeriti di +5 su profilo attivo e Profiles Table (anti-loop crash in idle)");
+                }
+            }
+        }
+
+        if (tableChanged)
+        {
+            _profileService.SaveProfilesTable(ProfilesTable);
+            // Force DataGrid cell refresh for CoAvgDisplay / TargetFreqMHz
+            var snapshot = ProfilesTable.ToList();
+            ProfilesTable.Clear();
+            foreach (var r in snapshot) ProfilesTable.Add(r);
+        }
+
+        return actions.Count > 0 ? string.Join(" • ", actions) : string.Empty;
+    }
+
     private void UpdateProfilesTableFromAllCoreOc(AllCoreOcResult res)
     {
         int vidMv = (int)Math.Round(Safety.ClampVoltage(res.RecommendedVoltageV) * 1000.0);
+        int maxVidMv = (int)Math.Round(Safety.HardMaxVoltageV * 1000.0);
 
         var manualRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("MANUAL OC", StringComparison.OrdinalIgnoreCase));
         if (manualRow != null)
         {
             manualRow.Enabled = Safety.SupportsManualAllCoreOc;
             manualRow.Dynamic = false;
-            manualRow.TargetFreqMHz = res.RecommendedFreqMHz;
+            manualRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz);
             manualRow.VidMv = vidMv;
             manualRow.UpdatedAtUtc = DateTime.UtcNow;
         }
@@ -1796,7 +1934,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         if (avxRow != null)
         {
             avxRow.Enabled = true;
-            avxRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz - 25);
+            avxRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz - 50);
             avxRow.VidMv = Math.Max(950, vidMv - 15);
             avxRow.UpdatedAtUtc = DateTime.UtcNow;
         }
@@ -1804,28 +1942,30 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var midMultiRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("9T-16T", StringComparison.OrdinalIgnoreCase));
         if (midMultiRow != null)
         {
-            midMultiRow.TargetFreqMHz = res.RecommendedFreqMHz;
+            midMultiRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz);
             midMultiRow.VidMv = vidMv;
             midMultiRow.UpdatedAtUtc = DateTime.UtcNow;
         }
 
+        // CRITICAL FIX: overwrite (NEVER Math.Max against stale poisoned 4950 MHz rows!)
         var row5T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("5T-8T", StringComparison.OrdinalIgnoreCase));
         if (row5T != null)
         {
-            row5T.TargetFreqMHz = Safety.ClampFrequencyMHz(Math.Max(row5T.TargetFreqMHz, res.RecommendedFreqMHz + 50));
-            row5T.VidMv = Math.Min(1325, vidMv + 25);
+            row5T.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 50);
+            row5T.VidMv = Math.Min(maxVidMv, vidMv + 25);
             row5T.UpdatedAtUtc = DateTime.UtcNow;
         }
 
         var row1T = ProfilesTable.FirstOrDefault(r => r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase));
         if (row1T != null)
         {
-            row1T.TargetFreqMHz = Safety.ClampFrequencyMHz(Math.Max(row1T.TargetFreqMHz, res.RecommendedFreqMHz + 100));
+            row1T.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 100);
+            row1T.VidMv = Math.Min(maxVidMv, vidMv + 40);
             row1T.UpdatedAtUtc = DateTime.UtcNow;
         }
 
         var allGameRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase));
-        if (allGameRow != null && allGameRow.TargetFreqMHz < res.RecommendedFreqMHz)
+        if (allGameRow != null)
         {
             allGameRow.TargetFreqMHz = Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 25);
             allGameRow.VidMv = vidMv;
@@ -1833,7 +1973,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
 
         _profileService.SaveProfilesTable(ProfilesTable);
-        AppendLog($"[Profiles Table] Aggiornati MANUAL OC ({res.RecommendedFreqMHz} MHz), ALL (AVX2), 9T-16T, 5T-8T, 1T-4T e ALL (GAME) dai risultati All-Core OC.");
+        AppendLog($"[Profiles Table] Ricalibrati TUTTI i tier da All-Core OC: MANUAL {res.RecommendedFreqMHz} MHz, ALL (GAME) {Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 25)} MHz, 5T-8T {Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 50)} MHz, 1T-4T {Safety.ClampFrequencyMHz(res.RecommendedFreqMHz + 100)} MHz.");
     }
 
     private void UpdateProfilesTableFromGamingOc(PerCoreOcResult res)

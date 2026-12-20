@@ -1186,6 +1186,7 @@ public sealed partial class MainViewModel
                         targetCore.CurveOptimizerOffset = newCo;
                         targetCore.RecommendedCoOffset = newCo;
                         _mlEngine.ObserveCoreTest(Topology, targetCore.CoreIndex, oldCo, (int)Math.Round(targetCore.CurrentClockMHz), Safety.DefaultAllCoreVoltageV, false, true);
+                        HealProfilesTableAfterCrash(isManualFreqCrash: false, crashedFreqMHz: 0, isIdleCoCrash: false, specificWheaCoreIndex: targetCore.CoreIndex);
                         if (_smuBridge.LiveSmuWriteReady)
                         {
                             _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [targetCore.CoreIndex] = newCo });

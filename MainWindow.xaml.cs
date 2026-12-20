@@ -264,6 +264,19 @@ public partial class MainWindow : Window
         _vm.SaveCurrentCoreCoIntoSelectedRow();
     }
 
+    private void ResetProfilesTable_Click(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(
+            $"Ripristinare tutte le righe della Profiles Table ai valori sicuri calibrati per {_vm.Safety.Codename}?\n\n(Utile per eliminare vecchie frequenze non valide come 4950 MHz ereditate da versioni precedenti.)",
+            "RyzenTuner — Reset Profiles Table",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm == MessageBoxResult.Yes)
+        {
+            _vm.ResetProfilesTableToDefaults();
+        }
+    }
+
     private void DeleteAutoTunerProfile_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button btn && btn.Tag is AutoTunerProfileCardItem item)

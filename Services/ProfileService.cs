@@ -255,7 +255,7 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.17 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine("  RYZENTUNER v5.1.18 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
         sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");
@@ -437,16 +437,50 @@ public sealed class ProfileService
                 var loaded = JsonSerializer.Deserialize<List<ProfileTableRow>>(json, JsonOptions);
                 if (loaded != null && loaded.Count > 0)
                 {
+                    bool sanitizedAny = false;
+                    int minVidMv = (int)Math.Round(safety.MinSafeVoltageV * 1000.0);
+                    int maxVidMv = (int)Math.Round(safety.HardMaxVoltageV * 1000.0);
+
                     foreach (var row in loaded)
                     {
                         for (int i = 0; i < Math.Max(1, physicalCoreCount); i++)
                         {
                             if (!row.PerCoreCo.ContainsKey(i)) row.PerCoreCo[i] = 0;
+                            else
+                            {
+                                int clampedCo = safety.ClampCo(row.PerCoreCo[i]);
+                                if (clampedCo != row.PerCoreCo[i]) { row.PerCoreCo[i] = clampedCo; sanitizedAny = true; }
+                            }
+                        }
+
+                        // Sanitize stale / impossible frequencies or voltages from older versions or swapped CPUs!
+                        int clampedFreq = safety.ClampFrequencyMHz(row.TargetFreqMHz);
+                        if (clampedFreq != row.TargetFreqMHz)
+                        {
+                            row.TargetFreqMHz = clampedFreq;
+                            sanitizedAny = true;
+                        }
+                        int clampedVid = Math.Clamp(row.VidMv, minVidMv, maxVidMv);
+                        if (clampedVid != row.VidMv)
+                        {
+                            row.VidMv = clampedVid;
+                            sanitizedAny = true;
+                        }
+                        int clampedThm = Math.Clamp(row.ThermalLimitC, 60, safety.HardMaxThermalC);
+                        if (clampedThm != row.ThermalLimitC)
+                        {
+                            row.ThermalLimitC = clampedThm;
+                            sanitizedAny = true;
                         }
                         if (row.IsManualOcRow && !safety.SupportsManualAllCoreOc)
                         {
                             row.Enabled = false;
                         }
+                    }
+
+                    if (sanitizedAny)
+                    {
+                        SaveProfilesTable(loaded);
                     }
                     return loaded;
                 }

@@ -178,6 +178,11 @@ namespace RyzenTuner.SmuHost
                         {
                             HandleDiagRaw();
                         }
+                        else if (cmd == "EXIT_OC")
+                        {
+                            bool exited = TryExitManualOcMode();
+                            WriteLine(exited ? "OK|0" : "OK|1");
+                        }
                         else
                         {
                             WriteLine("ERR|Unknown or malformed command");
@@ -668,6 +673,101 @@ namespace RyzenTuner.SmuHost
             WriteLine("OK|" + sb.ToString());
         }
 
+        private static bool ReadOcModeFlag()
+        {
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetOcMode", Type.EmptyTypes);
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, null);
+                    if (r is bool) return (bool)r;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// Reliably exits AMD SMU Manual All-Core OC mode so Precision Boost 2 / PBO2 + CO resumes dynamic clocks.
+        /// Retries DisableOcMode and clears latched VID/frequency overrides if GetOcMode() stays true!
+        /// </summary>
+        private static bool TryExitManualOcMode()
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    InvokeOptional("DisableOcMode");
+                    InvokeOptional("StopBtcMode");
+                }
+                catch { }
+
+                System.Threading.Thread.Sleep(40);
+                if (!ReadOcModeFlag())
+                {
+                    return true;
+                }
+
+                // Fallback release sequence for SMU firmware that latches static multiplier/VID until explicitly cleared
+                try
+                {
+                    InvokeSmuStatusUint("SetOverclockCpuVid", 0u);
+                    InvokeBoolUint("SetFrequencyAllCore", 0u);
+                    InvokeOptional("DisableOcMode");
+                }
+                catch { }
+
+                System.Threading.Thread.Sleep(40);
+                if (!ReadOcModeFlag())
+                {
+                    return true;
+                }
+            }
+
+            return !ReadOcModeFlag();
+        }
+
+        private static int? ReadCorePsmMargin(uint coreInCcd, uint ccd)
+        {
+            try
+            {
+                MethodInfo getCoCcd = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
+                MethodInfo getCoMask = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint) });
+                MethodInfo makeMask = _cpuType.GetMethod("MakeCoreMask", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
+
+                object r = null;
+                if (getCoCcd != null)
+                {
+                    r = getCoCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
+                }
+                if (r == null && getCoMask != null)
+                {
+                    uint mask = coreInCcd;
+                    if (makeMask != null)
+                    {
+                        object mr = makeMask.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
+                        if (mr is uint) mask = (uint)mr;
+                    }
+                    r = getCoMask.Invoke(_cpu, new object[] { mask });
+                }
+
+                if (r is uint)
+                {
+                    // ZenStates-Core returns Nullable<uint> holding two's complement signed CO offset (e.g. 0xFFFFFFEC or 0xFFEC = -20)
+                    int signedVal = (int)(short)((uint)r & 0xFFFFu);
+                    if (signedVal >= -60 && signedVal <= 60) return signedVal;
+                }
+                else if (r is int)
+                {
+                    int iv = (int)r;
+                    if (iv >= -60 && iv <= 60) return iv;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         private static void HandlePbo(string[] parts)
         {
             uint pptW = uint.Parse(parts[1], CultureInfo.InvariantCulture);
@@ -677,8 +777,8 @@ namespace RyzenTuner.SmuHost
             uint pboScalar = parts.Length >= 6 ? uint.Parse(parts[5], CultureInfo.InvariantCulture) : 0u;
             uint fmaxMHz = parts.Length >= 7 ? uint.Parse(parts[6], CultureInfo.InvariantCulture) : 0u;
 
-            // Exit any manual/Ryzen Master fixed OC mode first so PBO2 limits take full control
-            InvokeOptional("DisableOcMode");
+            // Reliably exit any Manual / Ryzen Master fixed OC mode first so PBO2 dynamic clocks take full control!
+            bool ocExited = TryExitManualOcMode();
 
             bool okPpt = InvokeSmuStatusUint("SetPPTLimit", pptW * 1000u);
             bool okTdc = InvokeSmuStatusUint("SetTDCVDDLimit", tdcA * 1000u);
@@ -687,8 +787,12 @@ namespace RyzenTuner.SmuHost
             bool okScalar = pboScalar >= 1u && pboScalar <= 10u && InvokeSmuStatusUint("SetPBOScalar", pboScalar * 100u);
             bool okFmax = fmaxMHz >= 2500u && fmaxMHz <= 6200u && InvokeBoolUint("SetFMax", fmaxMHz);
 
+            // Re-verify OC mode stayed OFF after PBO limits were written
+            if (!ocExited) ocExited = TryExitManualOcMode();
+
             WriteLine("OK|" + (okPpt ? "1" : "0") + "|" + (okTdc ? "1" : "0") + "|" + (okEdc ? "1" : "0") +
-                      "|" + (okThm ? "1" : "0") + "|" + (okScalar ? "1" : "0") + "|" + (okFmax ? "1" : "0"));
+                      "|" + (okThm ? "1" : "0") + "|" + (okScalar ? "1" : "0") + "|" + (okFmax ? "1" : "0") +
+                      "|" + (ocExited ? "1" : "0"));
         }
 
         private static void HandleCo(string[] parts)
@@ -707,7 +811,7 @@ namespace RyzenTuner.SmuHost
                 object res = setSingleCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u, margin });
                 ok = res is bool && (bool)res;
             }
-            else if (setSingleMask != null)
+            if (!ok && setSingleMask != null)
             {
                 uint mask = coreInCcd;
                 if (makeMask != null)
@@ -719,7 +823,15 @@ namespace RyzenTuner.SmuHost
                 ok = res is bool && (bool)res;
             }
 
-            WriteLine(ok ? "OK" : "ERR|SetPsmMarginSingleCore returned false");
+            if (ok)
+            {
+                int? readback = ReadCorePsmMargin(coreInCcd, ccd);
+                WriteLine(readback.HasValue ? ("OK|" + readback.Value.ToString(CultureInfo.InvariantCulture)) : "OK");
+            }
+            else
+            {
+                WriteLine("ERR|SetPsmMarginSingleCore returned false");
+            }
         }
 
         private static void HandleOc(string[] parts)
@@ -740,7 +852,7 @@ namespace RyzenTuner.SmuHost
             uint tdcA = uint.Parse(parts[2], CultureInfo.InvariantCulture);
             uint edcA = uint.Parse(parts[3], CultureInfo.InvariantCulture);
 
-            InvokeOptional("DisableOcMode");
+            bool ocExited = TryExitManualOcMode();
             InvokeSmuStatusUint("SetPPTLimit", pptW * 1000u);
             InvokeSmuStatusUint("SetTDCVDDLimit", tdcA * 1000u);
             InvokeSmuStatusUint("SetEDCVDDLimit", edcA * 1000u);
@@ -751,7 +863,7 @@ namespace RyzenTuner.SmuHost
                 setAll.Invoke(_cpu, new object[] { 0 });
             }
 
-            WriteLine("OK");
+            WriteLine(ocExited ? "OK" : "OK|OC_LATCHED");
         }
 
         private static void HandleBiosSync(string[] parts)
@@ -829,36 +941,12 @@ namespace RyzenTuner.SmuHost
             }
             catch { }
 
-            MethodInfo getCoCcd = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
-            MethodInfo getCoMask = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint) });
-            MethodInfo makeMask = _cpuType.GetMethod("MakeCoreMask", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
-
             System.Text.StringBuilder coSb = new System.Text.StringBuilder();
             for (int i = 0; i < coreCount; i++)
             {
                 uint ccd = (uint)(i / 8);
                 uint coreInCcd = (uint)(i % 8);
-                int? margin = null;
-                try
-                {
-                    if (getCoCcd != null)
-                    {
-                        object r = getCoCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
-                        if (r is int) margin = (int)r;
-                    }
-                    else if (getCoMask != null)
-                    {
-                        uint mask = coreInCcd;
-                        if (makeMask != null)
-                        {
-                            object mr = makeMask.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
-                            if (mr is uint) mask = (uint)mr;
-                        }
-                        object r = getCoMask.Invoke(_cpu, new object[] { mask });
-                        if (r is int) margin = (int)r;
-                    }
-                }
-                catch { }
+                int? margin = ReadCorePsmMargin(coreInCcd, ccd);
 
                 if (margin.HasValue && margin.Value >= -60 && margin.Value <= 60)
                 {

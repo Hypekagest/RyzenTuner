@@ -1145,12 +1145,29 @@ public partial class MainWindow : Window
     private void CopyPresetToManualDram_Click(object sender, RoutedEventArgs e) => _vm.CopySelectedPresetToManualEditor();
     private void ApplyDramAiPreset_Click(object sender, RoutedEventArgs e) => _vm.SelectAiCalibratedDramPreset();
 
-    private void CopyDramBiosSheet_Click(object sender, RoutedEventArgs e)
+    private void SaveDramProfile_Click(object sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrEmpty(_vm.DramBiosSheetPreview))
+        var (_, sheetPath, cfg) = _vm.SaveActiveDramProfileAndSheet();
+        MessageBox.Show(
+            $"Profilo DRAM salvato ({cfg.TargetSpeedMtps} CL{cfg.Tcl}-{cfg.Trcdrd}-{cfg.Trp}-{cfg.Tras} @ {cfg.VdimmVolts:F2}V)!\n\nScheda pronta salvata in:\n{sheetPath}\n\nNota tecnica: i timing DDR4/DDR5 richiedono il training AGESA al riavvio — usa 'Riavvia nel BIOS UEFI' oppure apri AMD Ryzen Master ufficiale per applicarli in sicurezza.",
+            "DRAM OC Lab — Profilo Salvato",
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
+    }
+
+    private void RebootToUefiBios_Click(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(
+            "Vuoi salvare la scheda DRAM e riavviare il PC entrando DIRETTAMENTE nel BIOS UEFI?\n\n(Consiglio: fotografa i valori mostrati nella scheda prima di confermare, così li inserisci al volo nel BIOS senza premere Canc/F2.)",
+            "DRAM OC Lab — Riavvio Diretto nel BIOS UEFI",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        var (ok, msg) = _vm.RebootDirectlyToUefiBios();
+        if (!ok)
         {
-            Clipboard.SetText(_vm.DramBiosSheetPreview);
-            MessageBox.Show("Scheda DRAM BIOS copiata negli appunti!", "DRAM OC Lab", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(msg, "Riavvio UEFI", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 

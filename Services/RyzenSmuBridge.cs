@@ -289,17 +289,26 @@ public sealed class RyzenSmuBridge : IDisposable
             bool okThm = parts.Length > 4 && parts[4] == "1";
             bool okScalar = parts.Length > 5 && parts[5] == "1";
             bool okFmax = parts.Length > 6 && parts[6] == "1";
+            bool ocExited = parts.Length <= 7 || parts[7] == "1";
 
             string extras = string.Empty;
             if (okThm) extras += $", THM={safeThm}°C";
             if (okScalar) extras += $", Scalar={safeScalar}x";
             if (okFmax) extras += $", FMax={safeFmax}MHz";
+            string ocNote = ocExited
+                ? " • Boost dinamico PBO2 attivo (Manual OC disattivato)"
+                : " • ⚠ ATTENZIONE: l'SMU riporta ancora Manual OC attivo (se il clock resta fisso, imposta CPU Ratio su Auto nel BIOS o fai un riavvio a freddo!)";
+
+            if (!ocExited)
+            {
+                DiagnosticLogged?.Invoke("SMU_WRITE", "PBO: DisableOcMode left GetOcMode()=true (latched by BIOS/AGESA)");
+            }
 
             return new SmuApplyResult
             {
                 Success = okPpt || okTdc || okEdc || okThm || okScalar || okFmax,
                 SimulatedOnly = false,
-                Message = $"SMU Live override PBO2 applicato: PPT={safePpt}W ({(okPpt ? "OK" : "N/A")}), TDC={safeTdc}A ({(okTdc ? "OK" : "N/A")}), EDC={safeEdc}A ({(okEdc ? "OK" : "N/A")}){extras}."
+                Message = $"SMU Live PBO2 applicato: PPT={safePpt}W ({(okPpt ? "OK" : "N/A")}), TDC={safeTdc}A ({(okTdc ? "OK" : "N/A")}), EDC={safeEdc}A ({(okEdc ? "OK" : "N/A")}){extras}{ocNote}."
             };
         }
 
@@ -336,7 +345,9 @@ public sealed class RyzenSmuBridge : IDisposable
         }
 
         int applied = 0;
-        foreach (var kv in offsets)
+        int verifiedReadback = 0;
+        var readbackSummary = new List<string>();
+        foreach (var kv in offsets.OrderBy(k => k.Key))
         {
             int safeCo = env.ClampCo(kv.Value);
             var mapping = _topology.CoreMappings.FirstOrDefault(m => m.PhysicalCoreIndex == kv.Key);
@@ -344,9 +355,15 @@ public sealed class RyzenSmuBridge : IDisposable
             uint coreInCcd = (uint)(kv.Key % 8);
 
             string? resp = SendCommand($"CO|{coreInCcd}|{ccd}|{safeCo}", isWriteOrCritical: true);
-            if (resp == "OK")
+            if (!string.IsNullOrEmpty(resp) && (resp == "OK" || resp.StartsWith("OK|", StringComparison.Ordinal)))
             {
                 applied++;
+                if (resp.StartsWith("OK|", StringComparison.Ordinal) &&
+                    int.TryParse(resp.Substring(3), NumberStyles.Integer, CultureInfo.InvariantCulture, out int hwCo))
+                {
+                    if (hwCo == safeCo) verifiedReadback++;
+                    readbackSummary.Add($"C{kv.Key}:{hwCo:+#;-#;0}");
+                }
             }
             else
             {
@@ -354,11 +371,16 @@ public sealed class RyzenSmuBridge : IDisposable
             }
         }
 
+        string verifyNote = verifiedReadback > 0
+            ? $" (VERIFICATO HW {verifiedReadback}/{offsets.Count}: {string.Join(" ", readbackSummary.Take(8))})"
+            : string.Empty;
+        DiagnosticLogged?.Invoke("SMU_WRITE", $"CO batch: {applied}/{offsets.Count} applied, {verifiedReadback} hw-verified");
+
         return new SmuApplyResult
         {
             Success = applied > 0,
             SimulatedOnly = false,
-            Message = $"Curve Optimizer applicato LIVE su {applied}/{offsets.Count} core via SMU."
+            Message = $"Curve Optimizer applicato LIVE su {applied}/{offsets.Count} core via SMU{verifyNote}."
         };
     }
 
@@ -432,13 +454,16 @@ public sealed class RyzenSmuBridge : IDisposable
         string cmd = $"RESET|{env.DefaultPptW}|{env.DefaultTdcA}|{env.DefaultEdcA}";
         string? resp = SendCommand(cmd, isWriteOrCritical: true);
         DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} => {resp ?? "null"}");
-        if (resp == "OK")
+        if (resp == "OK" || resp == "OK|OC_LATCHED")
         {
+            bool latched = resp == "OK|OC_LATCHED";
             return new SmuApplyResult
             {
                 Success = true,
                 SimulatedOnly = false,
-                Message = "SMU ripristinato LIVE in sicurezza a Stock / PBO Auto (CO = 0)."
+                Message = latched
+                    ? "SMU ripristinato a Stock/CO=0, ma Manual OC risulta ancora bloccato dal BIOS/AGESA (riavvia a freddo o imposta CPU Ratio su Auto nel BIOS)."
+                    : "SMU ripristinato LIVE in sicurezza a Stock / PBO Auto (Manual OC disattivato, CO = 0)."
             };
         }
 

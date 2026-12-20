@@ -623,7 +623,7 @@ public sealed class AutoTunerProfileCardItem
     public string BadgeText => IsActive ? "ATTIVO" : "PRONTO";
     public string BadgeBgHex => IsActive ? "#182C23" : "#232732";
     public string BadgeFgHex => IsActive ? "#43C481" : "#98A2B3";
-    public string ActionButtonText => IsActive ? "✓ Attivo" : "⚡ Attiva";
+    public string ActionButtonText => IsActive ? "✓ Attivo" : "⚡ Applica";
 }
 
 /// <summary>
@@ -694,7 +694,7 @@ public sealed class ProfileTableRow : INotifyPropertyChanged
     };
 
     public string NameColorHex => _isActive ? "#43C481" : "#E4E7EC";
-    public string ActionButtonText => _isActive ? "✓" : "⚡";
+    public string ActionButtonText => _isActive ? "✓ Attivo" : "⚡ Applica";
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? prop = null) =>

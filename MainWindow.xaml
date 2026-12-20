@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v5.1.15 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
+        Title="RyzenTuner v5.1.16 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v5.1.15 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v5.1.16 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource CaptionButton}" Click="WindowMinimize_Click" ToolTip="Riduci a icona">
@@ -75,7 +75,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v5.1.15 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v5.1.16 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -348,7 +348,7 @@
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                     <Button Content="💾 Salva" Style="{StaticResource SecondaryButton}" Padding="10,5" FontSize="12" Click="SaveProfilesTable_Click" Margin="0,0,6,0" />
-                                    <Button Content="⚡ Attiva Selezionato" Style="{StaticResource PrimaryButton}" Padding="11,5" FontSize="12" Click="ActivateSelectedProfileRow_Click" />
+                                    <Button Content="⚡ Applica Selezionato" Style="{StaticResource PrimaryButton}" Padding="11,5" FontSize="12" Click="ActivateSelectedProfileRow_Click" />
                                 </StackPanel>
                             </DockPanel>
 
@@ -852,6 +852,7 @@
                         <StackPanel>
                             <TextBlock Text="PROFILI PBO2 &amp; BIOS" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,8" />
                             <ComboBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}" DisplayMemberPath="Name" Margin="0,0,0,8" />
+                            <Button Content="⚡ Applica Profilo Selezionato (SMU Live)" Style="{StaticResource PrimaryButton}" Click="ApplyLiveSmu_Click" Margin="0,0,0,8" />
 
                             <Grid Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
@@ -1470,7 +1471,7 @@
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Content="🌐 Apri Guida Completa nel Browser" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="14,0,0,0" Click="OpenHtmlGuide_Click" />
                                 <StackPanel>
-                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.15" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.16" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
                                     <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}"
                                                Text="Spiegata in italiano semplice anche se parti da zero: cosa significa ogni sigla, cosa fa ogni pulsante e da dove conviene iniziare. Clicca qualsiasi screenshot per ingrandirlo a schermo intero!" />
                                 </StackPanel>
@@ -1670,12 +1671,15 @@
                                     <ComboBox ItemsSource="{Binding DramPresets}" SelectedItem="{Binding SelectedDramPreset}" Margin="0,0,0,6" />
                                     <TextBlock Text="{Binding DramMlPrediction.Rationale}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8" />
                                     <WrapPanel>
-                                        <Button Content="⬅ Copia Preset nell'Editor" Style="{StaticResource PrimaryButton}" Click="CopyPresetToManualDram_Click" Margin="0,0,6,4" />
+                                        <Button Content="⬅ Carica Preset nell'Editor" Style="{StaticResource SecondaryButton}" Click="CopyPresetToManualDram_Click" Margin="0,0,6,4" />
                                         <Button Content="🧠 Calibra AI" Style="{StaticResource SecondaryButton}" Click="ApplyDramAiPreset_Click" Margin="0,0,6,4" />
-                                        <Button Content="📋 Copia BIOS" Style="{StaticResource SecondaryButton}" Click="CopyDramBiosSheet_Click" Margin="0,0,6,4" />
+                                        <Button Content="💾 Salva Profilo" Style="{StaticResource PrimaryButton}" Click="SaveDramProfile_Click" Margin="0,0,6,4" />
+                                        <Button Content="🔄 Riavvia nel BIOS UEFI" Style="{StaticResource SecondaryButton}" Click="RebootToUefiBios_Click" Margin="0,0,6,4" ToolTip="Riavvia il PC entrando direttamente nel BIOS UEFI senza dover premere Canc/F2" />
+                                        <Button Content="🚀 Apri Ryzen Master" Style="{StaticResource SecondaryButton}" IsEnabled="{Binding BackendStatus.RyzenMasterInstalled}" Click="LaunchRyzenMaster_Click" Margin="0,0,6,4" ToolTip="Apre AMD Ryzen Master per l'applicazione DRAM via driver ufficiale AMD AOD + riavvio" />
                                         <Button Content="⬇ .TXT" Style="{StaticResource SecondaryButton}" Click="ExportDramBiosSheet_Click" Margin="0,0,6,4" />
-                                        <Button Content="💾 .JSON" Style="{StaticResource SecondaryButton}" Click="ExportDramJson_Click" Margin="0,0,0,4" />
+                                        <Button Content="⬇ .JSON" Style="{StaticResource SecondaryButton}" Click="ExportDramJson_Click" Margin="0,0,0,4" />
                                     </WrapPanel>
+                                    <TextBlock Text="ℹ I timing DDR4/DDR5 non possono essere cambiati a caldo mentre Windows usa la RAM (richiedono training AGESA al riavvio). Usa 'Riavvia nel BIOS UEFI' (o AMD Ryzen Master ufficiale) per applicarli in totale sicurezza senza rischiare corruzione NVRAM." FontSize="10.5" Foreground="#8C96A8" TextWrapping="Wrap" Margin="0,4,0,0" />
                                 </StackPanel>
                             </Border>
 

@@ -283,7 +283,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (SelectedProfile != null)
             {
-                bool changed = SelectedProfile.Mode != value;
+                var previousMode = SelectedProfile.Mode;
+                bool changed = previousMode != value;
                 if (changed)
                 {
                     SelectedProfile.Mode = value;
@@ -321,6 +322,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     OnPropertyChanged(nameof(IsModeManualOc));
                     OnPropertyChanged(nameof(IsManualModeInfoVisible));
                     RefreshBiosGuidePreview();
+
+                    // CRITICAL FIX: when leaving Manual All-Core OC for PBO2/Eco/Hybrid while SMU is live,
+                    // immediately exit SMU OC Mode & apply PBO2+CO so the static frequency (e.g. 4.6 GHz) is released!
+                    if (!_isInitializing &&
+                        previousMode == OperatingMode.ManualAllCoreOc &&
+                        value != OperatingMode.ManualAllCoreOc &&
+                        _smuBridge.LiveSmuWriteReady)
+                    {
+                        ApplyActiveModeToSmu();
+                    }
                 }
             }
         }
@@ -700,7 +711,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.15 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.16 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();

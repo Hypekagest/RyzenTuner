@@ -1024,6 +1024,41 @@ public sealed partial class MainViewModel
         AppendLog($"[DRAM OC Lab] Profilo esportato: {path}");
     }
 
+    public (string JsonPath, string SheetPath, DramOcPreset SavedPreset) SaveActiveDramProfileAndSheet()
+    {
+        var cfg = BuildActiveDramConfigPreset();
+        string dir = _profileService.ProfilesDirectory;
+        Directory.CreateDirectory(dir);
+        string jsonPath = Path.Combine(dir, "dram_profile_active.json");
+        string sheetPath = Path.Combine(dir, "RyzenTuner_DRAM_BIOS_Sheet.txt");
+        File.WriteAllText(jsonPath, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(sheetPath, DramPresetLibrary.GenerateDramBiosSheet(cfg, Topology, DramStick));
+        LastSmuActionBanner = $"✓ Profilo DRAM salvato ({cfg.TargetSpeedMtps} CL{cfg.Tcl}-{cfg.Trcdrd}-{cfg.Trp}-{cfg.Tras} @ {cfg.VdimmVolts:F2}V).";
+        AppendLog($"[DRAM OC Lab] {LastSmuActionBanner}");
+        return (jsonPath, sheetPath, cfg);
+    }
+
+    public (bool Success, string Message) RebootDirectlyToUefiBios()
+    {
+        try
+        {
+            SaveActiveDramProfileAndSheet();
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "shutdown.exe",
+                Arguments = "/r /fw /t 2 /c \"RyzenTuner: riavvio diretto nel BIOS UEFI per applicare i timing DRAM\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            System.Diagnostics.Process.Start(psi);
+            return (true, "Riavvio diretto nel BIOS UEFI avviato (2 secondi)...");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Impossibile avviare il riavvio UEFI (servono privilegi Amministratore): {ex.Message}");
+        }
+    }
+
     public void ApplyRadeonAiSweetSpot()
     {
         if (_radeonMlEngine == null || !IsRadeonGpuSupported) return;

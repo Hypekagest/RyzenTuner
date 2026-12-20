@@ -195,4 +195,17 @@ public partial class GamingOverlayWindow : Window
 
         EnforceTopMost();
     }
+
+    public void UpdateFps(string text, string hex)
+    {
+        TxtFrametime.Text = text;
+        PillFrametime.Visibility = (_settings.ShowFrametime && !string.IsNullOrEmpty(text) && text != "-")
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        try
+        {
+            TxtFrametime.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        }
+        catch { }
+    }
 }

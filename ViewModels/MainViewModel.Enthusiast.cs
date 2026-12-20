@@ -27,6 +27,7 @@ public sealed partial class MainViewModel
     private readonly ClockStretchingIpcDetector _ipcStretchDetector = new();
     private readonly VrmLlcAdvisorService _vrmLlcAdvisor = new();
     private readonly FrametimeMonitorService _frametimeMonitor = new();
+    private System.Windows.Threading.DispatcherTimer? _hudFpsTimer;
     private CpuCapabilityProfile _capabilities = new();
     private AppAwareProfileService? _appAwareService;
     private CancellationTokenSource? _vrmLlcCts;
@@ -85,6 +86,7 @@ public sealed partial class MainViewModel
     // #11 Gaming Micro-HUD Overlay & Global Hotkeys events
     public event EventHandler<bool>? GamingOverlayToggled;
     public event EventHandler<HudTelemetrySnapshot>? GamingOverlayTelemetryUpdated;
+    public event EventHandler<(string Text, string Hex)>? GamingOverlayFpsUpdated;
     public event EventHandler<HudOverlaySettings>? HudSettingsUpdated;
     public event EventHandler<bool>? GlobalHotkeysChanged;
 
@@ -118,7 +120,7 @@ public sealed partial class MainViewModel
     public bool HudShowGpuClockVram { get => HudSettings.ShowGpuClockVram; set { HudSettings.ShowGpuClockVram = value; SaveAndNotifyHudSettings(); } }
     public bool HudShowGpuTemp { get => HudSettings.ShowGpuTemp; set { HudSettings.ShowGpuTemp = value; SaveAndNotifyHudSettings(); } }
     public bool HudShowGpuPowerFan { get => HudSettings.ShowGpuPowerFan; set { HudSettings.ShowGpuPowerFan = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowFrametime { get => HudSettings.ShowFrametime; set { HudSettings.ShowFrametime = value; SaveAndNotifyHudSettings(); } }
+    public bool HudShowFrametime { get => HudSettings.ShowFrametime; set { HudSettings.ShowFrametime = value; SaveAndNotifyHudSettings(); SyncHudFpsTimerState(); } }
 
     public bool MinimizeToTray
     {
@@ -402,6 +404,8 @@ public sealed partial class MainViewModel
                 _settingsService.Save(_appSettings);
                 OnPropertyChanged();
                 GamingOverlayToggled?.Invoke(this, value);
+                if (!value) _frametimeMonitor.Stop();
+                SyncHudFpsTimerState();
                 AppendLog($"[Enthusiast Lab] Gaming Micro-HUD Overlay {(value ? "ATTIVATO" : "DISATTIVATO")}.");
             }
         }
@@ -464,6 +468,10 @@ public sealed partial class MainViewModel
         {
             AppAwareStatusText = "Monitoraggio attivo (ogni 2s): switch automatico tra Silent/Eco, ALL (GAME) e ALL (AVX2).";
         }
+
+        _hudFpsTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(333) };
+        _hudFpsTimer.Tick += (_, _) => TickFastHudFps();
+        SyncHudFpsTimerState();
 
         // Initial live reads if PawnIO SMU is already connected
         if (_smuBridge.LiveSmuWriteReady)
@@ -968,11 +976,12 @@ public sealed partial class MainViewModel
             bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
             int? driverFps = hasGpu && RadeonTelemetry.CurrentFps >= 5 ? RadeonTelemetry.CurrentFps : null;
             var ft = HudSettings.ShowFrametime ? _frametimeMonitor.Sample(driverFps) : new FrametimeSnapshot { IsLive = false };
-            string ftHex = ft.StutterPercent >= 8.0 ? "#E05D66" : (ft.StutterPercent >= 2.5 ? "#E5A93C" : "#43C481");
-            string ftText = !ft.IsLive ? "-"
-                : (driverFps.HasValue
-                    ? $"{ft.AverageFps:F0} FPS (1%L {ft.OnePercentLowFps:F0} • {ft.StatusBadge})"
-                    : $"{ft.AverageFps:F0} Hz ({ft.StatusBadge})");
+            string ftHex = !ft.IsLive
+                ? "#8B95A5"
+                : (ft.StutterPercent >= 8.0 ? "#E05D66" : (ft.StutterPercent >= 2.5 ? "#E5A93C" : "#43C481"));
+            string ftText = ft.IsLive
+                ? $"{ft.AverageFps:F0} FPS ({ft.AverageFrametimeMs:F1}ms • 1%L {ft.OnePercentLowFps:F0})"
+                : ft.StatusBadge;
             GamingOverlayTelemetryUpdated?.Invoke(this, new HudTelemetrySnapshot
             {
                 Profile = activeRowName,
@@ -1030,9 +1039,34 @@ public sealed partial class MainViewModel
         return false;
     }
 
+    private void SyncHudFpsTimerState()
+    {
+        if (_hudFpsTimer == null) return;
+        bool shouldRun = GamingOverlayEnabled && HudSettings.ShowFrametime;
+        if (shouldRun && !_hudFpsTimer.IsEnabled) _hudFpsTimer.Start();
+        else if (!shouldRun && _hudFpsTimer.IsEnabled) _hudFpsTimer.Stop();
+    }
+
+    private void TickFastHudFps()
+    {
+        if (!GamingOverlayEnabled || !HudSettings.ShowFrametime) return;
+        bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
+        int? driverFps = hasGpu && RadeonTelemetry.CurrentFps >= 5 ? RadeonTelemetry.CurrentFps : null;
+        var ft = _frametimeMonitor.Sample(driverFps);
+        string ftHex = !ft.IsLive
+            ? "#8B95A5"
+            : (ft.StutterPercent >= 8.0 ? "#E05D66" : (ft.StutterPercent >= 2.5 ? "#E5A93C" : "#43C481"));
+        string ftText = ft.IsLive
+            ? $"{ft.AverageFps:F0} FPS ({ft.AverageFrametimeMs:F1}ms • 1%L {ft.OnePercentLowFps:F0})"
+            : ft.StatusBadge;
+        GamingOverlayFpsUpdated?.Invoke(this, (ftText, ftHex));
+    }
+
     private void DisposeEnthusiastLab()
     {
+        _hudFpsTimer?.Stop();
         _vrmLlcCts?.Cancel();
         _vrmLlcCts?.Dispose();
+        _frametimeMonitor.Dispose();
     }
 }

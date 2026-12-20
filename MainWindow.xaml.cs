@@ -51,6 +51,7 @@ public partial class MainWindow : Window
         _vm.GamingOverlayToggled += (_, enabled) => Dispatcher.BeginInvoke(() => ToggleGamingOverlay(enabled));
         _vm.HudSettingsUpdated += (_, cfg) => Dispatcher.BeginInvoke(() => _gamingOverlay?.ApplySettings(cfg));
         _vm.GamingOverlayTelemetryUpdated += (_, hud) => Dispatcher.BeginInvoke(() => _gamingOverlay?.UpdateTelemetry(hud));
+        _vm.GamingOverlayFpsUpdated += (_, fps) => Dispatcher.BeginInvoke(() => _gamingOverlay?.UpdateFps(fps.Text, fps.Hex));
         _vm.GlobalHotkeysChanged += (_, enabled) => Dispatcher.BeginInvoke(() => _hotkeyService.Attach(this, enabled));
         _vm.RestartForUpdateRequested += (_, _) => Dispatcher.BeginInvoke(() => { _allowTrueExit = true; Application.Current.Shutdown(); });
 

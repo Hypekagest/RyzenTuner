@@ -709,6 +709,10 @@ public sealed partial class MainViewModel
             return new SmuApplyResult { Success = false, Message = "Nessuna GPU AMD Radeon RX 6000–9000 supportata." };
         }
         var res = _radeonBridge.ApplyProfileLive(RadeonProfile);
+        if (!res.Success)
+        {
+            _watchdog.RecordIssue("ERROR", "GPU_ADLX", "GPU_ADLX:APPLY_FAILED", $"ADLX Apply failed on {RadeonGpu.AdapterName}: {res.Message}", minIntervalSeconds: 30);
+        }
         RadeonDriverReadback = _radeonBridge.LastDriverReadback;
         _crashGuard.ArmBaselineNow();
         RadeonStatusText = res.Message;
@@ -1129,12 +1133,14 @@ public sealed partial class MainViewModel
                     GameCrashGuardStatus = gpuHeal.Summary;
                     LastSmuActionBanner = gpuHeal.Summary;
                     AppendLog(gpuHeal.Summary);
+                    _watchdog.RecordIssue("ERROR", "GPU_TDR", "GPU_TDR:4101_HEALED", $"{RadeonGpu.AdapterName}: {gpuHeal.Summary}", minIntervalSeconds: 30);
                 }
             }
 
             int? failingCoreIdx = _crashGuard.PollNewCpuWheaCore(_wheaService, Topology);
             if (failingCoreIdx.HasValue)
             {
+                _watchdog.RecordIssue("ERROR", "CPU_WHEA", $"CPU_WHEA:CORE_{failingCoreIdx.Value}", $"WHEA detected on Core {failingCoreIdx.Value} ({Safety.Codename})", minIntervalSeconds: 30);
                 var targetCore = Cores.FirstOrDefault(c => c.CoreIndex == failingCoreIdx.Value);
                 if (targetCore != null && targetCore.CurveOptimizerOffset < 0)
                 {

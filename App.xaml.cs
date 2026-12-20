@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
+using RyzenTuner.Services;
 
 namespace RyzenTuner;
 
@@ -12,6 +13,7 @@ public partial class App : Application
     {
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -24,7 +26,7 @@ public partial class App : Application
     {
         LogCrash("UI Exception", e.Exception);
         MessageBox.Show(
-            $"Si è verificato un errore in RyzenTuner:\n\n{e.Exception.GetBaseException().Message}\n\nDettagli salvati in crash.log nella cartella dell'applicazione.",
+            $"Si è verificato un errore in RyzenTuner:\n\n{e.Exception.GetBaseException().Message}\n\nIl Watchdog ha salvato il report anonimo e lo invierà automaticamente al prossimo riavvio per il fix.",
             "RyzenTuner — Errore",
             MessageBoxButton.OK,
             MessageBoxImage.Error);
@@ -40,8 +42,15 @@ public partial class App : Application
         }
     }
 
+    private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        LogCrash("Background Task Exception", e.Exception);
+        e.SetObserved();
+    }
+
     private static void LogCrash(string title, Exception ex)
     {
+        DiagnosticWatchdogService.RecordUnhandledCrash(title, ex);
         try
         {
             string logPath = Path.Combine(AppContext.BaseDirectory, "crash.log");

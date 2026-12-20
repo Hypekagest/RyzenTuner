@@ -644,7 +644,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.13 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.14 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -664,6 +664,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void SampleTelemetry()
     {
+        var tickSw = Stopwatch.StartNew();
         var (currentMhz, maxMhz, loads) = _telemetryService.SamplePerLogicalProcessor();
         double sumMhz = 0;
         double peakMhz = 0;
@@ -793,6 +794,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         TickEnthusiastTelemetry(sensors);
         TickRadeonTelemetry();
+
+        tickSw.Stop();
+        _watchdog.RecordTickPerformance(tickSw.Elapsed.TotalMilliseconds);
+        TickDiagnosticWatchdog();
 
         TelemetrySampled?.Invoke(this, (AverageClockMHz, PeakClockMHz, AverageLoadPercent, ProTelemetry.CurrentVdroopMv, LiveTempValue));
     }

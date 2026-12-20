@@ -922,10 +922,10 @@ public partial class MainWindow : Window
 
     private async void UploadDiagnosticReport_Click(object sender, RoutedEventArgs e)
     {
-        var (success, ticketId, msg) = await _vm.UploadDiagnosticReportAsync();
+        var (success, msg) = await _vm.UploadDiagnosticReportAsync();
         MessageBox.Show(
-            msg + (success ? $"\n\nComunica questo Ticket ID:\n{ticketId}" : string.Empty),
-            "RyzenTuner — Watchdog Diagnostico",
+            msg,
+            "RyzenTuner — Watchdog Telemetria",
             MessageBoxButton.OK,
             success ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }

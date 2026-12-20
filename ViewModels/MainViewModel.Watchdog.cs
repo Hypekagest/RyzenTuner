@@ -3,18 +3,36 @@ using RyzenTuner.Services;
 namespace RyzenTuner.ViewModels;
 
 /// <summary>
-/// v5.1.11 Cross-System Diagnostic Watchdog bindings &amp; commands:
-/// - Records SMU state flips, IPC timeouts/recoveries, and voltage/VID anomalies.
-/// - Exports a strictly anonymized diagnostic bundle (.zip) containing system_diagnostics.json,
-///   smu_raw_dump.txt, and watchdog.log.
-/// - Optionally uploads the anonymized snapshot to the private diagnostic endpoint and returns
-///   a short Ticket ID (e.g. RT-A3F91C) — never exposing any URL or username.
+/// v5.1.14 Advanced Fleet Diagnostic &amp; Performance Watchdog bindings:
+/// - Automatically consumes crash breadcrumbs from previous runs, tracks UI/SMU latency,
+///   SMU write rejections, ADLX errors, and WHEA/TDR anomalies.
+/// - Automatically syncs strictly anonymized digests to the centralized /watchdog/ingest feed
+///   so ALL issues across ALL PCs appear in 1 single permanent /watchdog/feed report (no Ticket IDs!).
 /// </summary>
 public sealed partial class MainViewModel
 {
     private readonly DiagnosticWatchdogService _watchdog = new();
     private bool _isUploadingDiagnostic;
-    private string _watchdogStatusText = "Watchdog attivo in background (log locale rotante + dump raw SMU/SVI2/PM). Nessun URL o dato personale nei report.";
+    private int _watchdogTickCounter;
+    private string _watchdogStatusText = "Watchdog automatico attivo: raccoglie anomalie, crash e latenza in forma anonima e aggiorna il feed centrale.";
+    private string _watchdogHealthSummary = "✓ 0 errori rilevati  •  Avvio in corso...";
+
+    public bool AutoWatchdogTelemetryEnabled
+    {
+        get => _appSettings.AutoWatchdogTelemetryEnabled;
+        set
+        {
+            if (_appSettings.AutoWatchdogTelemetryEnabled != value)
+            {
+                _appSettings.AutoWatchdogTelemetryEnabled = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+                WatchdogStatusText = value
+                    ? "Watchdog automatico attivo: invio anonimo di crash, anomalie e metriche di stabilità al feed centrale."
+                    : "Invio automatico disattivato (log locale sempre attivo; puoi comunque esportare lo .zip o inviare manualmente).";
+            }
+        }
+    }
 
     public bool IsUploadingDiagnostic
     {
@@ -30,11 +48,59 @@ public sealed partial class MainViewModel
         private set { _watchdogStatusText = value; OnPropertyChanged(); }
     }
 
+    public string WatchdogHealthSummary
+    {
+        get => _watchdogHealthSummary;
+        private set { _watchdogHealthSummary = value; OnPropertyChanged(); }
+    }
+
     private void InitializeDiagnosticWatchdog()
     {
         _smuBridge.DiagnosticLogged += (cat, msg) => _watchdog.Record(cat, msg, 15);
         _watchdog.Record("BOOT", $"RyzenTuner v{AutoUpdateService.GetCurrentAppVersion()} | CPU={Topology.ProcessorName} ({Safety.Codename}, {Topology.PhysicalCores}C/{Topology.LogicalProcessors}T)");
         _watchdog.Record("BOOT", $"GPU={RadeonGpu.AdapterName} ({RadeonGpu.VendorName}, Supported={RadeonGpu.Safety.IsSupported}) | Admin={_smuBridge.IsRunningAsAdmin} | PawnIO={_smuBridge.PawnIoDriverInstalled} | ZenStates={_smuBridge.ZenStatesCoreLoaded} | SmuLive={_smuBridge.LiveSmuWriteReady}");
+
+        if (_watchdog.ConsumePendingCrash())
+        {
+            WatchdogStatusText = "⚠ Rilevato crash della sessione precedente: invio automatico anonimo al feed diagnostico...";
+            AppendLog("[Watchdog] Rilevato crash della sessione precedente — report pronto per l'invio automatico.");
+        }
+
+        WatchdogHealthSummary = _watchdog.GetLiveHealthSummary();
+    }
+
+    private void TickDiagnosticWatchdog()
+    {
+        _watchdogTickCounter++;
+        if (_watchdogTickCounter % 5 != 0) return;
+
+        WatchdogHealthSummary = _watchdog.GetLiveHealthSummary();
+
+        if (AutoWatchdogTelemetryEnabled && !_isUploadingDiagnostic && _watchdog.ShouldAutoFlushNow())
+        {
+            _ = AutoFlushWatchdogAsync();
+        }
+    }
+
+    private async Task AutoFlushWatchdogAsync()
+    {
+        if (_isUploadingDiagnostic) return;
+        _isUploadingDiagnostic = true;
+        try
+        {
+            var snapshot = await Task.Run(BuildCurrentDiagnosticSnapshot);
+            var (success, message) = await _watchdog.IngestToCloudFeedAsync(snapshot, isAutoFlush: true);
+            if (success)
+            {
+                WatchdogStatusText = message;
+            }
+        }
+        catch { }
+        finally
+        {
+            _isUploadingDiagnostic = false;
+            OnPropertyChanged(nameof(CanUploadDiagnostic));
+        }
     }
 
     private DiagnosticSnapshotReport BuildCurrentDiagnosticSnapshot()
@@ -52,29 +118,30 @@ public sealed partial class MainViewModel
     {
         var snapshot = BuildCurrentDiagnosticSnapshot();
         string savedPath = _watchdog.ExportDiagnosticBundleZip(outputZipPath, snapshot);
-        string msg = $"✓ Bundle diagnostico esportato ({snapshot.TicketId}): {System.IO.Path.GetFileName(savedPath)}";
+        string msg = $"✓ Bundle diagnostico esportato: {System.IO.Path.GetFileName(savedPath)}";
         WatchdogStatusText = msg;
         LastSmuActionBanner = msg;
         AppendLog($"[Watchdog] {msg}");
         return (snapshot.TicketId, savedPath);
     }
 
-    public async Task<(bool Success, string TicketId, string Message)> UploadDiagnosticReportAsync()
+    public async Task<(bool Success, string Message)> UploadDiagnosticReportAsync()
     {
         if (IsUploadingDiagnostic)
-            return (false, string.Empty, "Invio già in corso...");
+            return (false, "Invio già in corso...");
 
         IsUploadingDiagnostic = true;
-        WatchdogStatusText = "Raccolta dump SMU/SVI2/PM e invio anonimo in corso...";
+        WatchdogStatusText = "Raccolta anomalie, prestazioni e dump SMU in corso...";
 
         try
         {
             var snapshot = await Task.Run(BuildCurrentDiagnosticSnapshot);
-            var (success, ticketId, message) = await _watchdog.UploadAnonymousDiagnosticAsync(snapshot);
+            var (success, message) = await _watchdog.IngestToCloudFeedAsync(snapshot, isAutoFlush: false);
             WatchdogStatusText = message;
+            WatchdogHealthSummary = _watchdog.GetLiveHealthSummary();
             LastSmuActionBanner = message;
             AppendLog($"[Watchdog] {message}");
-            return (success, ticketId, message);
+            return (success, message);
         }
         finally
         {

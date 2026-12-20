@@ -42,6 +42,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private ProfileTableRow? _selectedProfileRow;
     private CoreTelemetry? _selectedCore;
     private bool _isApplyingProfile;
+    private bool _isInitializing = true;
     private WindowsPowerPlan? _selectedPowerPlan;
     private BenchmarkResult? _selectedBenchmark;
 
@@ -280,15 +281,47 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         get => SelectedProfile?.Mode ?? OperatingMode.Pbo2CurveOptimizer;
         set
         {
-            if (SelectedProfile != null && SelectedProfile.Mode != value)
+            if (SelectedProfile != null)
             {
-                SelectedProfile.Mode = value;
-                OnPropertyChanged();
-                OnPropertyChanged(nameof(IsModeStockEco));
-                OnPropertyChanged(nameof(IsModePbo2Co));
-                OnPropertyChanged(nameof(IsModeHybridOc));
-                OnPropertyChanged(nameof(IsModeManualOc));
-                RefreshBiosGuidePreview();
+                bool changed = SelectedProfile.Mode != value;
+                if (changed)
+                {
+                    SelectedProfile.Mode = value;
+                    SelectedProfile.UpdatedAtUtc = DateTime.UtcNow;
+                }
+
+                // ALWAYS persist active mode & profile immediately so reopening RyzenTuner
+                // never reverts back to Manual All-Core OC!
+                if (!_isInitializing)
+                {
+                    try { _profileService.SaveProfile(SelectedProfile); } catch { }
+                    if (_appSettings != null && _settingsService != null && _appSettings.LastActiveMode != value)
+                    {
+                        _appSettings.LastActiveMode = value;
+                        if (value != OperatingMode.HybridOcDynamic)
+                        {
+                            _appSettings.HybridOcAutoStart = false;
+                        }
+                        _settingsService.Save(_appSettings);
+                    }
+                    if (value != OperatingMode.HybridOcDynamic && _hybridOcEnabled)
+                    {
+                        _hybridOcEnabled = false;
+                        _hybridOcEngine.SetEnabled(false, SelectedProfile, BuildHybridConfig());
+                        OnPropertyChanged(nameof(HybridOcEnabled));
+                    }
+                }
+
+                if (changed)
+                {
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsModeStockEco));
+                    OnPropertyChanged(nameof(IsModePbo2Co));
+                    OnPropertyChanged(nameof(IsModeHybridOc));
+                    OnPropertyChanged(nameof(IsModeManualOc));
+                    OnPropertyChanged(nameof(IsManualModeInfoVisible));
+                    RefreshBiosGuidePreview();
+                }
             }
         }
     }
@@ -297,6 +330,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsModePbo2Co { get => ActiveMode == OperatingMode.Pbo2CurveOptimizer; set { if (value) ActiveMode = OperatingMode.Pbo2CurveOptimizer; } }
     public bool IsModeHybridOc { get => ActiveMode == OperatingMode.HybridOcDynamic; set { if (value) ActiveMode = OperatingMode.HybridOcDynamic; } }
     public bool IsModeManualOc { get => ActiveMode == OperatingMode.ManualAllCoreOc; set { if (value) ActiveMode = OperatingMode.ManualAllCoreOc; } }
+    public bool IsManualModeInfoVisible => ActiveMode == OperatingMode.ManualAllCoreOc;
 
     public TuningProfile? SelectedProfile
     {
@@ -306,10 +340,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (_selectedProfile != value)
             {
                 _selectedProfile = value;
-                if (value != null && _appSettings != null && _settingsService != null &&
-                    !string.Equals(_appSettings.LastActiveProfileName, value.Name, StringComparison.OrdinalIgnoreCase))
+                if (value != null && !_isInitializing && _appSettings != null && _settingsService != null &&
+                    (!string.Equals(_appSettings.LastActiveProfileName, value.Name, StringComparison.OrdinalIgnoreCase) ||
+                     _appSettings.LastActiveMode != value.Mode))
                 {
                     _appSettings.LastActiveProfileName = value.Name;
+                    _appSettings.LastActiveMode = value.Mode;
                     _settingsService.Save(_appSettings);
                 }
                 OnPropertyChanged();
@@ -480,6 +516,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     _appSettings.HybridOcAutoStart = value;
                     _settingsService.Save(_appSettings);
                 }
+                if (value && !_isInitializing && SelectedProfile != null && SelectedProfile.Mode != OperatingMode.HybridOcDynamic)
+                {
+                    ActiveMode = OperatingMode.HybridOcDynamic;
+                }
                 OnPropertyChanged();
                 if (SelectedProfile != null)
                 {
@@ -621,6 +661,22 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                        ?? Profiles.FirstOrDefault(p => p.Name.Contains("Daily", StringComparison.OrdinalIgnoreCase))
                        ?? Profiles.FirstOrDefault();
 
+        // Restore the exact OperatingMode the user last left active (never force Manual All-Core OC!)
+        if (SelectedProfile != null && _appSettings.LastActiveMode.HasValue)
+        {
+            var savedMode = _appSettings.LastActiveMode.Value;
+            if (savedMode == OperatingMode.ManualAllCoreOc && !Safety.SupportsManualAllCoreOc)
+            {
+                savedMode = OperatingMode.Pbo2CurveOptimizer;
+            }
+            if (SelectedProfile.Mode != savedMode)
+            {
+                SelectedProfile.Mode = savedMode;
+                RaiseProfilePropertyChanges();
+            }
+        }
+        _isInitializing = false;
+
         foreach (var bench in _benchmarkService.LoadHistory())
         {
             BenchmarkHistory.Add(bench);
@@ -644,7 +700,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.14 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.15 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -2300,6 +2356,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(IsModePbo2Co));
         OnPropertyChanged(nameof(IsModeHybridOc));
         OnPropertyChanged(nameof(IsModeManualOc));
+        OnPropertyChanged(nameof(IsManualModeInfoVisible));
         OnPropertyChanged(nameof(ActivePpt));
         OnPropertyChanged(nameof(ActiveTdc));
         OnPropertyChanged(nameof(ActiveEdc));

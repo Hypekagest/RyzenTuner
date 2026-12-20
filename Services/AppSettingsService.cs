@@ -6,6 +6,7 @@ namespace RyzenTuner.Services;
 public sealed class AppSettings
 {
     public string LastActiveProfileName { get; set; } = string.Empty;
+    public Models.OperatingMode? LastActiveMode { get; set; }
     public bool AutoApplyOnStartup { get; set; }
     public bool StartMinimizedOnStartup { get; set; } = true;
     public bool HybridOcAutoStart { get; set; }

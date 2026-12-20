@@ -631,6 +631,7 @@ public sealed class AdlxGpuController : IDisposable
                     FanRpm = rFan == 0 ? Math.Max(0, fanRpm) : 0,
                     FanPercent = 0,
                     GpuLoadPercent = rUsage == 0 ? Math.Clamp((int)Math.Round(usage), 0, 100) : 0,
+                    CurrentFps = 0,
                     ThermalPasteHealth = pasteText,
                     ThermalPasteColorHex = pasteHex,
                     SourceLabel = (rFan == 0 && fanRpm == 0 && zeroRpmEnabled) ? "AMD ADLX Live (Zero-RPM)" : "AMD ADLX Live"

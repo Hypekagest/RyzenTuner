@@ -55,6 +55,7 @@ public sealed class ProTelemetrySnapshot
 public sealed class ProTelemetryAnalyzer
 {
     private double? _idleVcoreBaselineV;
+    private double _smoothedVdroopMv;
     private double _peakVdroopMv;
     private double _peakClockStretchPct;
     private double? _peakTempC;
@@ -64,6 +65,7 @@ public sealed class ProTelemetryAnalyzer
 
     public void ResetSessionPeaks()
     {
+        _smoothedVdroopMv = 0;
         _peakVdroopMv = 0;
         _peakClockStretchPct = 0;
         _peakTempC = null;
@@ -85,7 +87,9 @@ public sealed class ProTelemetryAnalyzer
         double targetManualVoltV,
         OperatingMode activeMode,
         RyzenSafetyEnvelope safety,
-        bool smuLiveReady = false)
+        bool smuLiveReady = false,
+        double? activeCoreClockMHz = null,
+        double? activeEffectiveClockMHz = null)
     {
         if (peakClockMHz > _sessionPeakClockMHz) _sessionPeakClockMHz = peakClockMHz;
 
@@ -105,47 +109,63 @@ public sealed class ProTelemetryAnalyzer
         }
 
         // 2. Real SVI2 Vdroop (mV) + VRM Load-Line Impedance (mOhm) + LLC Classification
+        // Real VRM Vdroop only occurs under meaningful sustained load! In PBO2+CO idle/light gaming,
+        // (RequestedVID - SVI2_Vcore) includes Curve Optimizer offset & C-state power saving, NOT VRM droop.
         double vdroopMv = 0;
         bool hasVdroopSensor = false;
         string vdroopSource = "SVI2";
+        bool underVrmLoad = activeMode == OperatingMode.ManualAllCoreOc
+            ? avgLoadPct >= 40.0
+            : (avgLoadPct >= 65.0 || (sensors.PackagePowerWatts.HasValue && sensors.PackagePowerWatts.Value >= 45.0) || (sensors.TdcAmps.HasValue && sensors.TdcAmps.Value >= 30.0));
 
         if (sensors.VcoreIsActual && sensors.VcoreVolts.HasValue && sensors.VcoreVolts.Value > 0.5)
         {
             hasVdroopSensor = true;
-            if (sensors.RequestedVidVolts.HasValue && sensors.RequestedVidVolts.Value > 0.6)
+            double rawDroop = 0;
+            if (activeMode == OperatingMode.ManualAllCoreOc && targetManualVoltV > 0.8)
             {
-                vdroopMv = Math.Round(Math.Max(0, (sensors.RequestedVidVolts.Value - sensors.VcoreVolts.Value) * 1000.0), 1);
-                vdroopSource = "VID-Vcore";
-            }
-            else if (activeMode == OperatingMode.ManualAllCoreOc && targetManualVoltV > 0.8)
-            {
-                vdroopMv = Math.Round(Math.Max(0, (targetManualVoltV - sensors.VcoreVolts.Value) * 1000.0), 1);
+                rawDroop = Math.Max(0, (targetManualVoltV - sensors.VcoreVolts.Value) * 1000.0);
                 vdroopSource = "Target-Vcore";
             }
-            else if (_idleVcoreBaselineV.HasValue)
+            else if (underVrmLoad && sensors.RequestedVidVolts.HasValue && sensors.RequestedVidVolts.Value > 0.6)
             {
-                vdroopMv = Math.Round(Math.Max(0, (_idleVcoreBaselineV.Value - sensors.VcoreVolts.Value) * 1000.0), 1);
+                rawDroop = Math.Max(0, (sensors.RequestedVidVolts.Value - sensors.VcoreVolts.Value) * 1000.0);
+                vdroopSource = "VID-Vcore";
+            }
+            else if (underVrmLoad && _idleVcoreBaselineV.HasValue)
+            {
+                rawDroop = Math.Max(0, (_idleVcoreBaselineV.Value - sensors.VcoreVolts.Value) * 1000.0);
                 vdroopSource = "Idle-Load";
             }
+            else
+            {
+                vdroopSource = "Carico leggero";
+            }
+
+            // Light EMA smoothing suppresses single-tick async VID/SVI2 sampling spikes
+            _smoothedVdroopMv = underVrmLoad
+                ? (_smoothedVdroopMv > 0.1 ? (_smoothedVdroopMv * 0.55 + rawDroop * 0.45) : rawDroop)
+                : rawDroop;
+            vdroopMv = Math.Round(_smoothedVdroopMv, 1);
         }
 
-        if (vdroopMv > _peakVdroopMv) _peakVdroopMv = vdroopMv;
+        if (underVrmLoad && vdroopMv > _peakVdroopMv) _peakVdroopMv = vdroopMv;
 
         double? vrmImpedanceMohm = null;
-        if (hasVdroopSensor && vdroopMv >= 1.0 && sensors.TdcAmps.HasValue && sensors.TdcAmps.Value >= 12.0)
+        if (hasVdroopSensor && underVrmLoad && vdroopMv >= 1.0 && sensors.TdcAmps.HasValue && sensors.TdcAmps.Value >= 15.0)
         {
             vrmImpedanceMohm = Math.Round(vdroopMv / sensors.TdcAmps.Value, 2);
         }
 
         string llcGrade = !hasVdroopSensor ? (smuLiveReady ? "Sensore SVI2 N/D" : "Richiede PawnIO")
             : _peakVdroopMv <= 15.0 ? "LLC Aggressivo"
-            : _peakVdroopMv <= 40.0 ? "LLC Ottimale"
-            : _peakVdroopMv <= 65.0 ? "Moderato (Alza LLC)"
-            : "Vdroop Critico!";
+            : _peakVdroopMv <= 45.0 ? "LLC Ottimale"
+            : _peakVdroopMv <= 80.0 ? "Moderato (Alza LLC)"
+            : "Vdroop Elevato";
 
         string vdroopColor = !hasVdroopSensor ? "#98A2B3"
-            : vdroopMv <= 40.0 ? "#43C481"
-            : vdroopMv <= 65.0 ? "#E5A93C"
+            : (!underVrmLoad || vdroopMv <= 45.0) ? "#43C481"
+            : vdroopMv <= 80.0 ? "#E5A93C"
             : "#E05D66";
 
         string impText = vrmImpedanceMohm.HasValue ? $" • {vrmImpedanceMohm.Value:F2} mΩ" : "";
@@ -154,25 +174,44 @@ public sealed class ProTelemetryAnalyzer
             ? $"Picco: -{_peakVdroopMv:F0} mV • {llcGrade}{impText} ({vdroopSource})"
             : (smuLiveReady ? "SMU attivo — in attesa lettura SVI2" : "Attiva PawnIO per Vdroop SVI2");
 
-        // 3. Ryzen Clock Stretching Index (%)
+        // 3. True Ryzen Clock Stretching Index (%)
+        // NEVER compare all-core average against 1T peak in PBO2 gaming (idle/light cores naturally run lower!).
+        // Measure true stretching ONLY from:
+        // (a) Real hardware Core Clock vs Effective Clock on heavily loaded cores (>= 75% load), OR
+        // (b) Manual All-Core OC target vs measured average clock under heavy all-core load (>= 85% load).
         double stretchPct = 0;
         double stretchMHz = 0;
-        double referenceClock = activeMode == OperatingMode.ManualAllCoreOc && targetManualFreqMHz > 2500
-            ? targetManualFreqMHz
-            : Math.Max(peakClockMHz, _sessionPeakClockMHz * 0.96);
 
-        if (avgLoadPct >= 45.0 && referenceClock > 2500 && avgClockMHz > 500 && avgClockMHz < referenceClock)
+        if (activeCoreClockMHz.HasValue && activeEffectiveClockMHz.HasValue &&
+            activeCoreClockMHz.Value > 2000 && activeEffectiveClockMHz.Value > 500 &&
+            activeEffectiveClockMHz.Value < activeCoreClockMHz.Value)
         {
-            stretchMHz = referenceClock - avgClockMHz;
-            stretchPct = Math.Clamp((stretchMHz / referenceClock) * 100.0, 0.0, 50.0);
-            if (stretchPct > _peakClockStretchPct) _peakClockStretchPct = stretchPct;
+            double delta = activeCoreClockMHz.Value - activeEffectiveClockMHz.Value;
+            // Small < 75 MHz delta is normal polling jitter between OS PDH and SMU effective clock
+            if (delta > 75.0)
+            {
+                stretchMHz = delta;
+                stretchPct = Math.Clamp((delta / activeCoreClockMHz.Value) * 100.0, 0.0, 50.0);
+                if (stretchPct > _peakClockStretchPct) _peakClockStretchPct = stretchPct;
+            }
+        }
+        else if (activeMode == OperatingMode.ManualAllCoreOc && targetManualFreqMHz > 2500 &&
+                 avgLoadPct >= 85.0 && avgClockMHz > 500 && avgClockMHz < targetManualFreqMHz)
+        {
+            double delta = targetManualFreqMHz - avgClockMHz;
+            if (delta > 75.0)
+            {
+                stretchMHz = delta;
+                stretchPct = Math.Clamp((delta / targetManualFreqMHz) * 100.0, 0.0, 50.0);
+                if (stretchPct > _peakClockStretchPct) _peakClockStretchPct = stretchPct;
+            }
         }
 
-        string stretchColor = stretchPct <= 2.5 ? "#43C481"
-            : stretchPct <= 7.0 ? "#E5A93C"
+        string stretchColor = stretchPct <= 3.5 ? "#43C481"
+            : stretchPct <= 8.0 ? "#E5A93C"
             : "#E05D66";
-        string stretchLabel = stretchPct <= 2.5 ? "Nessuno (100% eff.)"
-            : stretchPct <= 7.0 ? "Lieve (vicino limite)"
+        string stretchLabel = stretchPct <= 3.5 ? "Nessuno (100% eff.)"
+            : stretchPct <= 8.0 ? "Lieve (vicino limite)"
             : "STRETCHING ATTIVO!";
         string stretchDisplay = $"{stretchPct:F1}%";
         string stretchSub = $"Δ {stretchMHz:F0} MHz • Picco {_peakClockStretchPct:F1}% • {stretchLabel}";
@@ -215,12 +254,12 @@ public sealed class ProTelemetryAnalyzer
             limiterLabel = "LIMITE TERMICO";
             limiterColor = "#E05D66";
         }
-        else if (vdroopMv > 65.0)
+        else if (underVrmLoad && avgLoadPct >= (activeMode == OperatingMode.ManualAllCoreOc ? 60.0 : 75.0) && vdroopMv > 85.0)
         {
             limiterLabel = "VDROOP CRITICO";
             limiterColor = "#E05D66";
         }
-        else if (stretchPct > 7.0)
+        else if (stretchPct > 8.0)
         {
             limiterLabel = "CLOCK STRETCH";
             limiterColor = "#E5A93C";

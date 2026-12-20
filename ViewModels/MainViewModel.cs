@@ -723,7 +723,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.20 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.21 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -889,7 +889,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             }
         }
 
-        // Pro Telemetry Analytics (Real SVI2 Vdroop, VRM LLC Impedance, Clock Stretching %, Bottleneck Limiter, VSoC/FCLK, MHz/W)
+        // Compute average core & hardware effective clock ONLY across heavily loaded cores (>= 75% load) for true Clock Stretching detection!
+        var loadedCores = Cores.Where(c => c.LoadPercent >= 75.0 && c.CurrentClockMHz > 1500 && c.EffectiveClockMHz > 500).ToList();
+        double? activeCoreClk = loadedCores.Count > 0 ? loadedCores.Average(c => c.CurrentClockMHz) : null;
+        double? activeEffClk = loadedCores.Count > 0 ? loadedCores.Average(c => c.EffectiveClockMHz) : null;
+
+        // Pro Telemetry Analytics (Real SVI2 Vdroop, VRM LLC Impedance, True Clock Stretching %, Bottleneck Limiter, VSoC/FCLK, MHz/W)
         ProTelemetry = _proTelemetryAnalyzer.Analyze(
             sensors: sensors,
             avgClockMHz: AverageClockMHz,
@@ -903,7 +908,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             targetManualVoltV: ActiveManualVoltageV,
             activeMode: ActiveMode,
             safety: Safety,
-            smuLiveReady: _smuBridge.LiveSmuWriteReady);
+            smuLiveReady: _smuBridge.LiveSmuWriteReady,
+            activeCoreClockMHz: activeCoreClk,
+            activeEffectiveClockMHz: activeEffClk);
 
         // Tick Hybrid OC Watchdog if enabled (now receives REAL incremental WHEA count!)
         if (HybridOcEnabled && SelectedProfile != null)
@@ -914,8 +921,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         RamUsageText = $"{mem.UsedRamGB:F1} / {mem.TotalRamGB:F1} GB ({mem.MemoryLoadPercent}%)";
         UptimeText = $"Uptime {(int)mem.Uptime.TotalHours}h {mem.Uptime.Minutes:D2}m";
 
-        TickEnthusiastTelemetry(sensors);
         TickRadeonTelemetry();
+        TickEnthusiastTelemetry(sensors);
 
         tickSw.Stop();
         _watchdog.RecordTickPerformance(tickSw.Elapsed.TotalMilliseconds);

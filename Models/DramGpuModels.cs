@@ -172,6 +172,7 @@ public sealed class RadeonGpuLiveTelemetry
         ? $"{FanRpm} RPM"
         : (SourceLabel.Contains("Zero-RPM", StringComparison.OrdinalIgnoreCase) ? "0 RPM (Zero-RPM)" : "0 RPM");
     public int GpuLoadPercent { get; init; }
+    public int CurrentFps { get; init; }
     public string ThermalPasteHealth { get; init; } = "N/D";
     public string ThermalPasteColorHex { get; init; } = "#98A2B3";
     public string SourceLabel { get; init; } = "Rilevamento WMI";

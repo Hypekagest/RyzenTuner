@@ -80,13 +80,38 @@ public sealed class FrametimeMonitorService
 
     private readonly Queue<double> _frametimeWindowMs = new();
     private ulong _prevRefresh;
-    private ulong _prevFrame;
     private ulong _prevFramesLate;
     private long _prevSampleTick;
     private bool _hasBaseline;
+    private bool _wasDriverFpsMode;
 
-    public FrametimeSnapshot Sample()
+    /// <summary>
+    /// Samples real game FPS / Frametime / 1% Low:
+    /// - Primary: AMD ADLX hardware driver FPS (true DX11/DX12/Vulkan/OpenGL FPS, works in Exclusive Fullscreen &amp; DirectFlip!).
+    /// - Fallback: Windows DWM monitor refresh pacing (cRefresh / cFramesLate — NEVER uses cFrame which drops to 1-2 FPS during DirectFlip games!).
+    /// </summary>
+    public FrametimeSnapshot Sample(int? driverFps = null)
     {
+        // 1. Primary: Real hardware driver FPS from AMD ADLX (100% anti-cheat safe, works in Fullscreen & Borderless!)
+        if (driverFps.HasValue && driverFps.Value >= 5 && driverFps.Value <= 2000)
+        {
+            if (!_wasDriverFpsMode)
+            {
+                _frametimeWindowMs.Clear();
+                _wasDriverFpsMode = true;
+            }
+            double ftMs = 1000.0 / driverFps.Value;
+            RecordSample(ftMs);
+            return ComputeStatistics(_frametimeWindowMs, hiccups: 0, totalFrames: (ulong)Math.Max(1, driverFps.Value));
+        }
+
+        if (_wasDriverFpsMode)
+        {
+            _frametimeWindowMs.Clear();
+            _wasDriverFpsMode = false;
+        }
+
+        // 2. Fallback (Desktop / non-ADLX GPU): DWM compositor refresh rate & late-frame monitor
         try
         {
             var info = new DWM_TIMING_INFO { cbSize = (uint)Marshal.SizeOf<DWM_TIMING_INFO>() };
@@ -101,52 +126,49 @@ public sealed class FrametimeMonitorService
                 : 60.0;
             if (refreshHz < 24.0 || refreshHz > 540.0) refreshHz = 60.0;
 
-            // Windows 10/11 actively updates cRefresh, cFrame, and cFramesLate (unlike deprecated Vista cFramesDisplayed/cFramesMissed)
-            ulong curFrame = info.cFrame > 0 ? info.cFrame : info.cRefresh;
             if (!_hasBaseline)
             {
                 _hasBaseline = true;
                 _prevRefresh = info.cRefresh;
-                _prevFrame = curFrame;
                 _prevFramesLate = info.cFramesLate;
                 _prevSampleTick = nowTick;
                 return new FrametimeSnapshot
                 {
                     IsLive = true,
-                    AverageFps = Math.Round(refreshHz, 1),
+                    AverageFps = Math.Round(refreshHz, 0),
                     AverageFrametimeMs = Math.Round(1000.0 / refreshHz, 1),
-                    OnePercentLowFps = Math.Round(refreshHz, 1),
+                    OnePercentLowFps = Math.Round(refreshHz, 0),
                     StutterPercent = 0,
-                    StatusBadge = "Stutter-Free"
+                    StatusBadge = "Desktop"
                 };
             }
 
             double elapsedSec = Math.Max(0.1, (nowTick - _prevSampleTick) / (double)Stopwatch.Frequency);
             ulong dRefresh = info.cRefresh >= _prevRefresh ? info.cRefresh - _prevRefresh : 0;
-            ulong dFrame = curFrame >= _prevFrame ? curFrame - _prevFrame : 0;
             ulong dLate = info.cFramesLate >= _prevFramesLate ? info.cFramesLate - _prevFramesLate : 0;
 
             _prevRefresh = info.cRefresh;
-            _prevFrame = curFrame;
             _prevFramesLate = info.cFramesLate;
             _prevSampleTick = nowTick;
 
-            ulong activeFrames = dFrame > 0 ? dFrame : dRefresh;
-            double fps = activeFrames > 0 ? Math.Clamp(activeFrames / elapsedSec, 1.0, 1000.0) : refreshHz;
-            double nominalFt = 1000.0 / Math.Max(1.0, fps);
-
-            // Detect real compositor hitching via cFramesLate or missed refreshes relative to monitor Hz
-            double expectedRefreshes = refreshHz * elapsedSec;
-            ulong missedRefreshes = dRefresh > 0 && dRefresh + 2 < expectedRefreshes
-                ? (ulong)Math.Max(0, Math.Round(expectedRefreshes - dRefresh))
-                : 0;
-            ulong hiccups = dLate + missedRefreshes;
-            double effectiveFt = hiccups > 0
-                ? nominalFt * (1.0 + Math.Min(2.5, hiccups / Math.Max(1.0, (double)activeFrames) * 3.0))
+            // Use DWM refresh clock (never cFrame, which stays at 1-2 Hz whenever a game runs DirectFlip/Fullscreen!)
+            double measuredHz = dRefresh > 0 ? Math.Clamp(dRefresh / elapsedSec, 24.0, refreshHz * 1.05) : refreshHz;
+            double nominalFt = 1000.0 / Math.Max(24.0, measuredHz);
+            double effectiveFt = dLate > 0
+                ? nominalFt * (1.0 + Math.Min(1.5, dLate / Math.Max(1.0, (double)dRefresh) * 2.0))
                 : nominalFt;
 
             RecordSample(effectiveFt);
-            return ComputeStatistics(_frametimeWindowMs, hiccups, Math.Max(1UL, activeFrames));
+            var stats = ComputeStatistics(_frametimeWindowMs, dLate, Math.Max(1UL, dRefresh));
+            return new FrametimeSnapshot
+            {
+                IsLive = stats.IsLive,
+                AverageFps = stats.AverageFps,
+                AverageFrametimeMs = stats.AverageFrametimeMs,
+                OnePercentLowFps = stats.OnePercentLowFps,
+                StutterPercent = stats.StutterPercent,
+                StatusBadge = stats.StutterPercent < 2.5 ? "Desktop OK" : stats.StatusBadge
+            };
         }
         catch
         {

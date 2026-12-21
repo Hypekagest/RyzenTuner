@@ -5,9 +5,9 @@ using RyzenTuner.Services;
 namespace RyzenTuner.ViewModels;
 
 /// <summary>
-/// v5.1.24 — FPS &amp; Bottleneck Advisor (Radeon Advisor-style + deep CPU/RAM/GPU/CoD watchdog).
-/// Classifies live bottlenecks in real time, records full match telemetry sessions, runs a deep
-/// Windows/BIOS/RAM/GPU/CoD audit, and executes safe 1-click optimizations.
+/// v5.1.25 — Universal FPS &amp; Bottleneck Advisor (Radeon Advisor-style + live CPU/RAM/GPU watchdog).
+/// Uses GPU-Z exact PCIe BAR inspection for SAM/ReBAR, reads real FCLK:UCLK:MCLK 1:1 &amp; tRFC/tFAW live,
+/// never gives redundant advice for already-optimal hardware, and offers 1-click RAM timing recalculation.
 /// </summary>
 public sealed partial class MainViewModel
 {
@@ -15,6 +15,7 @@ public sealed partial class MainViewModel
     private LiveBottleneckSnapshot _liveBottleneck = new();
     private GameSessionSummary _sessionSummary = new();
     private CodConfigAuditResult _lastCodAudit = new();
+    private AdvisorSystemContext? _lastAdvisorContext;
     private FrametimeSnapshot _lastFrametimeSnapshot = new();
     private bool _fpsAdvisorAuditInitialized;
     private bool _isFpsAuditRunning;
@@ -66,8 +67,8 @@ public sealed partial class MainViewModel
 
     public bool HasCodWorkerFixAvailable => _lastCodAudit.Found && !_lastCodAudit.IsOptimal;
     public string CodFixButtonText => _lastCodAudit.Found
-        ? $"🎮 Fix CoD RendererWorkerCount ({_lastCodAudit.CurrentWorkerCount} → {_lastCodAudit.RecommendedWorkerCount})"
-        : "🎮 CoD Config non trovato";
+        ? $"🎮 Fix RendererWorkerCount ({_lastCodAudit.CurrentWorkerCount} → {_lastCodAudit.RecommendedWorkerCount})"
+        : "🎮 Config gioco non trovata";
 
     public string AdvisorGpuHeadroomText =>
         LiveBottleneck.IsGamingActive
@@ -95,32 +96,50 @@ public sealed partial class MainViewModel
 
     public void RefreshFpsAdvisorSessionNow()
     {
-        SessionSummary = _fpsAdvisor.BuildSessionSummary();
+        SessionSummary = _fpsAdvisor.BuildSessionSummary(_lastAdvisorContext);
     }
 
     public async Task RunFpsSystemAuditAsync()
     {
         if (IsFpsAuditRunning) return;
         IsFpsAuditRunning = true;
-        FpsAdvisorActionBanner = "Scansione hardware/Windows/RAM/GPU/CoD in corso...";
+        FpsAdvisorActionBanner = "Scansione hardware/Windows/RAM/GPU (incl. PCIe SAM/ReBAR e FCLK 1:1) in corso...";
         try
         {
+            // Ensure live RAM timings (FCLK:UCLK:MCLK, tRFC, tFAW) & SPD stick identity are populated before auditing!
+            if (MemoryTimings.DramFreqMHz <= 0)
+            {
+                RefreshMemoryTimings();
+            }
+            if (!DramStick.IsDetected)
+            {
+                DetectPhysicalRamStickAndRecommendPreset(autoSelectPreset: false);
+            }
+
             var plansSnapshot = PowerPlans.ToList();
+            var ramSnap = MemoryTimings;
+            var dramSnap = DramStick;
             CodConfigAuditResult codRes = new();
+            AdvisorSystemContext ctxRes = new();
+
             var items = await Task.Run(() => _fpsAdvisor.RunSystemAudit(
-                Topology, RadeonGpu, RadeonProfile, MemoryTimings, DramStick, plansSnapshot, out codRes));
+                Topology, RadeonGpu, RadeonProfile, ramSnap, dramSnap, plansSnapshot, out codRes, out ctxRes));
 
             _lastCodAudit = codRes;
+            _lastAdvisorContext = ctxRes;
             SystemAuditItems.Clear();
             foreach (var item in items) SystemAuditItems.Add(item);
 
+            // Refresh session report immediately with the newly verified hardware context
+            SessionSummary = _fpsAdvisor.BuildSessionSummary(_lastAdvisorContext);
+
             int issues = items.Count(i => i.Severity is AuditSeverity.Critical or AuditSeverity.Warning);
             FpsAdvisorActionBanner = issues > 0
-                ? $"Scansione completata: trovati {issues} possibili freni FPS su {items.Count} controlli — guarda i Fix 1-Click qui sotto!"
-                : $"Scansione completata: tutti i {items.Count} controlli di sistema risultano ottimali!";
+                ? $"Scansione completata: trovati {issues} freni reali su {items.Count} controlli — usa i Fix 1-Click qui sotto!"
+                : $"Scansione completata: tutti i {items.Count} controlli risultano già ottimali sul tuo PC!";
             OnPropertyChanged(nameof(HasCodWorkerFixAvailable));
             OnPropertyChanged(nameof(CodFixButtonText));
-            AppendLog($"[FPS Advisor] Audit completato: {issues} aree ottimizzabili su {items.Count} controlli.");
+            AppendLog($"[FPS Advisor] Audit completato: {issues} aree ottimizzabili su {items.Count} controlli (ReBAR={ctxRes.IsReBarEnabled}, BAR={ctxRes.ReBarApertureMB}MB, RAM1:1={ctxRes.IsRamSynced1To1}).");
         }
         catch (Exception ex)
         {
@@ -159,6 +178,10 @@ public sealed partial class MainViewModel
                 _ = RunFpsSystemAuditAsync();
                 break;
 
+            case "FIX_RECALC_DRAM_TIMINGS":
+                RecalculateOptimalDramTimingsFromAdvisor();
+                break;
+
             case "FIX_COD_WORKERS":
                 var codFix = FpsBottleneckAdvisorService.ApplyCodRendererWorkerCountFix(_lastCodAudit);
                 FpsAdvisorActionBanner = codFix.Message;
@@ -185,8 +208,48 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
+    /// Reads live RAM timings + SPD chip identity, recalculates tight safe sub-timings (tRFC, tFAW, tRC)
+    /// and 1:1 FCLK:UCLK:MCLK via the DRAM AI engine, loads them into the DRAM OC Lab editor &amp; BIOS sheet,
+    /// and navigates to the DRAM OC Lab tab ready to apply via AMD Ryzen Master or UEFI BIOS.
+    /// </summary>
+    private void RecalculateOptimalDramTimingsFromAdvisor()
+    {
+        RefreshMemoryTimings();
+        DetectPhysicalRamStickAndRecommendPreset(autoSelectPreset: true);
+
+        int oldTrfc = MemoryTimings.Trfc;
+        int oldTfaw = MemoryTimings.Tfaw;
+        int oldTrc = MemoryTimings.Trc;
+
+        // Run DRAM AI optimal calibration (never stacks AI-on-AI, uses real detected die & live timings)
+        SelectAiCalibratedDramPreset();
+
+        // Enforce 1:1 UCLK==MCLK and safe aligned FCLK in the editor
+        ManualDramUclk1To1 = true;
+        int targetMclk = Math.Max(1200, ManualDramSpeedMtps / 2);
+        bool isDdr5 = Capabilities.IsDdr5Platform;
+        ManualDramFclkMHz = isDdr5 ? Math.Clamp(2000, 1800, 2200) : Math.Clamp(targetMclk, 1600, 1900);
+        RefreshDramMlAndBiosPreview();
+
+        var active = BuildActiveDramConfigPreset();
+        string deltaTrfc = oldTrfc > 0 ? $"tRFC {oldTrfc} → {active.Trfc}" : $"tRFC {active.Trfc}";
+        string deltaTfaw = oldTfaw > 0 ? $"tFAW {oldTfaw} → {active.Tfaw}" : $"tFAW {active.Tfaw}";
+        string deltaTrc = oldTrc > 0 ? $"tRC {oldTrc} → {active.Trc}" : $"tRC {active.Trc}";
+        string syncNote = isDdr5 ? $"UCLK 1:1 ({targetMclk} MHz) • FCLK {active.TargetFclkMHz} MHz" : $"FCLK:UCLK:MCLK 1:1 ({active.TargetFclkMHz} MHz)";
+
+        FpsAdvisorActionBanner = $"Timing RAM ricalcolati ({DramStick.DetectedDieLabel}): {active.TargetSpeedMtps} {active.SpeedUnit} CL{active.Tcl} • {deltaTrfc} • {deltaTfaw} • {deltaTrc} • {syncNote}. Aperto DRAM OC Lab con profilo pronto per Ryzen Master / BIOS!";
+        LastSmuActionBanner = FpsAdvisorActionBanner;
+        AppendLog($"[FPS Advisor → DRAM AI] {FpsAdvisorActionBanner}");
+
+        // Navigate directly to DRAM OC Lab so the user can inspect/test/apply the recalculated timings immediately
+        DramDisclaimerChecked = true;
+        UnlockDramLab();
+        ActiveNavIndex = 10;
+    }
+
+    /// <summary>
     /// Called every 1s from TickEnthusiastTelemetry: feeds CPU per-core load, GPU telemetry,
-    /// RAM sync and ETW FPS into FpsBottleneckAdvisorService.
+    /// RAM sync, verified audit context and ETW FPS into FpsBottleneckAdvisorService.
     /// </summary>
     private void TickFpsAdvisor(LiveHardwareSensors sensors)
     {
@@ -218,12 +281,12 @@ public sealed partial class MainViewModel
             ft,
             MemoryTimings,
             cpuTemp,
-            Safety.HardMaxThermalC);
+            Safety.HardMaxThermalC,
+            _lastAdvisorContext);
 
-        // Refresh aggregated match session summary every 3 seconds when viewing the Advisor tab or while gaming
         if (IsFpsAdvisorView && (_enthusiastTickCounter % 2 == 0))
         {
-            SessionSummary = _fpsAdvisor.BuildSessionSummary();
+            SessionSummary = _fpsAdvisor.BuildSessionSummary(_lastAdvisorContext);
         }
     }
 }

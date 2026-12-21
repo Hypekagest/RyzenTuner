@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v5.1.24 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
+        Title="RyzenTuner v5.1.25 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v5.1.24 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v5.1.25 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource CaptionButton}" Click="WindowMinimize_Click" ToolTip="Riduci a icona">
@@ -75,7 +75,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v5.1.24 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v5.1.25 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -1499,7 +1499,7 @@
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Content="🌐 Apri Guida Completa nel Browser" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="14,0,0,0" Click="OpenHtmlGuide_Click" />
                                 <StackPanel>
-                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.24" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.25" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
                                     <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}"
                                                Text="Spiegata in italiano semplice anche se parti da zero: cosa significa ogni sigla, cosa fa ogni pulsante e da dove conviene iniziare. Clicca qualsiasi screenshot per ingrandirlo a schermo intero!" />
                                 </StackPanel>
@@ -2234,7 +2234,7 @@
                                 <DockPanel Margin="0,0,0,8">
                                     <StackPanel>
                                         <TextBlock Text="🚀  FPS &amp; BOTTLENECK ADVISOR — ANALISI LIVE IN GIOCO" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
-                                        <TextBlock Text="Scopre perché CPU o GPU non arrivano al 100% (Core singolo, RAM/L3, Downclock RDNA, SAM, VBS, CoD WorkerCount)" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
+                                        <TextBlock Text="Scopre perché CPU o GPU non arrivano al 100% in gioco (Core singolo, RAM/L3, Downclock GPU, SAM/ReBAR, VBS)" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
                                     </StackPanel>
                                     <Border DockPanel.Dock="Right" Background="#1A1E29" BorderBrush="{Binding LiveBottleneck.BadgeColorHex}" BorderThickness="1.2" CornerRadius="6" Padding="10,4" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding LiveBottleneck.BadgeTitle}" FontSize="11.5" FontWeight="SemiBold" Foreground="{Binding LiveBottleneck.BadgeColorHex}" />
@@ -2277,6 +2277,7 @@
                                 <!-- Quick 1-Click Safe Fixes Toolbar -->
                                 <WrapPanel>
                                     <Button Content="🔄 Scansiona Sistema Ora" Style="{StaticResource PrimaryButton}" Click="RunFpsAudit_Click" Margin="0,0,8,6" />
+                                    <Button Content="🧬 Ricalcola Timing RAM (tRFC/tFAW + 1:1)" Style="{StaticResource SecondaryButton}" Tag="FIX_RECALC_DRAM_TIMINGS" Click="FpsAdvisorFix_Click" Margin="0,0,8,6" />
                                     <Button Content="⚡ Blocca Min Clock GPU (Anti-Downclock)" Style="{StaticResource SecondaryButton}" Tag="FIX_RDNA_MINCLOCK" Click="FpsAdvisorFix_Click" Margin="0,0,8,6" />
                                     <Button Content="🎯 Attiva ALL (GAME) + Priorità Alta Gioco" Style="{StaticResource SecondaryButton}" Tag="FIX_GAME_PROFILE_PRIORITY" Click="FpsAdvisorFix_Click" Margin="0,0,8,6" />
                                     <Button Content="🧹 Riduci Priorità App Background" Style="{StaticResource SecondaryButton}" Tag="FIX_BG_PRIORITY" Click="FpsAdvisorFix_Click" Margin="0,0,8,6" />
@@ -2343,7 +2344,7 @@
                         <!-- Deep System & Gaming Audit List -->
                         <Border Style="{StaticResource CardBorder}">
                             <StackPanel>
-                                <TextBlock Text="🔍  AUDIT COMPLETO SISTEMA &amp; GAMING (BIOS, WINDOWS, RAM, RADEON, CALL OF DUTY)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,8" />
+                                <TextBlock Text="🔍  AUDIT COMPLETO SISTEMA &amp; GAMING (BIOS, WINDOWS, RAM, GPU)" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,8" />
                                 <ItemsControl ItemsSource="{Binding SystemAuditItems}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>

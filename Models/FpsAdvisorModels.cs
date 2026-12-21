@@ -20,13 +20,29 @@ public enum AuditSeverity
     Critical
 }
 
+/// <summary>
+/// Live verified hardware/OS state collected by the System Audit so Live Bottleneck hints and
+/// Match Session recommendations NEVER suggest enabling something that is ALREADY active (e.g. SAM/ReBAR or FCLK 1:1).
+/// </summary>
+public sealed class AdvisorSystemContext
+{
+    public bool? IsReBarEnabled { get; init; }
+    public ulong ReBarApertureMB { get; init; }
+    public bool? IsRamSynced1To1 { get; init; }
+    public bool CanTightenSubTimings { get; init; }
+    public string RamSubTimingSummary { get; init; } = string.Empty;
+    public bool IsVbsEnabled { get; init; }
+    public bool IsGpuMinClockLocked { get; init; }
+    public bool HasSuboptimalGameConfig { get; init; }
+}
+
 public sealed class LiveBottleneckSnapshot
 {
     public BottleneckCategory Category { get; init; } = BottleneckCategory.IdleNoGame;
     public string BadgeTitle { get; init; } = "IN ATTESA GIOCO 3D";
     public string BadgeColorHex { get; init; } = "#8B95A5";
-    public string DiagnosisLine { get; init; } = "Avvia un gioco (es. Warzone): l'algoritmo incrocerà Core singolo, GPU, Clock, RAM e FPS ETW in tempo reale.";
-    public string ImmediateActionHint { get; init; } = "Esegui la Scansione Sistema qui sotto per trovare subito i freni attivi sul PC.";
+    public string DiagnosisLine { get; init; } = "Avvia un gioco 3D: l'algoritmo incrocerà Core singolo, GPU, Clock, RAM e FPS ETW in tempo reale.";
+    public string ImmediateActionHint { get; init; } = "Esegui la Scansione Sistema qui sotto per verificare lo stato reale del PC (SAM/ReBAR, RAM 1:1, timing, VBS, GPU).";
 
     public double CpuAvgLoadPct { get; init; }
     public double HottestCoreLoadPct { get; init; }
@@ -105,6 +121,6 @@ public sealed class GameSessionSummary
 
     public string DominantBottleneckTitle { get; init; } = "Avvia una partita con il Watchdog attivo";
     public string DominantBottleneckColorHex { get; init; } = "#8B95A5";
-    public string ExecutiveVerdict { get; init; } = "Gioca almeno 20–30 secondi (es. Warzone): RyzenTuner registrerà il profilo completo del collo di bottiglia e genererà i consigli mirati.";
+    public string ExecutiveVerdict { get; init; } = "Gioca almeno 20–30 secondi: RyzenTuner registrerà il profilo completo del collo di bottiglia e genererà solo i consigli realmente applicabili al tuo PC.";
     public List<string> TopRecommendations { get; init; } = new();
 }

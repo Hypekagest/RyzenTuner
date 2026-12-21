@@ -797,7 +797,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.26 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.27 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -807,6 +807,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         InitializeEnthusiastLab();
         InitializeDramAndRadeonLabs();
         InitializeDiagnosticWatchdog();
+        if (IsEasyMode) EnsureFpsAdvisorAuditLoaded();
 
         _telemetryService.SamplePerLogicalProcessor();
         SampleTelemetry();
@@ -1001,6 +1002,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         tickSw.Stop();
         _watchdog.RecordTickPerformance(tickSw.Elapsed.TotalMilliseconds);
         TickDiagnosticWatchdog();
+        if (IsEasyMode) RefreshEzModeProperties();
 
         TelemetrySampled?.Invoke(this, (AverageClockMHz, PeakClockMHz, AverageLoadPercent, ProTelemetry.CurrentVdroopMv, LiveTempValue));
     }

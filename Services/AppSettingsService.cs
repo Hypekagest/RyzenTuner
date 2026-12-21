@@ -29,6 +29,7 @@ public sealed class AppSettings
     public bool SyncGpuProfileWithGame { get; set; } = true;
     public bool Am5McrEnabled { get; set; } = true;
     public bool Am5PdmEnabled { get; set; } = true;
+    public bool IsEasyMode { get; set; } = true;
     public Models.HudOverlaySettings HudSettings { get; set; } = new();
     public List<Models.AppProfileRule> CustomAppRules { get; set; } = new();
 

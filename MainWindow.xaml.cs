@@ -21,6 +21,8 @@ public partial class MainWindow : Window
     private readonly Services.GlobalHotkeyService _hotkeyService = new();
     private bool _allowTrueExit;
     private int _draggedFanPointIndex = -1;
+    private double _savedAdvancedWidth = 1340;
+    private double _savedAdvancedHeight = 880;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -53,7 +55,9 @@ public partial class MainWindow : Window
         _vm.GamingOverlayTelemetryUpdated += (_, hud) => Dispatcher.BeginInvoke(() => _gamingOverlay?.UpdateTelemetry(hud));
         _vm.GamingOverlayFpsUpdated += (_, fps) => Dispatcher.BeginInvoke(() => _gamingOverlay?.UpdateFps(fps.Text, fps.Hex));
         _vm.GlobalHotkeysChanged += (_, enabled) => Dispatcher.BeginInvoke(() => _hotkeyService.Attach(this, enabled));
+        _vm.UiModeChanged += (_, isEasy) => Dispatcher.BeginInvoke(() => ApplyWindowSizeForUiMode(isEasy));
         _vm.RestartForUpdateRequested += (_, _) => Dispatcher.BeginInvoke(() => { _allowTrueExit = true; Application.Current.Shutdown(); });
+        ApplyWindowSizeForUiMode(_vm.IsEasyMode);
 
         ClockChart.AddSample(_vm.AverageClockMHz, _vm.PeakClockMHz);
         LoadChart.AddSample(_vm.AverageLoadPercent);
@@ -1422,5 +1426,67 @@ public partial class MainWindow : Window
         {
             _vm.ExecuteFpsAdvisorOneClickFix(key);
         }
+    }
+
+    // =========================================================================
+    // EZ MODE <-> ADVANCED MODE (BIOS-STYLE WINDOW SWITCH — CLICK ONLY, NO F7)
+    // =========================================================================
+    private void ToggleUiMode_Click(object sender, RoutedEventArgs e) => _vm.ToggleUiMode();
+
+    private void EzApplyPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string key)
+        {
+            _vm.ApplyEzProfilePreset(key);
+        }
+    }
+
+    private async void EzAutoCalibrate_Click(object sender, RoutedEventArgs e) => await _vm.RunEzOneClickAutoCalibrateAsync();
+
+    private void EzApplyRadeonSafe_Click(object sender, RoutedEventArgs e) => _vm.ApplyEzRadeonSafeTuning();
+
+    private void EzRestoreStock_Click(object sender, RoutedEventArgs e) => _vm.RestoreEverythingToStockFromEz();
+
+    private void EzOpenAdvisor_Click(object sender, RoutedEventArgs e) => _vm.OpenAdvisorFromEz();
+
+    private void ApplyWindowSizeForUiMode(bool isEasyMode)
+    {
+        try
+        {
+            Rect workArea = SystemParameters.WorkArea;
+            if (isEasyMode)
+            {
+                if (WindowState == WindowState.Normal && Width >= 1100 && Height >= 720)
+                {
+                    _savedAdvancedWidth = Width;
+                    _savedAdvancedHeight = Height;
+                }
+                if (WindowState == WindowState.Maximized)
+                {
+                    WindowState = WindowState.Normal;
+                }
+                MinWidth = 860;
+                MinHeight = 600;
+                Width = Math.Min(960, Math.Max(860, workArea.Width - 60));
+                Height = Math.Min(690, Math.Max(600, workArea.Height - 60));
+            }
+            else
+            {
+                MinWidth = 1120;
+                MinHeight = 740;
+                if (WindowState == WindowState.Normal)
+                {
+                    Width = Math.Min(Math.Max(1120, _savedAdvancedWidth), workArea.Width - 30);
+                    Height = Math.Min(Math.Max(740, _savedAdvancedHeight), workArea.Height - 30);
+                }
+            }
+
+            if (WindowState == WindowState.Normal && IsLoaded)
+            {
+                Left = workArea.Left + Math.Max(0, (workArea.Width - Width) / 2.0);
+                Top = workArea.Top + Math.Max(0, (workArea.Height - Height) / 2.0);
+            }
+        }
+        catch { }
     }
 }

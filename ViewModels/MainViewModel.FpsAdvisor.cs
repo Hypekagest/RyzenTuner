@@ -139,6 +139,7 @@ public sealed partial class MainViewModel
                 : $"Scansione completata: tutti i {items.Count} controlli risultano già ottimali sul tuo PC!";
             OnPropertyChanged(nameof(HasCodWorkerFixAvailable));
             OnPropertyChanged(nameof(CodFixButtonText));
+            RefreshEzModeProperties();
             AppendLog($"[FPS Advisor] Audit completato: {issues} aree ottimizzabili su {items.Count} controlli (ReBAR={ctxRes.IsReBarEnabled}, BAR={ctxRes.ReBarApertureMB}MB, RAM1:1={ctxRes.IsRamSynced1To1}).");
         }
         catch (Exception ex)

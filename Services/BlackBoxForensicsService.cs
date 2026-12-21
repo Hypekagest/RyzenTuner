@@ -11,7 +11,7 @@ public sealed class BlackBoxSessionState
 {
     public bool CleanExit { get; set; }
     public string SessionId { get; set; } = string.Empty;
-    public string AppVersion { get; set; } = "5.1.26";
+    public string AppVersion { get; set; } = "5.1.27";
     public DateTime StartedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime LastHeartbeatUtc { get; set; } = DateTime.UtcNow;
     public DateTime? SystemBootUtc { get; set; }

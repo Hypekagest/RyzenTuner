@@ -1411,4 +1411,16 @@ public partial class MainWindow : Window
             MessageBox.Show($"Profilo AMD Adrenalin salvato in:\n{dialog.FileName}\n\nImportalo in AMD Software: Adrenalin → Prestazioni → Ottimizzazione → Importa Profilo.", "Radeon GPU Lab", MessageBoxButton.OK, MessageBoxImage.Information);
         }
     }
+
+    private async void RunFpsAudit_Click(object sender, RoutedEventArgs e) => await _vm.RunFpsSystemAuditAsync();
+
+    private void ResetFpsSession_Click(object sender, RoutedEventArgs e) => _vm.ResetFpsAdvisorSession();
+
+    private void FpsAdvisorFix_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string key && !string.IsNullOrWhiteSpace(key))
+        {
+            _vm.ExecuteFpsAdvisorOneClickFix(key);
+        }
+    }
 }

@@ -1000,6 +1000,8 @@ public sealed partial class MainViewModel
         {
             RebuildVfCurve();
         }
+
+        TickFpsAdvisor(sensors);
     }
 
     /// <summary>
@@ -1047,6 +1049,7 @@ public sealed partial class MainViewModel
         bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
         int? driverFps = hasGpu && RadeonTelemetry.CurrentFps >= 5 ? RadeonTelemetry.CurrentFps : null;
         var ft = _frametimeMonitor.Sample(driverFps);
+        _lastFrametimeSnapshot = ft;
         _lastHudFpsHex = !ft.IsLive
             ? "#8B95A5"
             : (ft.StutterPercent >= 8.0 ? "#E05D66" : (ft.StutterPercent >= 2.5 ? "#E5A93C" : "#43C481"));

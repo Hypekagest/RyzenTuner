@@ -31,6 +31,20 @@ public sealed class AppSettings
     public bool Am5PdmEnabled { get; set; } = true;
     public Models.HudOverlaySettings HudSettings { get; set; } = new();
     public List<Models.AppProfileRule> CustomAppRules { get; set; } = new();
+
+    // Persisted Hybrid OC target settings (preserved across restarts; Hybrid OC itself stays OFF until activated!)
+    public int? SavedHybridP2FreqMHz { get; set; }
+    public double? SavedHybridP2VoltageV { get; set; }
+    public int? SavedHybridP2EnterLoad { get; set; }
+    public int? SavedHybridP1ReturnLoad { get; set; }
+    public int? SavedHybridHysteresisSec { get; set; }
+    public int? SavedHybridThermalAbortC { get; set; }
+    public bool? SavedHybridRevertOnWhea { get; set; }
+
+    // Persisted Radeon GPU Lab settings (clocks, voltage, VRAM, power limit, fan curve/fixed fan; reset ONLY on system/driver crash or manual Stock reset)
+    public Models.RadeonTuningProfile? SavedRadeonProfile { get; set; }
+    public string SavedRadeonGpuName { get; set; } = string.Empty;
+    public DateTime? LastRadeonProfileSavedUtc { get; set; }
 }
 
 /// <summary>

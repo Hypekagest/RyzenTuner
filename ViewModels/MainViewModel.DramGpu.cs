@@ -481,16 +481,16 @@ public sealed partial class MainViewModel
         ? _radeonMlEngine.GetLearnedLimitsSummary(RadeonGpu)
         : "AI pronta.";
 
-    // Editable Radeon tuning properties (strictly clamped to RDNA 2/3/4 safety envelope + real ADLX hardware ranges!)
-    public int RadeonMinClockMHz { get => _radeonProfile.MinCoreClockMHz; set { _radeonProfile.MinCoreClockMHz = Math.Clamp(value, RadeonSliderMinCoreLo, Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100)); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonMaxClockMHz { get => _radeonProfile.MaxCoreClockMHz; set { _radeonProfile.MaxCoreClockMHz = Math.Clamp(value, RadeonSliderMaxCoreLo, RadeonSliderMaxCoreHi); if (_radeonProfile.MinCoreClockMHz > _radeonProfile.MaxCoreClockMHz - 100) { _radeonProfile.MinCoreClockMHz = Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100); OnPropertyChanged(nameof(RadeonMinClockMHz)); } OnPropertyChanged(); OnPropertyChanged(nameof(RadeonSliderMinCoreHi)); RefreshRadeonXmlPreview(); } }
-    public int RadeonVoltageMv { get => _radeonProfile.CoreVoltageOrOffsetMv; set { _radeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(value, RadeonSliderVoltLo, RadeonSliderVoltHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonVramClockMHz { get => _radeonProfile.VramClockMHz; set { _radeonProfile.VramClockMHz = Math.Clamp(value, RadeonSliderVramLo, RadeonSliderVramHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public bool RadeonVramFastTiming { get => _radeonProfile.VramFastTiming; set { _radeonProfile.VramFastTiming = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonPowerLimitPct { get => _radeonProfile.PowerLimitPercent; set { _radeonProfile.PowerLimitPercent = Math.Clamp(value, RadeonSliderPowerLo, RadeonSliderPowerHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public bool RadeonZeroRpm { get => _radeonProfile.ZeroRpmEnabled; set { _radeonProfile.ZeroRpmEnabled = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); } }
-    public int RadeonMaxFanPct { get => _radeonProfile.MaxFanSpeedPercent; set { _radeonProfile.MaxFanSpeedPercent = Math.Clamp(value, 35, 100); _radeonProfile.FanSpeedsPct[4] = _radeonProfile.MaxFanSpeedPercent; OnPropertyChanged(); OnPropertyChanged(nameof(FanSpeed5)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); RefreshRadeonXmlPreview(); } }
-    public bool RadeonCustomFanCurveEnabled { get => _radeonProfile.CustomFanCurveEnabled; set { _radeonProfile.CustomFanCurveEnabled = value; OnPropertyChanged(); OnPropertyChanged(nameof(RadeonFanModeSummary)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); } }
+    // Editable Radeon tuning properties (strictly clamped to RDNA 2/3/4 safety envelope + real ADLX hardware ranges — persisted across restarts!)
+    public int RadeonMinClockMHz { get => _radeonProfile.MinCoreClockMHz; set { _radeonProfile.MinCoreClockMHz = Math.Clamp(value, RadeonSliderMinCoreLo, Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100)); OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonMaxClockMHz { get => _radeonProfile.MaxCoreClockMHz; set { _radeonProfile.MaxCoreClockMHz = Math.Clamp(value, RadeonSliderMaxCoreLo, RadeonSliderMaxCoreHi); if (_radeonProfile.MinCoreClockMHz > _radeonProfile.MaxCoreClockMHz - 100) { _radeonProfile.MinCoreClockMHz = Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100); OnPropertyChanged(nameof(RadeonMinClockMHz)); } OnPropertyChanged(); OnPropertyChanged(nameof(RadeonSliderMinCoreHi)); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonVoltageMv { get => _radeonProfile.CoreVoltageOrOffsetMv; set { _radeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(value, RadeonSliderVoltLo, RadeonSliderVoltHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonVramClockMHz { get => _radeonProfile.VramClockMHz; set { _radeonProfile.VramClockMHz = Math.Clamp(value, RadeonSliderVramLo, RadeonSliderVramHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public bool RadeonVramFastTiming { get => _radeonProfile.VramFastTiming; set { _radeonProfile.VramFastTiming = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonPowerLimitPct { get => _radeonProfile.PowerLimitPercent; set { _radeonProfile.PowerLimitPercent = Math.Clamp(value, RadeonSliderPowerLo, RadeonSliderPowerHi); OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public bool RadeonZeroRpm { get => _radeonProfile.ZeroRpmEnabled; set { _radeonProfile.ZeroRpmEnabled = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonMaxFanPct { get => _radeonProfile.MaxFanSpeedPercent; set { _radeonProfile.MaxFanSpeedPercent = Math.Clamp(value, 35, 100); _radeonProfile.FanSpeedsPct[4] = _radeonProfile.MaxFanSpeedPercent; OnPropertyChanged(); OnPropertyChanged(nameof(FanSpeed5)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public bool RadeonCustomFanCurveEnabled { get => _radeonProfile.CustomFanCurveEnabled; set { _radeonProfile.CustomFanCurveEnabled = value; OnPropertyChanged(); OnPropertyChanged(nameof(RadeonFanModeSummary)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); PersistRadeonProfile(); } }
     public bool RadeonFixedFanEnabled
     {
         get => _radeonProfile.FixedFanSpeedEnabled;
@@ -505,6 +505,7 @@ public sealed partial class MainViewModel
                 OnPropertyChanged(nameof(RadeonFanModeSummary));
                 RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty);
                 RefreshRadeonXmlPreview();
+                PersistRadeonProfile();
             }
         }
     }
@@ -527,6 +528,7 @@ public sealed partial class MainViewModel
             OnPropertyChanged(nameof(RadeonFanModeSummary));
             RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty);
             RefreshRadeonXmlPreview();
+            PersistRadeonProfile();
         }
     }
 
@@ -572,6 +574,7 @@ public sealed partial class MainViewModel
         _radeonProfile.MaxFanSpeedPercent = _radeonProfile.FanSpeedsPct[4];
 
         RaiseFanCurvePropsChanged();
+        PersistRadeonProfile();
     }
 
     public void ApplyRadeonFanPreset(string preset)
@@ -601,7 +604,8 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(RadeonZeroRpm));
         OnPropertyChanged(nameof(RadeonCustomFanCurveEnabled));
         RaiseFanCurvePropsChanged();
-        RadeonStatusText = $"Curva ventole '{preset}' caricata (trascina i punti sul grafico o clicca 'Applica Live (ADLX)').";
+        PersistRadeonProfile();
+        RadeonStatusText = $"Curva ventole '{preset}' caricata e salvata (trascina i punti sul grafico o clicca 'Applica Live (ADLX)').";
     }
 
     private void RaiseFanCurvePropsChanged()
@@ -670,7 +674,38 @@ public sealed partial class MainViewModel
         RadeonGpu = _radeonBridge.DetectedGpu;
         RadeonTelemetry = _radeonBridge.ReadLiveTelemetry();
         RadeonDriverReadback = _radeonBridge.ReadDriverReadback();
-        RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
+
+        // Restore user's saved Radeon GPU settings (clocks, voltage, VRAM, power limit, fan curve / fixed fan)
+        // UNLESS a recent GPU driver crash (TDR 4101) occurred since last save (or GPU model changed)!
+        bool restoredSavedGpu = false;
+        bool hadDriverCrash = false;
+        if (_appSettings.SavedRadeonProfile != null &&
+            (string.IsNullOrWhiteSpace(_appSettings.SavedRadeonGpuName) ||
+             string.Equals(_appSettings.SavedRadeonGpuName, RadeonGpu.AdapterName, StringComparison.OrdinalIgnoreCase)))
+        {
+            DateTime checkSince = _appSettings.LastRadeonProfileSavedUtc ?? DateTime.UtcNow.AddMinutes(-15);
+            if (checkSince < DateTime.UtcNow.AddMinutes(-15)) checkSince = DateTime.UtcNow.AddMinutes(-15);
+            hadDriverCrash = RadeonStressAutoTuner.HasRecentDisplayTdr4101(checkSince);
+
+            if (hadDriverCrash)
+            {
+                _appSettings.SavedRadeonProfile = null;
+                _appSettings.LastRadeonProfileSavedUtc = null;
+                _settingsService.Save(_appSettings);
+                RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
+                AppendLog("[Radeon GPU Lab] ⚠ Rilevato crash driver GPU (TDR 4101) nella sessione precedente: impostazioni GPU riportate a default per sicurezza.");
+            }
+            else
+            {
+                RadeonProfile = CloneRadeonProfile(_appSettings.SavedRadeonProfile);
+                restoredSavedGpu = true;
+            }
+        }
+        else
+        {
+            RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
+        }
+
         _crashGuard.ArmBaselineNow();
         // Clamp initial sliders cleanly inside real ADLX VBIOS limits (RDNA 4 offset-safe)!
         if (RadeonDriverReadback.IsAvailable)
@@ -680,10 +715,16 @@ public sealed partial class MainViewModel
             RadeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(RadeonProfile.CoreVoltageOrOffsetMv, RadeonSliderVoltLo, RadeonSliderVoltHi);
             if (RadeonDriverReadback.HwMaxCoreLo <= RadeonDriverReadback.HwMaxCoreHi)
                 RadeonProfile.MaxCoreClockMHz = Math.Clamp(RadeonProfile.MaxCoreClockMHz, RadeonDriverReadback.HwMaxCoreLo, RadeonDriverReadback.HwMaxCoreHi);
+            if (RadeonDriverReadback.HwMinCoreLo <= RadeonDriverReadback.HwMinCoreHi)
+                RadeonProfile.MinCoreClockMHz = Math.Clamp(RadeonProfile.MinCoreClockMHz, RadeonDriverReadback.HwMinCoreLo, Math.Max(RadeonDriverReadback.HwMinCoreLo, RadeonProfile.MaxCoreClockMHz - 100));
             if (RadeonDriverReadback.HwPowerLimitLo <= RadeonDriverReadback.HwPowerLimitHi)
                 RadeonProfile.PowerLimitPercent = Math.Clamp(RadeonProfile.PowerLimitPercent, RadeonDriverReadback.HwPowerLimitLo, RadeonDriverReadback.HwPowerLimitHi);
         }
-        RadeonStatusText = RadeonDriverReadback.IsAvailable ? RadeonDriverReadback.Summary : RadeonGpu.CompatibilityNotice;
+        RadeonStatusText = hadDriverCrash
+            ? "⚠ Crash driver GPU (TDR 4101) rilevato: impostazioni riportate a default di sicurezza."
+            : (restoredSavedGpu
+                ? $"✓ Impostazioni GPU salvate ripristinate (Core {RadeonProfile.MinCoreClockMHz}–{RadeonProfile.MaxCoreClockMHz} MHz • VRAM {RadeonProfile.VramClockMHz} MHz • Ventole {(RadeonProfile.FixedFanSpeedEnabled ? $"Fisse {RadeonProfile.FixedFanSpeedPercent}%" : "Curva salvata")})."
+                : (RadeonDriverReadback.IsAvailable ? RadeonDriverReadback.Summary : RadeonGpu.CompatibilityNotice));
         AutoDetectSelectedGpuToolPath();
         RaiseRadeonProfileChanged();
 
@@ -779,6 +820,7 @@ public sealed partial class MainViewModel
         }
         RadeonDriverReadback = _radeonBridge.LastDriverReadback;
         _crashGuard.ArmBaselineNow();
+        PersistRadeonProfile();
         RadeonStatusText = res.Message;
         LastSmuActionBanner = res.Message;
         AppendLog($"[Radeon GPU Lab] {res.Message}");
@@ -794,11 +836,62 @@ public sealed partial class MainViewModel
         var res = _radeonBridge.ResetGpuToStockLive();
         RadeonDriverReadback = _radeonBridge.LastDriverReadback;
         if (RadeonDriverReadback.IsAvailable) SyncRadeonFromDriverLive();
+        _appSettings.SavedRadeonProfile = null;
+        _appSettings.LastRadeonProfileSavedUtc = null;
+        _settingsService.Save(_appSettings);
         RadeonStatusText = res.Message;
         LastSmuActionBanner = res.Message;
         AppendLog($"[Radeon GPU Lab] {res.Message}");
         return res;
     }
+
+    private void PersistRadeonProfile()
+    {
+        if (_isInitializing || _appSettings == null || _settingsService == null || _radeonProfile == null) return;
+        _appSettings.SavedRadeonProfile = CloneRadeonProfile(_radeonProfile);
+        _appSettings.SavedRadeonGpuName = RadeonGpu?.AdapterName ?? string.Empty;
+        _appSettings.LastRadeonProfileSavedUtc = DateTime.UtcNow;
+        _settingsService.Save(_appSettings);
+    }
+
+    private void ResetRadeonProfileAfterSystemOrDriverCrash(string reason)
+    {
+        _appSettings.SavedRadeonProfile = null;
+        _appSettings.LastRadeonProfileSavedUtc = null;
+        _settingsService.Save(_appSettings);
+
+        if (_radeonBridge != null && IsRadeonGpuSupported)
+        {
+            _radeonBridge.ResetGpuToStockLive();
+            RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+            if (_radeonMlEngine != null)
+            {
+                RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
+            }
+            RaiseRadeonProfileChanged();
+            RadeonStatusText = $"⚠ {reason}: impostazioni GPU riportate a default di sicurezza.";
+            AppendLog($"[Radeon GPU Lab] {RadeonStatusText}");
+        }
+    }
+
+    private static RadeonTuningProfile CloneRadeonProfile(RadeonTuningProfile src) => new()
+    {
+        Name = src.Name,
+        MinCoreClockMHz = src.MinCoreClockMHz,
+        MaxCoreClockMHz = src.MaxCoreClockMHz,
+        CoreVoltageOrOffsetMv = src.CoreVoltageOrOffsetMv,
+        VramClockMHz = src.VramClockMHz,
+        VramFastTiming = src.VramFastTiming,
+        PowerLimitPercent = src.PowerLimitPercent,
+        ZeroRpmEnabled = src.ZeroRpmEnabled,
+        MaxFanSpeedPercent = src.MaxFanSpeedPercent,
+        CustomFanCurveEnabled = src.CustomFanCurveEnabled,
+        FixedFanSpeedEnabled = src.FixedFanSpeedEnabled,
+        FixedFanSpeedPercent = src.FixedFanSpeedPercent,
+        FanTempsC = (src.FanTempsC is { Length: 5 }) ? (int[])src.FanTempsC.Clone() : new[] { 35, 50, 65, 78, 88 },
+        FanSpeedsPct = (src.FanSpeedsPct is { Length: 5 }) ? (int[])src.FanSpeedsPct.Clone() : new[] { 28, 38, 52, 68, 82 },
+        UpdatedAtUtc = DateTime.UtcNow
+    };
 
     public async Task RunRadeonLiveStressAndTrainAiAsync()
     {
@@ -1130,6 +1223,7 @@ public sealed partial class MainViewModel
         if (_radeonMlEngine == null || !IsRadeonGpuSupported) return;
         RadeonProfile = _radeonMlEngine.PredictSweetSpotProfile(RadeonGpu, RadeonDriverReadback);
         RaiseRadeonProfileChanged();
+        PersistRadeonProfile();
         RadeonStatusText = $"Profilo Gaming-Safe RDNA AI generato per {RadeonGpu.AdapterName}: Core {RadeonMinClockMHz}–{RadeonMaxClockMHz} MHz @ {RadeonVoltageMv} mV, VRAM {RadeonVramClockMHz} MHz (Fast Timing {(RadeonVramFastTiming ? "ON" : "OFF")}), PL {RadeonPowerLimitPct:+#;-#;0}% • {RadeonLearnedLimitsSummary}";
         LastSmuActionBanner = RadeonStatusText;
         AppendLog($"[Radeon AI] {RadeonStatusText}");
@@ -1225,16 +1319,14 @@ public sealed partial class MainViewModel
                 var gpuHeal = _crashGuard.PollGpuTdrAndHeal(_radeonBridge, _radeonMlEngine, RadeonProfile, RadeonTelemetry.HotspotTempC);
                 if (gpuHeal?.HealedGpu == true && gpuHeal.HealedGpuProfile != null)
                 {
-                    RadeonProfile = gpuHeal.HealedGpuProfile;
-                    RadeonDriverReadback = _radeonBridge.LastDriverReadback;
-                    RaiseRadeonProfileChanged();
+                    // On real GPU driver crash (TDR 4101), reset saved GPU profile back to safe factory default so next boot is clean!
+                    ResetRadeonProfileAfterSystemOrDriverCrash("Crash driver GPU (TDR 4101) in gioco");
                     OnPropertyChanged(nameof(RadeonMlSamples));
                     OnPropertyChanged(nameof(RadeonLearnedLimitsSummary));
-                    RadeonStatusText = gpuHeal.Summary;
-                    GameCrashGuardStatus = gpuHeal.Summary;
-                    LastSmuActionBanner = gpuHeal.Summary;
-                    AppendLog(gpuHeal.Summary);
-                    _watchdog.RecordIssue("ERROR", "GPU_TDR", "GPU_TDR:4101_HEALED", $"{RadeonGpu.AdapterName}: {gpuHeal.Summary}", minIntervalSeconds: 30);
+                    GameCrashGuardStatus = gpuHeal.Summary + " • Impostazioni GPU salvate resettate a default.";
+                    LastSmuActionBanner = GameCrashGuardStatus;
+                    AppendLog(GameCrashGuardStatus);
+                    _watchdog.RecordIssue("ERROR", "GPU_TDR", "GPU_TDR:4101_RESET_DEFAULT", $"{RadeonGpu.AdapterName}: {GameCrashGuardStatus}", minIntervalSeconds: 30);
                 }
             }
 

@@ -560,11 +560,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public string HybridOcStateBadge { get => _hybridOcStateBadge; set { _hybridOcStateBadge = value; OnPropertyChanged(); } }
-    public int HybridP2EnterLoad { get => _hybridP2EnterLoad; set { _hybridP2EnterLoad = Math.Clamp(value, 40, 95); OnPropertyChanged(); } }
-    public int HybridP1ReturnLoad { get => _hybridP1ReturnLoad; set { _hybridP1ReturnLoad = Math.Clamp(value, 15, 75); OnPropertyChanged(); } }
-    public int HybridHysteresisSec { get => _hybridHysteresisSec; set { _hybridHysteresisSec = Math.Clamp(value, 1, 15); OnPropertyChanged(); } }
-    public int HybridThermalAbortC { get => _hybridThermalAbortC; set { _hybridThermalAbortC = Math.Clamp(value, 70, Safety.HardMaxThermalC); OnPropertyChanged(); } }
-    public bool HybridRevertOnWhea { get => _hybridRevertOnWhea; set { _hybridRevertOnWhea = value; OnPropertyChanged(); } }
+    public int HybridP2EnterLoad { get => _hybridP2EnterLoad; set { _hybridP2EnterLoad = Math.Clamp(value, 40, 95); OnPropertyChanged(); PersistHybridTargetSettings(); } }
+    public int HybridP1ReturnLoad { get => _hybridP1ReturnLoad; set { _hybridP1ReturnLoad = Math.Clamp(value, 15, 75); OnPropertyChanged(); PersistHybridTargetSettings(); } }
+    public int HybridHysteresisSec { get => _hybridHysteresisSec; set { _hybridHysteresisSec = Math.Clamp(value, 1, 15); OnPropertyChanged(); PersistHybridTargetSettings(); } }
+    public int HybridThermalAbortC { get => _hybridThermalAbortC; set { _hybridThermalAbortC = Math.Clamp(value, 70, Safety.HardMaxThermalC); OnPropertyChanged(); PersistHybridTargetSettings(); } }
+    public bool HybridRevertOnWhea { get => _hybridRevertOnWhea; set { _hybridRevertOnWhea = value; OnPropertyChanged(); PersistHybridTargetSettings(); } }
 
     // Active Profile PBO + Manual OC + Curve Shaper Bindings (clamped to SafetyEnvelope)
     public int ActivePpt
@@ -615,6 +615,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 SelectedProfile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(value);
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HybridP2DisplayTitle));
+                PersistHybridTargetSettings();
                 RefreshBiosGuidePreview();
             }
         }
@@ -633,9 +634,61 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(VoltageSafetyLabel));
                 OnPropertyChanged(nameof(HybridP2DisplaySub));
+                PersistHybridTargetSettings();
                 RefreshBiosGuidePreview();
             }
         }
+    }
+
+    private void PersistHybridTargetSettings()
+    {
+        if (_isInitializing || _appSettings == null || _settingsService == null) return;
+        if (SelectedProfile != null)
+        {
+            _appSettings.SavedHybridP2FreqMHz = SelectedProfile.ManualAllCoreFreqMHz;
+            _appSettings.SavedHybridP2VoltageV = SelectedProfile.ManualVoltageV;
+        }
+        _appSettings.SavedHybridP2EnterLoad = _hybridP2EnterLoad;
+        _appSettings.SavedHybridP1ReturnLoad = _hybridP1ReturnLoad;
+        _appSettings.SavedHybridHysteresisSec = _hybridHysteresisSec;
+        _appSettings.SavedHybridThermalAbortC = _hybridThermalAbortC;
+        _appSettings.SavedHybridRevertOnWhea = _hybridRevertOnWhea;
+        _settingsService.Save(_appSettings);
+    }
+
+    private void ResetHybridTargetSettingsAfterCrash()
+    {
+        _hybridOcEnabled = false;
+        OnPropertyChanged(nameof(HybridOcEnabled));
+        if (SelectedProfile != null)
+        {
+            SelectedProfile.ManualAllCoreFreqMHz = Safety.DefaultAllCoreFreqMHz;
+            SelectedProfile.ManualVoltageV = Safety.DefaultAllCoreVoltageV;
+            OnPropertyChanged(nameof(ActiveManualFreqMHz));
+            OnPropertyChanged(nameof(ActiveManualVoltageV));
+            OnPropertyChanged(nameof(HybridP2DisplayTitle));
+            OnPropertyChanged(nameof(HybridP2DisplaySub));
+        }
+        _hybridP2EnterLoad = 70;
+        _hybridP1ReturnLoad = 45;
+        _hybridHysteresisSec = 2;
+        _hybridThermalAbortC = Safety.DefaultThermalAbortC;
+        _hybridRevertOnWhea = true;
+        OnPropertyChanged(nameof(HybridP2EnterLoad));
+        OnPropertyChanged(nameof(HybridP1ReturnLoad));
+        OnPropertyChanged(nameof(HybridHysteresisSec));
+        OnPropertyChanged(nameof(HybridThermalAbortC));
+        OnPropertyChanged(nameof(HybridRevertOnWhea));
+
+        _appSettings.SavedHybridP2FreqMHz = null;
+        _appSettings.SavedHybridP2VoltageV = null;
+        _appSettings.SavedHybridP2EnterLoad = null;
+        _appSettings.SavedHybridP1ReturnLoad = null;
+        _appSettings.SavedHybridHysteresisSec = null;
+        _appSettings.SavedHybridThermalAbortC = null;
+        _appSettings.SavedHybridRevertOnWhea = null;
+        _appSettings.HybridOcAutoStart = false;
+        _settingsService.Save(_appSettings);
     }
 
     public string VoltageSafetyLabel => ActiveManualVoltageV <= Safety.RecommendedMaxDailyVoltageV
@@ -705,6 +758,21 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 RaiseProfilePropertyChanges();
             }
         }
+        // Restore saved Hybrid OC target clock, voltage & thresholds (Hybrid OC switch itself stays OFF until manually activated!)
+        if (_appSettings.SavedHybridP2EnterLoad.HasValue) _hybridP2EnterLoad = Math.Clamp(_appSettings.SavedHybridP2EnterLoad.Value, 40, 95);
+        if (_appSettings.SavedHybridP1ReturnLoad.HasValue) _hybridP1ReturnLoad = Math.Clamp(_appSettings.SavedHybridP1ReturnLoad.Value, 15, 75);
+        if (_appSettings.SavedHybridHysteresisSec.HasValue) _hybridHysteresisSec = Math.Clamp(_appSettings.SavedHybridHysteresisSec.Value, 1, 15);
+        if (_appSettings.SavedHybridThermalAbortC.HasValue) _hybridThermalAbortC = Math.Clamp(_appSettings.SavedHybridThermalAbortC.Value, 70, Safety.HardMaxThermalC);
+        if (_appSettings.SavedHybridRevertOnWhea.HasValue) _hybridRevertOnWhea = _appSettings.SavedHybridRevertOnWhea.Value;
+        if (SelectedProfile != null)
+        {
+            if (_appSettings.SavedHybridP2FreqMHz.HasValue && _appSettings.SavedHybridP2FreqMHz.Value > 0)
+                SelectedProfile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(_appSettings.SavedHybridP2FreqMHz.Value);
+            if (_appSettings.SavedHybridP2VoltageV.HasValue && _appSettings.SavedHybridP2VoltageV.Value > 0.5)
+                SelectedProfile.ManualVoltageV = Math.Round(Safety.ClampVoltage(_appSettings.SavedHybridP2VoltageV.Value), 3);
+            RaiseProfilePropertyChanges();
+        }
+        _hybridOcEnabled = false;
         _isInitializing = false;
 
         foreach (var bench in _benchmarkService.LoadHistory())
@@ -729,7 +797,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.25 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.26 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -1106,10 +1174,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             var res = ApplyActiveModeToSmu();
-            if (_appSettings.HybridOcAutoStart && SelectedProfile != null && !HybridOcEnabled)
-            {
-                HybridOcEnabled = true;
-            }
+            // Keep Hybrid OC OFF at startup so user activates it intentionally each session (saved target clock/voltage are preserved!)
             AppendLog($"[Avvio Windows] Profilo '{SelectedProfile?.Name}' applicato: {res.Message}");
 
             // Keep PendingApplyGuard armed briefly so a BSOD during initial load clears safely on next reboot

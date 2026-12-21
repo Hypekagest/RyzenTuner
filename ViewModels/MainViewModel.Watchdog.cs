@@ -84,8 +84,13 @@ public sealed partial class MainViewModel
                 crashedFreqMHz: Math.Max(hardReboot.PreviousSession.ManualFreqMHz, (int)Math.Round(hardReboot.PreviousSession.LastClockMHz)),
                 isIdleCoCrash: wasIdleCoCrash);
 
+            // Reset persisted Hybrid OC target & Radeon GPU settings to safe defaults ONLY after real system crash!
+            ResetHybridTargetSettingsAfterCrash();
+            ResetRadeonProfileAfterSystemOrDriverCrash("Crash / riavvio imprevisto di sistema");
+
             string banner = $"⚠ SCATOLA NERA: rilevato riavvio imprevisto! {hardReboot.ProbableCause}" +
-                            (string.IsNullOrEmpty(healNote) ? string.Empty : $" | Auto-cura: {healNote}");
+                            (string.IsNullOrEmpty(healNote) ? string.Empty : $" | Auto-cura: {healNote}") +
+                            " | Hybrid OC & GPU riportati a default per sicurezza.";
             WatchdogStatusText = banner;
             LastSmuActionBanner = banner;
             AppendLog($"[Scatola Nera] {hardReboot.CompactSummary}");

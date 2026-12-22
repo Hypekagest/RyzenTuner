@@ -24,7 +24,8 @@ namespace RyzenTuner.ViewModels;
 /// </summary>
 public sealed partial class MainViewModel
 {
-    private readonly ClockStretchingIpcDetector _ipcStretchDetector = new();
+    private readonly Dictionary<int, ClockStretchingIpcDetector> _perCoreIpcDetectors = new();
+    private double _autoTunerStockAllCoreOps;
     private readonly VrmLlcAdvisorService _vrmLlcAdvisor = new();
     private readonly FrametimeMonitorService _frametimeMonitor = new();
     private System.Windows.Threading.DispatcherTimer? _hudFpsTimer;
@@ -1031,27 +1032,39 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
-    /// Feature #6 hook inside Auto-Tuner CO: probes true single-core IPC throughput after a passed
-    /// CO step and halts deeper negative offsets immediately if Clock Stretching regression is detected!
+    /// Feature #6 hook inside Auto-Tuner CO (v5.1.31 Performance-First):
+    /// Uses a dedicated PER-CORE detector (with Stock CO=0 AVX2 baseline!) to stop deeper
+    /// undervolts the instant real AVX2 IPC or Effective Clock drops — rolling back to the exact peak-IPC CO!
     /// </summary>
-    private bool CheckIpcClockStretchRegressionOnCore(CoreTelemetry core, ref AdaptiveCoDecision decision)
+    private bool CheckIpcClockStretchRegressionOnCore(CoreTelemetry core, int testedCo, ref AdaptiveCoDecision decision)
     {
         if (!IpcClockStretchGuardEnabled || core.LogicalIndices.Count == 0) return false;
 
-        double ops = _ipcStretchDetector.MeasureCoreIpcThroughput(core.LogicalIndices[0], 140);
+        if (!_perCoreIpcDetectors.TryGetValue(core.CoreIndex, out var det))
+        {
+            det = new ClockStretchingIpcDetector();
+            _perCoreIpcDetectors[core.CoreIndex] = det;
+        }
+
+        double ops = det.MeasureCoreIpcThroughput(core.LogicalIndices[0], 240);
         double effClk = core.EffectiveClockMHz > 500 ? core.EffectiveClockMHz : core.CurrentClockMHz;
-        var probe = _ipcStretchDetector.EvaluateStep(core.CurveOptimizerOffset, ops, core.CurrentClockMHz, effClk);
+        var probe = det.EvaluateStep(testedCo, ops, core.CurrentClockMHz, effClk);
         IpcStretchGuardStatus = probe.DiagnosticMessage;
 
         if (probe.StretchingDetected)
         {
-            int safeBest = Safety.ClampCo(_ipcStretchDetector.BestCoOffset);
+            int safeBest = Safety.ClampCo(det.BestCoOffset);
+            // If even testedCo == bestCo (e.g. hardware effective-clock ratio stretched on first step), back off +5 towards 0!
+            if (safeBest == testedCo && testedCo < 0)
+            {
+                safeBest = Safety.ClampCo(Math.Min(0, testedCo + 5));
+            }
             decision = new AdaptiveCoDecision
             {
                 NextTestOffset = safeBest,
                 RecommendedFinalOffset = safeBest,
                 Converged = true,
-                QualityBadge = "Picco IPC (No Stretch)",
+                QualityBadge = $"🏆 Picco IPC (CO {safeBest})",
                 Explanation = probe.DiagnosticMessage
             };
             AppendLog($"[IPC Stretch Guard | Core #{core.CoreIndex}] {probe.DiagnosticMessage}");
@@ -1059,6 +1072,99 @@ public sealed partial class MainViewModel
         }
 
         return false;
+    }
+
+    private async Task CaptureAutoTunerStockIpcBaselinesAsync(List<CoreTelemetry> targets, CancellationToken ct)
+    {
+        _perCoreIpcDetectors.Clear();
+        _autoTunerStockAllCoreOps = 0;
+        if (!IpcClockStretchGuardEnabled || targets.Count == 0) return;
+
+        // Apply CO=0 temporarily if SMU live write is available so we measure TRUE Stock CO=0 AVX2 baselines!
+        var savedCo = targets.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset);
+        if (_smuBridge.LiveSmuWriteReady && Safety.SupportsCurveOptimizer)
+        {
+            var zeroMap = targets.ToDictionary(c => c.CoreIndex, _ => 0);
+            _smuBridge.ApplyPerCoreCurveOptimizer(zeroMap);
+        }
+
+        DiagnosticStatus = "📏 Fase 0: misurazione baseline AVX2 Stock (CO 0) per prevenire Clock Stretching...";
+        AppendLog("[Auto-Tuner CO • Anti-Stretch] Acquisizione baseline reale AVX2 a CO 0 per ogni core...");
+
+        await Task.Run(() =>
+        {
+            foreach (var core in targets)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (core.LogicalIndices.Count == 0) continue;
+                var det = new ClockStretchingIpcDetector();
+                double baseOps = det.MeasureCoreIpcThroughput(core.LogicalIndices[0], 240);
+                det.RecordStockBaseline(baseOps);
+                _perCoreIpcDetectors[core.CoreIndex] = det;
+            }
+            if (targets.Count > 1)
+            {
+                _autoTunerStockAllCoreOps = ClockStretchingIpcDetector.MeasureAllCoreAvx2Throughput(Topology.LogicalProcessors, 1400, ct);
+            }
+        }, ct);
+
+        // Restore starting CO offsets before stress sweep begins
+        if (_smuBridge.LiveSmuWriteReady && Safety.SupportsCurveOptimizer)
+        {
+            _smuBridge.ApplyPerCoreCurveOptimizer(savedCo);
+        }
+        if (_autoTunerStockAllCoreOps > 0)
+        {
+            AppendLog($"[Auto-Tuner CO • Anti-Stretch] Baseline All-Core Stock (CO 0): {_autoTunerStockAllCoreOps / 1_000_000.0:F2} Mops/s.");
+        }
+    }
+
+    private async Task VerifyAllCoreMultiThreadNoStretchAsync(List<CoreTelemetry> targets, CancellationToken ct)
+    {
+        if (!IpcClockStretchGuardEnabled || !_smuBridge.LiveSmuWriteReady || !Safety.SupportsCurveOptimizer ||
+            targets.Count <= 1 || _autoTunerStockAllCoreOps <= 0)
+        {
+            return;
+        }
+
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var coMap = targets.ToDictionary(c => c.CoreIndex, c => Safety.ClampCo(c.RecommendedCoOffset));
+            _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+
+            DiagnosticStatus = $"🧪 Verifica finale Multi-Core Anti-Stretch (controllo {attempt}/3 vs Stock CO 0)...";
+            double tunedOps = await Task.Run(() =>
+                ClockStretchingIpcDetector.MeasureAllCoreAvx2Throughput(Topology.LogicalProcessors, 1400, ct), ct);
+            if (tunedOps <= 0) return;
+
+            double deltaPct = ((tunedOps - _autoTunerStockAllCoreOps) / _autoTunerStockAllCoreOps) * 100.0;
+            if (deltaPct >= -0.8)
+            {
+                AppendLog($"[Auto-Tuner CO • Verifica MC] OK! Prestazioni Multi-Core {deltaPct:+0.0;-0.0;0.0}% vs Stock CO 0 (zero Clock Stretching!).");
+                return;
+            }
+
+            // Multi-Core stretched below Stock! Back off all negative cores by +5 (towards 0) and re-verify!
+            bool backedOffAny = false;
+            foreach (var c in targets)
+            {
+                if (c.RecommendedCoOffset < 0)
+                {
+                    int next = Safety.ClampCo(Math.Min(0, c.RecommendedCoOffset + 5));
+                    if (next != c.RecommendedCoOffset)
+                    {
+                        c.RecommendedCoOffset = next;
+                        c.CurveOptimizerOffset = next;
+                        c.QualityBadge = $"🏆 Anti-Stretch (CO {next})";
+                        backedOffAny = true;
+                    }
+                }
+            }
+
+            AppendLog($"[Auto-Tuner CO • Verifica MC] ⚠ Rilevato Clock Stretching Multi-Core ({deltaPct:F1}% vs Stock) → alzo automaticamente tutti i CO negativi di +5 (tentativo {attempt}/3).");
+            if (!backedOffAny) return;
+        }
     }
 
     private void SyncHudFpsTimerState()

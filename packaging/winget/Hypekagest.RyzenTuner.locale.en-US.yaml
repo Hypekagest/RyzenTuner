@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: Hypekagest.RyzenTuner
-PackageVersion: 5.1.30
+PackageVersion: 5.1.31
 PackageLocale: en-US
 Publisher: Hypekagest
 PublisherUrl: https://github.com/Hypekagest/RyzenTuner
@@ -30,6 +30,6 @@ Tags:
   - telemetry
   - gaming
   - fps
-ReleaseNotesUrl: https://github.com/Hypekagest/RyzenTuner/releases/tag/v5.1.30
+ReleaseNotesUrl: https://github.com/Hypekagest/RyzenTuner/releases/tag/v5.1.31
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace RyzenTuner.Services;
 
@@ -8,7 +11,9 @@ public sealed class IpcStretchProbeResult
     public int CoOffset { get; init; }
     public double IpcThroughputOpsPerSec { get; init; }
     public double BaselineThroughputOpsPerSec { get; init; }
+    public double StockBaselineOpsPerSec { get; init; }
     public double DeltaPercent { get; init; }
+    public double DeltaVsStockPercent { get; init; }
     public double ReportedClockMHz { get; init; }
     public double EffectiveClockMHz { get; init; }
     public bool StretchingDetected { get; init; }
@@ -16,11 +21,12 @@ public sealed class IpcStretchProbeResult
 }
 
 /// <summary>
-/// Real IPC & Effective Clock Stretching Threshold Detector (Feature #6).
-/// On Ryzen CPUs, aggressive negative Curve Optimizer offsets (e.g. -28 / -30) can appear "stable"
-/// with zero WHEA errors while silently inserting internal wait states (Clock Stretching),
-/// reducing real gaming FPS by 3-8%. This detector measures true single-core FMA/branch IPC
-/// throughput at each CO step and identifies the exact performance cliff.
+/// Performance-First Real AVX2/FMA IPC &amp; Effective Clock Stretching Detector (v5.1.31).
+/// Measures each core's TRUE Stock (CO=0) AVX2+Integer throughput baseline first, then evaluates
+/// every negative CO step against BOTH that core's peak IPC and its Stock baseline.
+/// Immediately stops and rolls back to the exact peak-performance CO the moment real throughput
+/// drops &gt;= 1.2% below peak, drops &gt;= 1.0% below Stock CO=0, or Effective Clock trails Reported
+/// Clock by &gt; 3.5% — eliminating silent Clock Stretching!
 /// </summary>
 public sealed class ClockStretchingIpcDetector
 {
@@ -30,23 +36,51 @@ public sealed class ClockStretchingIpcDetector
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern UIntPtr SetThreadAffinityMask(IntPtr hThread, UIntPtr dwThreadAffinityMask);
 
+    private double _stockBaselineOpsPerSec;
     private double _bestThroughputOpsPerSec;
     private int _bestCoOffset;
 
+    public double StockBaselineOpsPerSec => _stockBaselineOpsPerSec;
     public double BestThroughputOpsPerSec => _bestThroughputOpsPerSec;
     public int BestCoOffset => _bestCoOffset;
 
     public void Reset()
     {
+        _stockBaselineOpsPerSec = 0;
         _bestThroughputOpsPerSec = 0;
         _bestCoOffset = 0;
     }
 
+    public void RecordStockBaseline(double stockOpsPerSec)
+    {
+        if (stockOpsPerSec <= 0) return;
+        _stockBaselineOpsPerSec = stockOpsPerSec;
+        if (_bestThroughputOpsPerSec <= 0 || stockOpsPerSec > _bestThroughputOpsPerSec)
+        {
+            _bestThroughputOpsPerSec = stockOpsPerSec;
+            _bestCoOffset = 0;
+        }
+    }
+
     /// <summary>
-    /// Runs a deterministic ~180ms single-core micro-IPC probe pinned to the given logical thread
-    /// to measure real instruction throughput without memory-bus noise.
+    /// Runs a deterministic AVX2/FMA + Integer single-core micro-benchmark pinned to the given logical thread
+    /// (median of 3 bursts to cancel OS jitter) to trigger real current draw and expose Clock Stretching.
     /// </summary>
-    public double MeasureCoreIpcThroughput(int logicalThreadIndex, int durationMs = 180)
+    public double MeasureCoreIpcThroughput(int logicalThreadIndex, int durationMs = 240)
+    {
+        int burstMs = Math.Clamp(durationMs / 3, 55, 160);
+        var samples = new List<double>(3);
+        for (int b = 0; b < 3; b++)
+        {
+            double s = RunSingleAvx2CoreBurst(logicalThreadIndex, burstMs);
+            if (s > 0) samples.Add(s);
+        }
+        if (samples.Count == 0) return 0;
+        samples.Sort();
+        return Math.Round(samples[samples.Count / 2], 0);
+    }
+
+    private static double RunSingleAvx2CoreBurst(int logicalThreadIndex, int durationMs)
     {
         double opsPerSec = 0;
         var done = new ManualResetEventSlim(false);
@@ -61,29 +95,46 @@ public sealed class ClockStretchingIpcDetector
                 }
 
                 var sw = Stopwatch.StartNew();
-                long iterations = 0;
-                double a = 1.0000013, b = 1.0000029, c = 0.9999987, d = 0.9999971;
-                ulong x = 0x9E3779B97F4A7C15UL;
+                long units = 0;
+                ulong hash = 0x9E3779B97F4A7C15UL ^ (ulong)(logicalThreadIndex + 1);
 
                 while (sw.ElapsedMilliseconds < durationMs)
                 {
-                    for (int k = 0; k < 2048; k++)
+                    if (Avx2.IsSupported)
                     {
-                        a = a * 1.00000011 + c;
-                        b = b * 0.99999989 + d;
-                        c = (c + a) * 0.50000001;
-                        d = (d + b) * 0.49999999;
-                        x ^= x << 13;
-                        x ^= x >> 7;
-                        x ^= x << 17;
+                        var a = Vector256.Create(1.00021, 1.00037, 1.00053, 1.00071);
+                        var b = Vector256.Create(0.99979, 0.99963, 0.99947, 0.99929);
+                        var acc = a;
+                        for (int i = 0; i < 600; i++)
+                        {
+                            acc = Avx.Add(Avx.Multiply(acc, b), a);
+                        }
+                        if (double.IsNaN(acc.GetElement(0))) break;
                     }
-                    iterations += 2048;
+                    else
+                    {
+                        var v1 = new Vector<double>(1.00031);
+                        var v2 = new Vector<double>(0.99969);
+                        var acc = v1;
+                        for (int i = 0; i < 600; i++)
+                        {
+                            acc = acc * v2 + v1;
+                        }
+                        if (double.IsNaN(acc[0])) break;
+                    }
+
+                    for (int j = 0; j < 250; j++)
+                    {
+                        hash = (hash ^ (hash >> 30)) * 0xBF58476D1CE4E5B9UL;
+                        hash = (hash ^ (hash >> 27)) * 0x94D049BB133111EBUL;
+                        hash ^= hash >> 31;
+                    }
+                    units++;
                 }
 
                 sw.Stop();
-                // Prevent dead-code elimination
-                if (double.IsNaN(a + b + c + d) && x == 0) opsPerSec = 0;
-                else opsPerSec = iterations / Math.Max(0.01, sw.Elapsed.TotalSeconds);
+                if (hash == 0 && units == 0) opsPerSec = 0;
+                else opsPerSec = (units * 850.0) / Math.Max(0.01, sw.Elapsed.TotalSeconds);
             }
             catch
             {
@@ -98,13 +149,66 @@ public sealed class ClockStretchingIpcDetector
 
         thread.Start();
         done.Wait(durationMs + 1500);
-        return Math.Round(opsPerSec, 0);
+        return opsPerSec;
     }
 
     /// <summary>
-    /// Evaluates a CO step's measured IPC throughput and reported-vs-effective clock ratio.
-    /// Flags clock stretching if real throughput drops > 2.2% below peak or if Effective Clock
-    /// trails Reported Clock by > 5.5% under active load.
+    /// Runs a quick All-Core AVX2/FMA + Integer throughput check across all logical processors
+    /// to detect Multi-Core Clock Stretching after per-core CO tuning.
+    /// </summary>
+    public static double MeasureAllCoreAvx2Throughput(int threadCount, int durationMs = 1500, CancellationToken ct = default)
+    {
+        int threads = Math.Clamp(threadCount, 1, 128);
+        long totalUnits = 0;
+        var sw = Stopwatch.StartNew();
+
+        try
+        {
+            Parallel.For(0, threads, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = ct }, workerIdx =>
+            {
+                long localUnits = 0;
+                ulong hash = 0x9E3779B97F4A7C15UL ^ (ulong)(workerIdx + 1);
+                while (sw.ElapsedMilliseconds < durationMs && !ct.IsCancellationRequested)
+                {
+                    if (Avx2.IsSupported)
+                    {
+                        var a = Vector256.Create(1.00021, 1.00037, 1.00053, 1.00071);
+                        var b = Vector256.Create(0.99979, 0.99963, 0.99947, 0.99929);
+                        var acc = a;
+                        for (int i = 0; i < 600; i++) acc = Avx.Add(Avx.Multiply(acc, b), a);
+                        if (double.IsNaN(acc.GetElement(0))) break;
+                    }
+                    else
+                    {
+                        var v1 = new Vector<double>(1.00031);
+                        var v2 = new Vector<double>(0.99969);
+                        var acc = v1;
+                        for (int i = 0; i < 600; i++) acc = acc * v2 + v1;
+                        if (double.IsNaN(acc[0])) break;
+                    }
+                    for (int j = 0; j < 250; j++)
+                    {
+                        hash = (hash ^ (hash >> 30)) * 0xBF58476D1CE4E5B9UL;
+                        hash = (hash ^ (hash >> 27)) * 0x94D049BB133111EBUL;
+                        hash ^= hash >> 31;
+                    }
+                    localUnits++;
+                }
+                Interlocked.Add(ref totalUnits, localUnits);
+            });
+        }
+        catch (OperationCanceledException) { return 0; }
+
+        sw.Stop();
+        return Math.Round((totalUnits * 850.0) / Math.Max(0.05, sw.Elapsed.TotalSeconds), 0);
+    }
+
+    /// <summary>
+    /// Performance-First evaluation of a CO step's measured AVX2 IPC throughput &amp; effective clock ratio.
+    /// Flags Clock Stretching and stops deeper undervolt immediately if:
+    ///  1) Real throughput drops &gt;= 1.2% below this core's peak CO, OR
+    ///  2) Real throughput at negative CO drops &gt;= 1.0% below Stock (CO=0) baseline, OR
+    ///  3) Effective Clock trails Reported Clock by &gt; 3.5% under active load.
     /// </summary>
     public IpcStretchProbeResult EvaluateStep(
         int coOffset,
@@ -112,33 +216,48 @@ public sealed class ClockStretchingIpcDetector
         double reportedClockMHz,
         double effectiveClockMHz)
     {
+        if (coOffset == 0 && _stockBaselineOpsPerSec <= 0 && measuredOpsPerSec > 0)
+        {
+            _stockBaselineOpsPerSec = measuredOpsPerSec;
+        }
+
         if (_bestThroughputOpsPerSec <= 0 || measuredOpsPerSec > _bestThroughputOpsPerSec)
         {
             _bestThroughputOpsPerSec = measuredOpsPerSec;
             _bestCoOffset = coOffset;
         }
 
-        double deltaPct = _bestThroughputOpsPerSec > 0
+        double deltaVsPeak = _bestThroughputOpsPerSec > 0
             ? ((measuredOpsPerSec - _bestThroughputOpsPerSec) / _bestThroughputOpsPerSec) * 100.0
             : 0.0;
 
-        bool clockRatioStretch = reportedClockMHz > 3000 && effectiveClockMHz > 1500 &&
-                                 ((reportedClockMHz - effectiveClockMHz) / reportedClockMHz) > 0.055;
+        double deltaVsStock = _stockBaselineOpsPerSec > 0
+            ? ((measuredOpsPerSec - _stockBaselineOpsPerSec) / _stockBaselineOpsPerSec) * 100.0
+            : deltaVsPeak;
 
-        // Only flag regression if we went MORE negative than the peak CO and lost >= 2.2% real IPC
-        bool ipcCliff = coOffset < _bestCoOffset && deltaPct <= -2.2;
-        bool stretching = ipcCliff || clockRatioStretch;
+        bool clockRatioStretch = reportedClockMHz > 3000 && effectiveClockMHz > 1500 &&
+                                 ((reportedClockMHz - effectiveClockMHz) / reportedClockMHz) > 0.035;
+
+        bool ipcCliff = coOffset < _bestCoOffset && deltaVsPeak <= -1.2;
+        bool belowStock = coOffset < 0 && _stockBaselineOpsPerSec > 0 && deltaVsStock <= -1.0;
+        bool stretching = ipcCliff || belowStock || clockRatioStretch;
+
+        int recommendedBest = belowStock && _bestCoOffset < 0 && _bestThroughputOpsPerSec < _stockBaselineOpsPerSec
+            ? 0
+            : _bestCoOffset;
 
         string msg = stretching
-            ? $"Soglia Clock Stretching rilevata a CO {coOffset}: IPC {deltaPct:F1}% rispetto al picco (CO {_bestCoOffset}) — stop automatico al punto di massimo rendimento reale!"
-            : $"CO {coOffset}: IPC reale {measuredOpsPerSec / 1_000_000.0:F2} Mops/s ({deltaPct:+0.0;-0.0;0.0}% vs picco CO {_bestCoOffset}) — scaling pulito.";
+            ? $"⛔ Clock Stretching a CO {coOffset} (IPC {deltaVsPeak:F1}% vs picco, {deltaVsStock:+0.0;-0.0;0.0}% vs Stock) → blocco e torno al picco reale CO {recommendedBest}!"
+            : $"✓ CO {coOffset}: IPC reale {measuredOpsPerSec / 1_000_000.0:F2} Mops/s ({deltaVsStock:+0.0;-0.0;0.0}% vs Stock • picco CO {_bestCoOffset}) — zero stretching.";
 
         return new IpcStretchProbeResult
         {
             CoOffset = coOffset,
             IpcThroughputOpsPerSec = measuredOpsPerSec,
             BaselineThroughputOpsPerSec = _bestThroughputOpsPerSec,
-            DeltaPercent = Math.Round(deltaPct, 2),
+            StockBaselineOpsPerSec = _stockBaselineOpsPerSec,
+            DeltaPercent = Math.Round(deltaVsPeak, 2),
+            DeltaVsStockPercent = Math.Round(deltaVsStock, 2),
             ReportedClockMHz = reportedClockMHz,
             EffectiveClockMHz = effectiveClockMHz,
             StretchingDetected = stretching,

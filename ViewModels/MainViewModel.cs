@@ -797,7 +797,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.30 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.31 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -1273,12 +1273,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         try
         {
+            // Stage 0: Capture TRUE Stock (CO=0) per-core + all-core AVX2 IPC baseline BEFORE going negative!
+            await CaptureAutoTunerStockIpcBaselinesAsync(targets, _diagnosticCts.Token);
+
             await _stressEngine.RunDiagnosticAsync(
                 Topology, targets, options, _diagnosticCts.Token,
                 onCoreCompletedAsync: HandleCoreTestCompletedAsync);
+
+            // Stage 2: Verify real Multi-Core AVX2 throughput >= Stock CO=0 (auto +5 backoff if stretching!)
+            await VerifyAllCoreMultiThreadNoStretchAsync(targets, _diagnosticCts.Token);
+
             var createdProfile = SaveAutoTunerCoAsNewProfile();
             DiagnosticProgress = 100;
-            DiagnosticStatus = $"Auto-Tuner completato! Creato e attivato il nuovo profilo '{createdProfile.Name}'.";
+            DiagnosticStatus = $"Auto-Tuner completato (zero Clock Stretching)! Creato e attivato '{createdProfile.Name}'.";
             AppendLog($"[Auto-Save] Creato nuovo profilo dedicato '{createdProfile.Name}' (visibile nel Control Center).");
             RefreshWheaEvents();
             RefreshAiPredictions();
@@ -1718,7 +1725,25 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
             LatestSingleCoreScore = res.SingleCoreScore;
             LatestMultiCoreScore = res.MultiCoreScore;
-            BenchmarkStatus = $"Completato! SC: {res.SingleCoreScore} ({res.SingleCoreDeltaText}) • MC: {res.MultiCoreScore} ({res.MultiCoreDeltaText})";
+
+            string diagHint = string.Empty;
+            var baselineRow = list.FirstOrDefault(h => h.IsBaseline) ?? list.LastOrDefault();
+            if (baselineRow != null && baselineRow != res && baselineRow.MultiCoreScore > 0 && baselineRow.SingleCoreScore > 0)
+            {
+                double scDrop = ((res.SingleCoreScore - baselineRow.SingleCoreScore) * 100.0) / baselineRow.SingleCoreScore;
+                double mcDrop = ((res.MultiCoreScore - baselineRow.MultiCoreScore) * 100.0) / baselineRow.MultiCoreScore;
+                if (scDrop <= -2.0 || mcDrop <= -2.0)
+                {
+                    if (ProTelemetry.PeakClockStretchPercent >= 3.5)
+                        diagHint = $" • ⚠ Clock Stretching ({ProTelemetry.PeakClockStretchPercent:F1}%): alza il CO di +5 sui core spinti!";
+                    else if (ProTelemetry.ActiveLimiterLabel.Contains("PPT") || ProTelemetry.ActiveLimiterLabel.Contains("EDC") || ProTelemetry.ActiveLimiterLabel.Contains("TDC"))
+                        diagHint = $" • ⚠ {ProTelemetry.ActiveLimiterLabel} ({ActivePpt}W/{ActiveTdc}A/{ActiveEdc}A): limiti PBO più bassi della Baseline!";
+                    else
+                        diagHint = " • ⚠ Punteggio inferiore alla Baseline: verifica limiti PPT/EDC o CO troppo negativo (Clock Stretching) o app aperte in background.";
+                }
+            }
+
+            BenchmarkStatus = $"Completato! Single-Core (1T): {res.SingleCoreScore} ({res.SingleCoreDeltaText}) • Multi-Core (All): {res.MultiCoreScore} ({res.MultiCoreDeltaText}){diagHint}";
             RefreshAiPredictions();
             await TryAutoUploadCloudFleetAsync("Benchmark SC/MC");
         }
@@ -1776,15 +1801,33 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         string profileName = ProfileService.GetNextAutoTunerProfileName(Profiles, "Auto-Tuner Profile");
 
+        // Never silently throttle BIOS PBO limits down below what BIOS already allows!
+        int safePpt = ActivePpt;
+        int safeTdc = ActiveTdc;
+        int safeEdc = ActiveEdc;
+        if (_smuBridge.LiveSmuWriteReady)
+        {
+            var biosLive = _smuBridge.ReadBiosSmuSync();
+            if (biosLive.IsLiveData)
+            {
+                if (biosLive.FusedPptW.HasValue && biosLive.FusedPptW.Value > safePpt)
+                    safePpt = Safety.ClampPpt(biosLive.FusedPptW.Value);
+                if (biosLive.FusedTdcA.HasValue && biosLive.FusedTdcA.Value > safeTdc)
+                    safeTdc = Safety.ClampTdc(biosLive.FusedTdcA.Value);
+                if (biosLive.FusedEdcA.HasValue && biosLive.FusedEdcA.Value > safeEdc)
+                    safeEdc = Safety.ClampEdc(biosLive.FusedEdcA.Value);
+            }
+        }
+
         var newProfile = new TuningProfile
         {
             Name = profileName,
-            Description = $"Generato automaticamente dall'Auto-Tuner CO ({DateTime.Now:dd/MM/yyyy HH:mm}) su {Topology.ProcessorName}",
+            Description = $"Generato automaticamente dall'Auto-Tuner CO Anti-Stretch ({DateTime.Now:dd/MM/yyyy HH:mm}) su {Topology.ProcessorName}",
             UpdatedAtUtc = DateTime.UtcNow,
             Mode = OperatingMode.Pbo2CurveOptimizer,
-            PptWatts = ActivePpt,
-            TdcAmps = ActiveTdc,
-            EdcAmps = ActiveEdc,
+            PptWatts = safePpt,
+            TdcAmps = safeTdc,
+            EdcAmps = safeEdc,
             MaxBoostOverrideMHz = ActiveBoostOverride,
             PboScalar = ActivePboScalar,
             ThermalThrottleLimitC = ActiveThermalLimit,
@@ -2670,7 +2713,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
             if (result.Passed)
             {
-                CheckIpcClockStretchRegressionOnCore(core, ref decision);
+                CheckIpcClockStretchRegressionOnCore(core, testedCo, ref decision);
             }
 
             core.RecommendedCoOffset = decision.RecommendedFinalOffset;

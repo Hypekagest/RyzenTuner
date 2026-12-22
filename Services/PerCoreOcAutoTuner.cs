@@ -496,16 +496,27 @@ public sealed class PerCoreOcAutoTuner
         // ============================================================
         // STAGE 3 (100%): Build "ALL (GAME)" Profile & Apply LIVE SMU
         // ============================================================
+        // Safety guard: NEVER latch an unconfirmed active manual frequency OC onto SMU!
+        if (usedActiveFreqOc && !doubleConfirmed)
+        {
+            Log("[ALL (GAME)] Verifica 2/2 non superata per OC manuale: fallback sicuro a PBO2 + CO per massima stabilità.");
+            usedActiveFreqOc = false;
+        }
+
         var gamingProfile = BuildAutoGamingProfile(topology, coByCore, peakByCore, measuredAllGameMHz, validatedGamingVoltV);
         gamingProfile.PptWatts = targetPpt;
         gamingProfile.TdcAmps = targetTdc;
         gamingProfile.EdcAmps = targetEdc;
         gamingProfile.ThermalThrottleLimitC = safeThermalAbort;
+        if (!usedActiveFreqOc)
+        {
+            gamingProfile.Mode = OperatingMode.Pbo2CurveOptimizer;
+        }
 
         bool appliedLive = false;
         if (_smuBridge.LiveSmuWriteReady)
         {
-            if (usedActiveFreqOc)
+            if (usedActiveFreqOc && doubleConfirmed)
             {
                 if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coByCore);
                 var ocFinal = _smuBridge.ApplySafeAllCoreOc(measuredAllGameMHz, validatedGamingVoltV);

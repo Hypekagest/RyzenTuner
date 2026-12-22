@@ -53,7 +53,7 @@ public sealed class AutoUpdateService
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         if (ver != null && ver.Major > 0)
             return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
-        return "5.1.27";
+        return "5.1.28";
     }
 
     public static Version ParseVersion(string raw)
@@ -81,7 +81,8 @@ public sealed class AutoUpdateService
             string tag = root.TryGetProperty("tag_name", out var tEl) ? (tEl.GetString() ?? string.Empty) : string.Empty;
             string name = root.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? tag) : tag;
             string body = root.TryGetProperty("body", out var bEl) ? (bEl.GetString() ?? string.Empty) : string.Empty;
-            string htmlUrl = root.TryGetProperty("html_url", out var hEl) ? (hEl.GetString() ?? string.Empty) : $"https://github.com/{RepoOwner}/{RepoName}/releases";
+            string rawHtmlUrl = root.TryGetProperty("html_url", out var hEl) ? (hEl.GetString() ?? string.Empty) : string.Empty;
+            string htmlUrl = SecurityHelper.IsTrustedGitHubHttpsUrl(rawHtmlUrl) ? rawHtmlUrl : $"https://github.com/{RepoOwner}/{RepoName}/releases";
 
             string dlUrl = string.Empty;
             string assetName = string.Empty;
@@ -96,13 +97,13 @@ public sealed class AutoUpdateService
                     string aUrl = a.TryGetProperty("browser_download_url", out var au) ? (au.GetString() ?? string.Empty) : string.Empty;
                     long aSize = a.TryGetProperty("size", out var asz) && asz.TryGetInt64(out long sz) ? sz : 0;
 
-                    if (aName.Equals("checksums.txt", StringComparison.OrdinalIgnoreCase) &&
-                        aUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    if (!SecurityHelper.IsTrustedGitHubHttpsUrl(aUrl)) continue;
+
+                    if (aName.Equals("checksums.txt", StringComparison.OrdinalIgnoreCase))
                     {
                         checksumsUrl = aUrl;
                     }
-                    else if (aName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
-                             aUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    else if (aName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                     {
                         if (string.IsNullOrEmpty(dlUrl) || aName.Contains("win-x64", StringComparison.OrdinalIgnoreCase))
                         {
@@ -309,22 +310,23 @@ public sealed class AutoUpdateService
         Action<string>? onStatus = null,
         CancellationToken ct = default)
     {
-        if (!update.IsUpdateAvailable || string.IsNullOrWhiteSpace(update.DownloadUrl))
+        if (!update.IsUpdateAvailable || !SecurityHelper.IsTrustedGitHubHttpsUrl(update.DownloadUrl))
         {
-            return (false, "Nessun aggiornamento scaricabile disponibile.");
+            return (false, "Nessun aggiornamento verificato da GitHub disponibile.");
         }
 
-        string updatesRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "RyzenTuner",
-            "Updates");
-        Directory.CreateDirectory(updatesRoot);
+        if (!SecurityHelper.IsTrustedGitHubHttpsUrl(update.ChecksumsUrl))
+        {
+            return (false, "Aggiornamento bloccato per sicurezza: checksums.txt SHA-256 non presente nella release GitHub.");
+        }
+
+        // Stage inside an Admin-only ACL directory (%ProgramData%\RyzenTuner\Updates) to eliminate TOCTOU tampering!
+        string updatesRoot = SecurityHelper.EnsureAdminOnlyStagingDirectory("Updates");
 
         string safeTag = string.Concat(update.TagName.Where(c => char.IsLetterOrDigit(c) || c == '.' || c == '-' || c == '_'));
         if (string.IsNullOrWhiteSpace(safeTag)) safeTag = "latest";
         string zipPath = Path.Combine(updatesRoot, $"RyzenTuner-{safeTag}.zip");
         string stageDir = Path.Combine(updatesRoot, $"staging_{safeTag}");
-        string scriptPath = Path.Combine(updatesRoot, "apply_update.ps1");
 
         try
         {
@@ -359,9 +361,9 @@ public sealed class AutoUpdateService
                 return (false, "Pacchetto aggiornamento non valido o danneggiato (manca RyzenTuner.exe/dll).");
             }
 
-            if (!string.IsNullOrWhiteSpace(update.ChecksumsUrl))
+            // Mandatory SHA-256 verification (fail-closed: never installs unsigned/unhashed packages!)
+            using (var sumClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) })
             {
-                using var sumClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
                 sumClient.DefaultRequestHeaders.UserAgent.ParseAdd($"RyzenTuner-AutoUpdater/{GetCurrentAppVersion()}");
                 string manifest = await sumClient.GetStringAsync(update.ChecksumsUrl, ct).ConfigureAwait(false);
                 if (!VerifySha256AgainstManifest(zipPath, update.AssetFileName, manifest, out string got, out string? exp))
@@ -371,9 +373,32 @@ public sealed class AutoUpdateService
                 }
             }
 
-            onStatus?.Invoke("Estrazione file aggiornamento...");
+            onStatus?.Invoke("Estrazione sicura file aggiornamento...");
             if (Directory.Exists(stageDir)) Directory.Delete(stageDir, true);
-            ZipFile.ExtractToDirectory(zipPath, stageDir);
+            Directory.CreateDirectory(stageDir);
+            string fullStageRoot = Path.GetFullPath(stageDir);
+            if (!fullStageRoot.EndsWith(Path.DirectorySeparatorChar)) fullStageRoot += Path.DirectorySeparatorChar;
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    string destPath = Path.GetFullPath(Path.Combine(stageDir, entry.FullName));
+                    if (!destPath.StartsWith(fullStageRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException($"Zip-Slip rilevato nell'aggiornamento: {entry.FullName}");
+                    }
+                    if (string.IsNullOrEmpty(entry.Name))
+                    {
+                        Directory.CreateDirectory(destPath);
+                    }
+                    else
+                    {
+                        string? parent = Path.GetDirectoryName(destPath);
+                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                        entry.ExtractToFile(destPath, overwrite: true);
+                    }
+                }
+            }
 
             // Handle single top-level folder inside ZIP if present
             string payloadDir = stageDir;
@@ -385,13 +410,13 @@ public sealed class AutoUpdateService
 
             string targetDir = AppContext.BaseDirectory;
             string psScript = BuildApplyUpdateScript(Environment.ProcessId, payloadDir, targetDir, "RyzenTuner.exe", update.LatestVersion, stageDir, zipPath);
-            File.WriteAllText(scriptPath, psScript, new UTF8Encoding(false));
+            string encodedPs = Convert.ToBase64String(Encoding.Unicode.GetBytes(psScript));
 
             onStatus?.Invoke($"Avvio installazione automatica v{update.LatestVersion} e riavvio...");
             Process.Start(new ProcessStartInfo
             {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
+                FileName = SecurityHelper.PowerShellExePath,
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {encodedPs}",
                 UseShellExecute = false,
                 CreateNoWindow = true
             });

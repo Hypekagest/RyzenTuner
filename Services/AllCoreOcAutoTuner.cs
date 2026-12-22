@@ -128,32 +128,32 @@ public sealed class AllCoreOcAutoTuner
         {
             return preset switch
             {
-                AllCoreTuningPreset.CoolUndervolt => (4800, env.HardMaxManualFreqMHz, 1.115),
-                AllCoreTuningPreset.BalancedDaily => (4950, env.HardMaxManualFreqMHz, 1.150),
+                AllCoreTuningPreset.CoolUndervolt => (4800, env.HardMaxManualFreqMHz, Math.Min(1.100, env.RecommendedMaxDailyVoltageV)),
+                AllCoreTuningPreset.BalancedDaily => (4950, env.HardMaxManualFreqMHz, Math.Min(1.120, env.RecommendedMaxDailyVoltageV)),
                 AllCoreTuningPreset.MaxSafePerformance => (5050, env.HardMaxManualFreqMHz, env.RecommendedMaxDailyVoltageV),
-                _ => (4950, env.HardMaxManualFreqMHz, 1.150)
+                _ => (4950, env.HardMaxManualFreqMHz, Math.Min(1.120, env.RecommendedMaxDailyVoltageV))
             };
         }
 
         return (env.Generation, preset) switch
         {
-            (RyzenGeneration.Zen5GraniteRidge, AllCoreTuningPreset.CoolUndervolt) => (4700, env.HardMaxManualFreqMHz, 1.125),
-            (RyzenGeneration.Zen5GraniteRidge, AllCoreTuningPreset.BalancedDaily) => (4900, env.HardMaxManualFreqMHz, 1.165),
+            (RyzenGeneration.Zen5GraniteRidge, AllCoreTuningPreset.CoolUndervolt) => (4700, env.HardMaxManualFreqMHz, Math.Min(1.115, env.RecommendedMaxDailyVoltageV)),
+            (RyzenGeneration.Zen5GraniteRidge, AllCoreTuningPreset.BalancedDaily) => (4900, env.HardMaxManualFreqMHz, Math.Min(1.140, env.RecommendedMaxDailyVoltageV)),
             (RyzenGeneration.Zen5GraniteRidge, AllCoreTuningPreset.MaxSafePerformance) => (5050, env.HardMaxManualFreqMHz, env.RecommendedMaxDailyVoltageV),
 
-            (RyzenGeneration.Zen4Raphael, AllCoreTuningPreset.CoolUndervolt) => (4600, env.HardMaxManualFreqMHz, 1.150),
-            (RyzenGeneration.Zen4Raphael, AllCoreTuningPreset.BalancedDaily) => (4800, env.HardMaxManualFreqMHz, 1.185),
+            (RyzenGeneration.Zen4Raphael, AllCoreTuningPreset.CoolUndervolt) => (4600, env.HardMaxManualFreqMHz, Math.Min(1.125, env.RecommendedMaxDailyVoltageV)),
+            (RyzenGeneration.Zen4Raphael, AllCoreTuningPreset.BalancedDaily) => (4800, env.HardMaxManualFreqMHz, Math.Min(1.155, env.RecommendedMaxDailyVoltageV)),
             (RyzenGeneration.Zen4Raphael, AllCoreTuningPreset.MaxSafePerformance) => (4950, env.HardMaxManualFreqMHz, env.RecommendedMaxDailyVoltageV),
 
-            (RyzenGeneration.Zen3Vermeer, AllCoreTuningPreset.CoolUndervolt) => (4150, env.HardMaxManualFreqMHz, 1.175),
-            (RyzenGeneration.Zen3Vermeer, AllCoreTuningPreset.BalancedDaily) => (4300, env.HardMaxManualFreqMHz, 1.225),
+            (RyzenGeneration.Zen3Vermeer, AllCoreTuningPreset.CoolUndervolt) => (4150, env.HardMaxManualFreqMHz, Math.Min(1.150, env.RecommendedMaxDailyVoltageV)),
+            (RyzenGeneration.Zen3Vermeer, AllCoreTuningPreset.BalancedDaily) => (4300, env.HardMaxManualFreqMHz, Math.Min(1.185, env.RecommendedMaxDailyVoltageV)),
             (RyzenGeneration.Zen3Vermeer, AllCoreTuningPreset.MaxSafePerformance) => (4400, env.HardMaxManualFreqMHz, env.RecommendedMaxDailyVoltageV),
 
-            (RyzenGeneration.Zen2Matisse, AllCoreTuningPreset.CoolUndervolt) => (3950, env.HardMaxManualFreqMHz, 1.175),
-            (RyzenGeneration.Zen2Matisse, AllCoreTuningPreset.BalancedDaily) => (4050, env.HardMaxManualFreqMHz, 1.210),
+            (RyzenGeneration.Zen2Matisse, AllCoreTuningPreset.CoolUndervolt) => (3950, env.HardMaxManualFreqMHz, Math.Min(1.140, env.RecommendedMaxDailyVoltageV)),
+            (RyzenGeneration.Zen2Matisse, AllCoreTuningPreset.BalancedDaily) => (4050, env.HardMaxManualFreqMHz, Math.Min(1.165, env.RecommendedMaxDailyVoltageV)),
             (RyzenGeneration.Zen2Matisse, AllCoreTuningPreset.MaxSafePerformance) => (4150, env.HardMaxManualFreqMHz, env.RecommendedMaxDailyVoltageV),
 
-            _ => (env.ClampFrequencyMHz(baseClock + 200), env.HardMaxManualFreqMHz, env.ClampVoltage(1.200))
+            _ => (env.ClampFrequencyMHz(baseClock + 200), env.HardMaxManualFreqMHz, env.ClampVoltage(env.RecommendedMaxDailyVoltageV))
         };
     }
 
@@ -326,9 +326,17 @@ public sealed class AllCoreOcAutoTuner
         {
             if (_smuBridge.LiveSmuWriteReady)
             {
-                _smuBridge.ApplySafeAllCoreOc(env.ClampFrequencyMHz(bestStableFreq), safeVolt);
+                _smuBridge.RevertToSafeStock();
             }
             _checkpointService?.ClearCheckpoint();
+            throw;
+        }
+        catch
+        {
+            if (_smuBridge.LiveSmuWriteReady)
+            {
+                _smuBridge.RevertToSafeStock();
+            }
             throw;
         }
 
@@ -336,7 +344,7 @@ public sealed class AllCoreOcAutoTuner
         {
             if (_smuBridge.LiveSmuWriteReady)
             {
-                _smuBridge.ApplySafeAllCoreOc(env.ClampFrequencyMHz(bestStableFreq), safeVolt);
+                _smuBridge.RevertToSafeStock();
             }
             _checkpointService?.ClearCheckpoint();
             return new AllCoreOcResult
@@ -345,21 +353,49 @@ public sealed class AllCoreOcAutoTuner
                 RecommendedFreqMHz = env.ClampFrequencyMHz(bestStableFreq),
                 RecommendedVoltageV = safeVolt,
                 StepsCompleted = stepsDone,
-                Summary = $"Auto-Tuner All-Core interrotto dall'utente (ripristinato {bestStableFreq} MHz)."
+                Summary = "Auto-Tuner All-Core interrotto dall'utente (SMU ripristinato in sicurezza a PBO Stock)."
             };
         }
 
         finalFreq = env.ClampFrequencyMHz(finalFreq);
+
+        // Clean completion -> clear crash recovery checkpoint!
+        _checkpointService?.ClearCheckpoint();
+
+        if (!doubleConfirmed)
+        {
+            if (_smuBridge.LiveSmuWriteReady)
+            {
+                _smuBridge.RevertToSafeStock();
+            }
+            string failSummary = $"All-Core OC non confermato 2/2 ({finalFreq} MHz @ {safeVolt:F3}V non verificato stabilmente): SMU ripristinato in sicurezza a PBO Stock.";
+            Log($"[Auto-Tuner All-Core] {failSummary}");
+            ProgressChanged?.Invoke(this, new AllCoreOcStepProgress
+            {
+                TestingFreqMHz = finalFreq,
+                TestingVoltageV = safeVolt,
+                ProgressPercent = 100.0,
+                StatusText = failSummary
+            });
+            return new AllCoreOcResult
+            {
+                Success = false,
+                RecommendedFreqMHz = finalFreq,
+                RecommendedVoltageV = safeVolt,
+                StepsCompleted = stepsDone,
+                StoppedByThermal = stoppedByThermal,
+                StoppedByWheaOrError = stoppedByError,
+                DoubleConfirmed = false,
+                Summary = failSummary
+            };
+        }
 
         if (_smuBridge.LiveSmuWriteReady)
         {
             _smuBridge.ApplySafeAllCoreOc(finalFreq, safeVolt);
         }
 
-        // Clean completion -> clear crash recovery checkpoint!
-        _checkpointService?.ClearCheckpoint();
-
-        string confirmTag = doubleConfirmed ? " (Doppia verifica 2/2 SUPERATA)" : "";
+        string confirmTag = " (Doppia verifica 2/2 SUPERATA)";
         string summary = $"All-Core OC completato{confirmTag}: {finalFreq} MHz @ {safeVolt:F3}V salvato e applicato!";
         Log($"[Auto-Tuner All-Core] {summary}");
 
@@ -373,13 +409,13 @@ public sealed class AllCoreOcAutoTuner
 
         return new AllCoreOcResult
         {
-            Success = !cancellationToken.IsCancellationRequested,
+            Success = true,
             RecommendedFreqMHz = finalFreq,
             RecommendedVoltageV = safeVolt,
             StepsCompleted = stepsDone,
             StoppedByThermal = stoppedByThermal,
             StoppedByWheaOrError = stoppedByError,
-            DoubleConfirmed = doubleConfirmed,
+            DoubleConfirmed = true,
             Summary = summary
         };
     }

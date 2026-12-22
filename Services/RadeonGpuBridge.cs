@@ -478,6 +478,10 @@ public sealed class RadeonGpuBridge : IDisposable
             speeds[i] = Math.Clamp(speeds[i], 20, 100);
             if (i > 0 && speeds[i] < speeds[i - 1]) speeds[i] = speeds[i - 1];
         }
+        // Thermal-safe fan floor: top curve point must be >= 55%, and fixed fan with positive power limit must be >= 40%
+        if (speeds[4] < 55) speeds[4] = 55;
+        int minFixedFan = pwr > 0 ? 40 : 25;
+        int clampedFixedFan = Math.Clamp(profile.FixedFanSpeedPercent, minFixedFan, 100);
 
         return new RadeonTuningProfile
         {
@@ -489,10 +493,10 @@ public sealed class RadeonGpuBridge : IDisposable
             VramFastTiming = profile.VramFastTiming,
             PowerLimitPercent = pwr,
             ZeroRpmEnabled = profile.FixedFanSpeedEnabled ? false : profile.ZeroRpmEnabled,
-            MaxFanSpeedPercent = profile.FixedFanSpeedEnabled ? Math.Clamp(profile.FixedFanSpeedPercent, 25, 100) : Math.Clamp(speeds[4], 35, 100),
+            MaxFanSpeedPercent = profile.FixedFanSpeedEnabled ? clampedFixedFan : Math.Clamp(speeds[4], 55, 100),
             CustomFanCurveEnabled = profile.CustomFanCurveEnabled,
             FixedFanSpeedEnabled = profile.FixedFanSpeedEnabled,
-            FixedFanSpeedPercent = Math.Clamp(profile.FixedFanSpeedPercent, 25, 100),
+            FixedFanSpeedPercent = clampedFixedFan,
             FanTempsC = temps,
             FanSpeedsPct = speeds,
             UpdatedAtUtc = DateTime.UtcNow
@@ -628,7 +632,7 @@ public sealed class RadeonGpuBridge : IDisposable
                 appliedMinClk = ClampDrv(Od8GfxClkFmin, Math.Min(safe.MinCoreClockMHz, Math.Max(500, appliedMaxClk - 100)));
                 ops.Add((Od8GfxClkFmin, appliedMinClk, false));
             }
-            if (IsSup(Od8GfxClkVoltageRdna))
+            if (IsSup(Od8GfxClkVoltageRdna) && !DetectedGpu.Safety.UsesVoltageOffsetMv)
             {
                 appliedVolt = ClampDrv(Od8GfxClkVoltageRdna, safe.CoreVoltageOrOffsetMv);
                 ops.Add((Od8GfxClkVoltageRdna, appliedVolt, false));
@@ -797,7 +801,7 @@ public sealed class RadeonGpuBridge : IDisposable
     {
         try
         {
-            if (!NativeLibrary.TryLoad("atiadlxx.dll", out _adlLib)) return;
+            if (!NativeLibrary.TryLoad("atiadlxx.dll", typeof(RadeonGpuBridge).Assembly, DllImportSearchPath.System32, out _adlLib)) return;
             if (!NativeLibrary.TryGetExport(_adlLib, "ADL2_Main_Control_Create", out IntPtr pCreate)) return;
             if (!NativeLibrary.TryGetExport(_adlLib, "ADL2_Main_Control_Destroy", out IntPtr pDestroy)) return;
             if (!NativeLibrary.TryGetExport(_adlLib, "ADL2_Adapter_NumberOfAdapters_Get", out IntPtr pNum)) return;

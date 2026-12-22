@@ -1,7 +1,10 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using RyzenTuner.Services;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace RyzenTuner;
 
@@ -62,8 +65,11 @@ public partial class App : Application
         DiagnosticWatchdogService.RecordUnhandledCrash(title, ex);
         try
         {
-            string logPath = Path.Combine(AppContext.BaseDirectory, "crash.log");
-            File.AppendAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {title}\n{ex}\n\n");
+            string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RyzenTuner");
+            Directory.CreateDirectory(logDir);
+            string logPath = Path.Combine(logDir, "crash.log");
+            string safeDetails = DiagnosticWatchdogService.SanitizeText(ex.ToString());
+            File.AppendAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {title}\n{safeDetails}\n\n");
         }
         catch
         {

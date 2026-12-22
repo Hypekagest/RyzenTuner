@@ -894,11 +894,14 @@ public sealed class RyzenSmuBridge : IDisposable
     /// <summary>
     /// Safely tunes integrated Radeon iGPU Curve Optimizer (-30..+15) and optional GFX clock overdrive.
     /// </summary>
-    public SmuApplyResult ApplySafeIgpuTuning(int coMargin, int gfxFreqMHz = 0, double gfxVoltageV = 1.150)
+    public SmuApplyResult ApplySafeIgpuTuning(int coMargin, int gfxFreqMHz = 0, double gfxVoltageV = 1.120)
     {
-        int safeCo = Math.Clamp(coMargin, -30, 15);
-        int safeFreq = gfxFreqMHz > 0 ? Math.Clamp(gfxFreqMHz, 600, 3000) : 0;
-        double safeVolt = Math.Clamp(gfxVoltageV, 0.850, 1.250);
+        var env = _topology.SafetyEnvelope;
+        int safeCo = Math.Clamp(coMargin, -30, 0);
+        // Never allow manual GFX clock/voltage overdrive on locked X3D CPUs (7000X3D) or Unknown CPUs
+        bool allowGfxOverdrive = env.SupportsManualAllCoreOc && !env.IsX3D;
+        int safeFreq = (allowGfxOverdrive && gfxFreqMHz > 0) ? Math.Clamp(gfxFreqMHz, 600, 2800) : 0;
+        double safeVolt = Math.Clamp(gfxVoltageV, 0.850, 1.180);
         int mv = safeFreq > 0 ? (int)Math.Round(safeVolt * 1000.0) : 0;
 
         if (!LiveSmuWriteReady)
@@ -975,10 +978,14 @@ public sealed class RyzenSmuBridge : IDisposable
     {
         try
         {
+            var env = _topology.SafetyEnvelope;
+            string svi3Arg = IsSvi3Generation ? "SVI3=1" : "SVI3=0";
+            string x3dArg = !env.SupportsManualAllCoreOc ? "X3D_LOCKED=1" : "X3D_LOCKED=0";
+            int maxMv = Math.Clamp((int)Math.Round(env.HardMaxVoltageV * 1000.0), 900, 1275);
             var psi = new ProcessStartInfo
             {
                 FileName = hostExe,
-                Arguments = $"\"{zenDllPath}\"",
+                Arguments = $"\"{zenDllPath}\" {svi3Arg} {x3dArg} MAX_MV={maxMv}",
                 WorkingDirectory = Path.GetDirectoryName(zenDllPath) ?? AppContext.BaseDirectory,
                 UseShellExecute = false,
                 CreateNoWindow = true,

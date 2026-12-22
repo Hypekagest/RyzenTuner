@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 
 namespace RyzenTuner.Services;
 
@@ -30,11 +31,24 @@ public sealed class StartupTaskService
             return (false, "Percorso eseguibile RyzenTuner.exe non valido.");
         }
 
-        string command = $"\\\"{exePath}\\\" --startup";
+        string canonical;
+        try { canonical = Path.GetFullPath(exePath.Trim()); }
+        catch { return (false, "Percorso eseguibile non valido."); }
+
+        if (!File.Exists(canonical) ||
+            canonical.IndexOfAny(new[] { '"', '\r', '\n', '&', '|', ';', '`', '$' }) >= 0)
+        {
+            return (false, "Percorso eseguibile RyzenTuner.exe non sicuro o inesistente.");
+        }
+
+        string command = $"\\\"{canonical}\\\" --startup";
         var (exitCode, output) = RunSchtasks($"/Create /TN \"{TaskName}\" /TR \"{command}\" /SC ONLOGON /RL HIGHEST /F");
         if (exitCode == 0)
         {
-            return (true, "Avvio automatico con Windows attivato! Al prossimo accesso il profilo verrà applicato automaticamente.");
+            string aclNote = SecurityHelper.IsInProtectedProgramFiles(canonical)
+                ? string.Empty
+                : " (Consiglio sicurezza: installa RyzenTuner in Programmi tramite il Setup per massima protezione ACL.)";
+            return (true, $"Avvio automatico con Windows attivato! Al prossimo accesso il profilo verrà applicato automaticamente.{aclNote}");
         }
 
         string detail = string.IsNullOrWhiteSpace(output)
@@ -58,7 +72,7 @@ public sealed class StartupTaskService
     {
         var psi = new ProcessStartInfo
         {
-            FileName = "schtasks.exe",
+            FileName = SecurityHelper.SchtasksExePath,
             Arguments = arguments,
             UseShellExecute = false,
             CreateNoWindow = true,

@@ -95,11 +95,11 @@ public sealed partial class MainViewModel
     // #12 Silicon Certificate status
     private string _certificateStatusText = "Esporta una card PNG 1200×675 firmata Hypekagest con Silicon Score, mappa CO, impedenza VRM e hash SHA-256.";
 
-    // #13 iGPU Curve Optimizer & Boost Tuner
+    // #13 iGPU Curve Optimizer & Boost Tuner (conservative defaults: CO-only unless frequency explicitly set)
     private int _igpuCoMargin = -10;
-    private int _igpuBoostFreqMHz = 2200;
-    private double _igpuVoltageV = 1.150;
-    private string _igpuStatusText = "Per APU Ryzen 8000G / iGPU Radeon su Ryzen 7000/9000 (limiti rigidi: CO -30..+15, max 3000 MHz @ 1.25V).";
+    private int _igpuBoostFreqMHz = 0;
+    private double _igpuVoltageV = 1.120;
+    private string _igpuStatusText = "Per APU Ryzen 8000G / iGPU Radeon su Ryzen 7000/9000 (limiti conservativi: CO -30..0, max 2900 MHz @ 1.18V; 0 MHz = solo CO).";
 
     public bool IsEnthusiastView => ActiveNavIndex == 8;
     public bool IsGuideView => ActiveNavIndex == 9;
@@ -422,19 +422,19 @@ public sealed partial class MainViewModel
     public int IgpuCoMargin
     {
         get => _igpuCoMargin;
-        set { _igpuCoMargin = Math.Clamp(value, -30, 15); OnPropertyChanged(); }
+        set { _igpuCoMargin = Math.Clamp(value, -30, 0); OnPropertyChanged(); }
     }
 
     public int IgpuBoostFreqMHz
     {
         get => _igpuBoostFreqMHz;
-        set { _igpuBoostFreqMHz = Math.Clamp(value, 600, 3000); OnPropertyChanged(); }
+        set { _igpuBoostFreqMHz = value <= 0 ? 0 : Math.Clamp(value, 600, 2900); OnPropertyChanged(); }
     }
 
     public double IgpuVoltageV
     {
         get => _igpuVoltageV;
-        set { _igpuVoltageV = Math.Round(Math.Clamp(value, 0.850, 1.250), 3); OnPropertyChanged(); }
+        set { _igpuVoltageV = Math.Round(Math.Clamp(value, 0.850, 1.180), 3); OnPropertyChanged(); }
     }
 
     public string IgpuStatusText
@@ -791,9 +791,21 @@ public sealed partial class MainViewModel
 
         if (Topology.CcdCount >= 2)
         {
-            var r1 = _smuBridge.ApplyAsymmetricCcdOc(1, AsymmetricCcd1FreqMHz, AsymmetricCcdVoltageV);
-            msg += $" | {r1.Message}";
-            ok = ok || r1.Success;
+            if (r0.Success)
+            {
+                var r1 = _smuBridge.ApplyAsymmetricCcdOc(1, AsymmetricCcd1FreqMHz, AsymmetricCcdVoltageV);
+                msg += $" | {r1.Message}";
+                ok = r0.Success && r1.Success;
+                if (!ok && _smuBridge.LiveSmuWriteReady)
+                {
+                    _smuBridge.RevertToSafeStock();
+                    msg += " | Rollback sicuro a PBO Stock eseguito per evitare CCD asimmetrico parziale.";
+                }
+            }
+            else
+            {
+                ok = false;
+            }
         }
 
         LastSmuActionBanner = msg;

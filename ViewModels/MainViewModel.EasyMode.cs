@@ -67,11 +67,17 @@ public sealed partial class MainViewModel
         ? $"{RadeonGpu.AdapterName} • {RadeonTelemetry.CoreClockMHz} MHz • {RadeonTelemetry.FanRpmDisplay}"
         : (IsRadeonGpuSupported ? RadeonGpu.AdapterName : "Controllo Radeon dedicato per RX 6000–9000");
 
-    public string EzStabilityTitle => RecentWheaCount == 0 ? "Stabile • 0 Errori" : $"{RecentWheaCount} Errori WHEA";
-    public string EzStabilitySub => _smuBridge.LiveSmuWriteReady
-        ? "PawnIO SMU attivo • Protezione anti-crash pronta"
-        : "Modalità sicura • Installa PawnIO per applicare live";
-    public string EzStabilityColorHex => RecentWheaCount == 0 ? "#43C481" : "#E5A93C";
+    public string EzStabilityTitle => ProTelemetry.IsVsocDanger
+        ? ProTelemetry.ActiveLimiterLabel
+        : (RecentWheaCount == 0 ? "Stabile • 0 Errori" : $"{RecentWheaCount} Errori WHEA");
+    public string EzStabilitySub => ProTelemetry.IsVsocDanger
+        ? ProTelemetry.VsocGuardMessage
+        : (_smuBridge.LiveSmuWriteReady
+            ? "PawnIO SMU attivo • Protezione anti-crash pronta"
+            : "Modalità sicura • Installa PawnIO per applicare live");
+    public string EzStabilityColorHex => ProTelemetry.IsVsocDanger
+        ? "#E05D66"
+        : (RecentWheaCount == 0 ? "#43C481" : "#E5A93C");
 
     public string EzAdvisorQuickTitle
     {

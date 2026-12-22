@@ -2,6 +2,9 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace RyzenTuner.SmuHost
 {
@@ -11,6 +14,8 @@ namespace RyzenTuner.SmuHost
         private static Type _cpuType;
         private static Assembly _zenAsm;
         private static bool _isSvi3;
+        private static bool _manualOcLocked;
+        private static uint _maxSafeMv = 1275u;
         private static string _codename = "Ryzen";
         private static DateTime _lastPmResolveAttemptUtc = DateTime.MinValue;
         private static bool _pmTableResolved;
@@ -28,7 +33,37 @@ namespace RyzenTuner.SmuHost
 
             try
             {
+                // Security confinement: only load ZenStates-Core.dll located within RyzenTuner's own directory tree
+                // (prevents arbitrary elevated assembly loading via args[0] tampering!)
                 string dllPath = Path.GetFullPath(args[0]);
+                string hostDir = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
+                if (!hostDir.EndsWith("\\", StringComparison.Ordinal)) hostDir += "\\";
+                string dllName = Path.GetFileName(dllPath);
+                if (!string.Equals(dllName, "ZenStates-Core.dll", StringComparison.OrdinalIgnoreCase) ||
+                    !dllPath.StartsWith(hostDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteLine("READY|ERR|Blocked untrusted assembly path outside RyzenTuner directory.");
+                    return 6;
+                }
+
+                // Parse optional authoritative safety flags from RyzenSmuBridge (args[1..n]: SVI3=1, X3D_LOCKED=1, MAX_MV=1195)
+                bool svi3HintProvided = false;
+                for (int a = 1; a < args.Length; a++)
+                {
+                    string arg = args[a] ?? string.Empty;
+                    if (arg.Equals("SVI3=1", StringComparison.OrdinalIgnoreCase)) { _isSvi3 = true; svi3HintProvided = true; }
+                    else if (arg.Equals("SVI3=0", StringComparison.OrdinalIgnoreCase)) { _isSvi3 = false; svi3HintProvided = true; }
+                    else if (arg.Equals("X3D_LOCKED=1", StringComparison.OrdinalIgnoreCase)) { _manualOcLocked = true; }
+                    else if (arg.StartsWith("MAX_MV=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uint parsedMv;
+                        if (uint.TryParse(arg.Substring(7), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedMv) && parsedMv >= 900u && parsedMv <= 1275u)
+                        {
+                            _maxSafeMv = parsedMv;
+                        }
+                    }
+                }
+
                 _zenAsm = Assembly.LoadFrom(dllPath);
                 _cpuType = _zenAsm.GetType("ZenStates.Core.Cpu");
                 if (_cpuType == null)
@@ -91,11 +126,22 @@ namespace RyzenTuner.SmuHost
                         if (cnVal != null) codename = Sanitize(cnVal.ToString());
                     }
                     _codename = codename;
-                    _isSvi3 = codename.IndexOf("Raphael", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                              codename.IndexOf("Granite", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                              codename.IndexOf("Phoenix", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                              codename.IndexOf("Strix", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                              codename.IndexOf("Hawk", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!svi3HintProvided)
+                    {
+                        _isSvi3 = codename.IndexOf("Raphael", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Granite", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Phoenix", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Strix", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Hawk", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Dragon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("FireRange", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Krackan", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Genoa", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Turin", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("StormPeak", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Shimada", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  codename.IndexOf("Medusa", StringComparison.OrdinalIgnoreCase) >= 0;
+                    }
                 }
                 catch { }
 
@@ -813,9 +859,10 @@ namespace RyzenTuner.SmuHost
         /// </summary>
         private static uint EncodeMillivoltsToVid(uint mv)
         {
-            double volts = mv / 1000.0;
+            uint cappedMv = mv > _maxSafeMv ? _maxSafeMv : mv;
+            double volts = cappedMv / 1000.0;
             if (volts < 0.800) volts = 0.800;
-            if (volts > 1.350) volts = 1.350;
+            if (volts > 1.275) volts = 1.275;
 
             try
             {
@@ -983,7 +1030,17 @@ namespace RyzenTuner.SmuHost
 
         private static void HandleOc(string[] parts, bool isMillivolts)
         {
+            if (_manualOcLocked)
+            {
+                WriteLine("ERR|Manual OC blocked by SmuHost X3D/safety hardware lock");
+                return;
+            }
             uint freqMHz = uint.Parse(parts[1], CultureInfo.InvariantCulture);
+            if (freqMHz < 2500u || freqMHz > 5700u)
+            {
+                WriteLine("ERR|Frequency out of SmuHost hard safety bounds");
+                return;
+            }
             uint rawArg = uint.Parse(parts[2], CultureInfo.InvariantCulture);
             uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
 
@@ -1497,7 +1554,10 @@ namespace RyzenTuner.SmuHost
                 for (int i = 0; i < arr.Length; i++)
                 {
                     if (i > 0) sb.Append(',');
-                    int signed = unchecked((int)arr[i]);
+                    // Proper 16-bit signed decoding (0xFFF6 -> -10, NEVER +65526 -> +30 overvolt!)
+                    int signed = (int)(short)(arr[i] & 0xFFFFu);
+                    if (signed < -50) signed = -50;
+                    if (signed > 30) signed = 30;
                     sb.Append(signed.ToString(CultureInfo.InvariantCulture));
                 }
                 WriteLine("OK|" + sb.ToString());
@@ -1528,8 +1588,18 @@ namespace RyzenTuner.SmuHost
 
         private static void HandleOcCcd(string[] parts, bool isMillivolts)
         {
+            if (_manualOcLocked)
+            {
+                WriteLine("ERR|CCD Manual OC blocked by SmuHost X3D/safety hardware lock");
+                return;
+            }
             uint ccdIdx = uint.Parse(parts[1], CultureInfo.InvariantCulture);
             uint freqMHz = uint.Parse(parts[2], CultureInfo.InvariantCulture);
+            if (freqMHz < 2500u || freqMHz > 5700u)
+            {
+                WriteLine("ERR|CCD frequency out of SmuHost hard safety bounds");
+                return;
+            }
             uint rawArg = uint.Parse(parts[3], CultureInfo.InvariantCulture);
             uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
 
@@ -1557,10 +1627,20 @@ namespace RyzenTuner.SmuHost
 
         private static void HandleOcCore(string[] parts, bool isMillivolts)
         {
+            if (_manualOcLocked)
+            {
+                WriteLine("ERR|Per-Core Manual OC blocked by SmuHost X3D/safety hardware lock");
+                return;
+            }
             int logicalCore = isMillivolts ? int.Parse(parts[1], CultureInfo.InvariantCulture) : -1;
             uint coreInCcd = uint.Parse(parts[isMillivolts ? 2 : 1], CultureInfo.InvariantCulture);
             uint ccdIdx = uint.Parse(parts[isMillivolts ? 3 : 2], CultureInfo.InvariantCulture);
             uint freqMHz = uint.Parse(parts[isMillivolts ? 4 : 3], CultureInfo.InvariantCulture);
+            if (freqMHz < 2500u || freqMHz > 5700u)
+            {
+                WriteLine("ERR|Single-core frequency out of SmuHost hard safety bounds");
+                return;
+            }
             uint rawArg = uint.Parse(parts[isMillivolts ? 5 : 4], CultureInfo.InvariantCulture);
             uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
 
@@ -1642,7 +1722,7 @@ namespace RyzenTuner.SmuHost
             catch { }
 
             bool okGfx = false;
-            if (gfxFreq >= 400u && gfxFreq <= 3100u && gfxVid > 0u)
+            if (!_manualOcLocked && gfxFreq >= 400u && gfxFreq <= 2800u && gfxVid > 0u)
             {
                 try
                 {

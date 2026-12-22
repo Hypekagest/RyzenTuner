@@ -43,7 +43,7 @@ public sealed class WatchdogPerfMetrics
 public sealed class PendingCrashBreadcrumb
 {
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
-    public string AppVersion { get; set; } = "5.1.27";
+    public string AppVersion { get; set; } = "5.1.28";
     public string Source { get; set; } = "UnhandledException";
     public string ExceptionType { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
@@ -55,7 +55,7 @@ public sealed class DiagnosticSnapshotReport
 {
     public string TicketId { get; set; } = string.Empty;
     public string AnonymousClientId { get; set; } = string.Empty;
-    public string AppVersion { get; set; } = "5.1.27";
+    public string AppVersion { get; set; } = "5.1.28";
     public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
     public string OsVersion { get; set; } = Environment.OSVersion.VersionString;
     public string DotNetVersion { get; set; } = Environment.Version.ToString();
@@ -99,7 +99,8 @@ public sealed class DiagnosticWatchdogService
     private const double SlowTickThresholdMs = 250.0;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly HttpClient Http = CreateHttpClient();
-    private static readonly Regex WorkersDevRegex = new(@"https?://[a-z0-9._-]+\.workers\.dev(?:/[^\s""')>]*)?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex WorkersDevRegex = new(@"(?:https?://)?[a-z0-9._-]+\.workers\.dev(?::\d+)?(?:/[^\s""')>]*)?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex LocalSourceRootRegex = new(@"[A-Za-z]:\\[^:\r\n""']*\\RyzenTuner\\", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly object _lock = new();
     private readonly DateTime _sessionStartUtc = DateTime.UtcNow;
@@ -125,7 +126,7 @@ public sealed class DiagnosticWatchdogService
     private static HttpClient CreateHttpClient()
     {
         var c = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.27");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.28");
         return c;
     }
 
@@ -667,11 +668,13 @@ public sealed class DiagnosticWatchdogService
         if (string.IsNullOrEmpty(text)) return string.Empty;
         string s = text.Replace(CloudFleetService.DefaultCollectorUrl, "[cloud]");
         s = WorkersDevRegex.Replace(s, "[cloud]");
+        s = LocalSourceRootRegex.Replace(s, "<src>\\");
         string user = Environment.UserName;
         if (!string.IsNullOrEmpty(user) && user.Length >= 3)
         {
             s = s.Replace($"\\Users\\{user}\\", "\\Users\\<user>\\", StringComparison.OrdinalIgnoreCase);
             s = s.Replace($"/Users/{user}/", "/Users/<user>/", StringComparison.OrdinalIgnoreCase);
+            s = Regex.Replace(s, $@"\b{Regex.Escape(user)}\b", "<user>", RegexOptions.IgnoreCase);
         }
         string host = Environment.MachineName;
         if (!string.IsNullOrEmpty(host) && host.Length >= 4)

@@ -56,22 +56,22 @@ public sealed class RyzenSafetyEnvelope
     public RyzenGeneration Generation { get; init; }
     public string Codename { get; init; } = "Generic";
     public string GenerationLabel { get; init; } = "AMD Ryzen";
+    // Hard safety clamps (FAIL-CLOSED defaults for unknown/future CPUs!)
     public bool IsX3D { get; init; }
-    public bool SupportsManualAllCoreOc { get; init; } = true;
-    public bool SupportsCurveOptimizer { get; init; } = true;
+    public bool SupportsManualAllCoreOc { get; init; }
+    public bool SupportsCurveOptimizer { get; init; }
     public bool SupportsCurveShaper { get; init; }
     public string X3DProtectionNote { get; init; } = string.Empty;
 
-    // Hard safety clamps (never bypassed)
     public double MinSafeVoltageV { get; init; } = 0.900;
-    public double DefaultAllCoreVoltageV { get; init; } = 1.200;
-    public double RecommendedMaxDailyVoltageV { get; init; } = 1.250;
-    public double HardMaxVoltageV { get; init; } = 1.325;
+    public double DefaultAllCoreVoltageV { get; init; } = 1.125;
+    public double RecommendedMaxDailyVoltageV { get; init; } = 1.125;
+    public double HardMaxVoltageV { get; init; } = 1.150;
     public int MinManualFreqMHz { get; init; } = 3200;
-    public int DefaultAllCoreFreqMHz { get; init; } = 4450;
-    public int HardMaxManualFreqMHz { get; init; } = 5200;
-    public int DefaultThermalAbortC { get; init; } = 88;
-    public int HardMaxThermalC { get; init; } = 95;
+    public int DefaultAllCoreFreqMHz { get; init; } = 4200;
+    public int HardMaxManualFreqMHz { get; init; } = 4600;
+    public int DefaultThermalAbortC { get; init; } = 85;
+    public int HardMaxThermalC { get; init; } = 89;
     public int MinCoOffset { get; init; } = -30;
     public int MaxCoOffset { get; init; } = 30;
     public int DefaultPptW { get; init; } = 88;
@@ -109,16 +109,16 @@ public sealed class RyzenSafetyEnvelope
                 SupportsManualAllCoreOc = true,
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = true,
-                X3DProtectionNote = "Ryzen 9000X3D (2ª gen 3D V-Cache): OC sbloccato con limiti Vcore extra-sicuri (max 1.240V).",
+                X3DProtectionNote = "Ryzen 9000X3D (2ª gen 3D V-Cache): OC sbloccato con limiti Vcore extra-conservativi (daily 1.140V, max 1.195V • VSoC ≤ 1.20V).",
                 MinSafeVoltageV = 0.900,
-                DefaultAllCoreVoltageV = 1.150,
-                RecommendedMaxDailyVoltageV = 1.180,
-                HardMaxVoltageV = 1.240,
+                DefaultAllCoreVoltageV = 1.120,
+                RecommendedMaxDailyVoltageV = 1.140,
+                HardMaxVoltageV = 1.195,
                 MinManualFreqMHz = 4200,
                 DefaultAllCoreFreqMHz = 5100,
-                HardMaxManualFreqMHz = 5500,
-                DefaultThermalAbortC = 89,
-                HardMaxThermalC = 95,
+                HardMaxManualFreqMHz = 5450,
+                DefaultThermalAbortC = 87,
+                HardMaxThermalC = 92,
                 MinCoOffset = -40,
                 MaxCoOffset = 30,
                 DefaultPptW = highCoreCount ? 162 : 120,
@@ -141,15 +141,15 @@ public sealed class RyzenSafetyEnvelope
                 SupportsManualAllCoreOc = false,
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = false,
-                X3DProtectionNote = "PROTEZIONE 3D V-CACHE (7000X3D): OC manuale Vcore bloccato per proteggere la cache 3D. Usa Curve Optimizer + Hybrid OC PBO2 Eco!",
+                X3DProtectionNote = "PROTEZIONE 3D V-CACHE (7000X3D): OC manuale Vcore e iGPU bloccati (VSoC ≤ 1.20V). Usa Curve Optimizer + Hybrid OC PBO2 Eco!",
                 MinSafeVoltageV = 0.900,
-                DefaultAllCoreVoltageV = 1.100,
-                RecommendedMaxDailyVoltageV = 1.120,
-                HardMaxVoltageV = 1.150,
+                DefaultAllCoreVoltageV = 1.080,
+                RecommendedMaxDailyVoltageV = 1.100,
+                HardMaxVoltageV = 1.120,
                 MinManualFreqMHz = 3800,
                 DefaultAllCoreFreqMHz = 4850,
                 HardMaxManualFreqMHz = 5050,
-                DefaultThermalAbortC = 85,
+                DefaultThermalAbortC = 84,
                 HardMaxThermalC = 89,
                 MinCoOffset = -35,
                 MaxCoOffset = 30,
@@ -173,18 +173,18 @@ public sealed class RyzenSafetyEnvelope
                 SupportsManualAllCoreOc = false,
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = false,
-                X3DProtectionNote = "PROTEZIONE 3D V-CACHE (5000X3D): OC manuale Vcore bloccato per sicurezza hardware. Usa Curve Optimizer + Hybrid OC PBO2 Eco!",
+                X3DProtectionNote = "PROTEZIONE 3D V-CACHE (5000X3D): OC manuale Vcore bloccato (CO solo negativo -30..0). Usa Curve Optimizer + Hybrid OC PBO2 Eco!",
                 MinSafeVoltageV = 0.925,
-                DefaultAllCoreVoltageV = 1.150,
-                RecommendedMaxDailyVoltageV = 1.150,
-                HardMaxVoltageV = 1.180,
+                DefaultAllCoreVoltageV = 1.120,
+                RecommendedMaxDailyVoltageV = 1.135,
+                HardMaxVoltageV = 1.150,
                 MinManualFreqMHz = 3400,
                 DefaultAllCoreFreqMHz = 4450,
                 HardMaxManualFreqMHz = 4550,
-                DefaultThermalAbortC = 85,
-                HardMaxThermalC = 90,
+                DefaultThermalAbortC = 84,
+                HardMaxThermalC = 89,
                 MinCoOffset = -30,
-                MaxCoOffset = 30,
+                MaxCoOffset = 0,
                 DefaultPptW = 115,
                 DefaultTdcA = 80,
                 DefaultEdcA = 115,
@@ -205,13 +205,13 @@ public sealed class RyzenSafetyEnvelope
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = true,
                 MinSafeVoltageV = 0.900,
-                DefaultAllCoreVoltageV = 1.165,
-                RecommendedMaxDailyVoltageV = 1.200,
-                HardMaxVoltageV = 1.260,
+                DefaultAllCoreVoltageV = 1.140,
+                RecommendedMaxDailyVoltageV = 1.165,
+                HardMaxVoltageV = 1.220,
                 MinManualFreqMHz = 3800,
                 DefaultAllCoreFreqMHz = 5200,
-                HardMaxManualFreqMHz = 5700,
-                DefaultThermalAbortC = 92,
+                HardMaxManualFreqMHz = 5650,
+                DefaultThermalAbortC = 90,
                 HardMaxThermalC = 95,
                 MinCoOffset = -40,
                 MaxCoOffset = 30,
@@ -231,13 +231,13 @@ public sealed class RyzenSafetyEnvelope
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.900,
-                DefaultAllCoreVoltageV = 1.185,
-                RecommendedMaxDailyVoltageV = 1.220,
-                HardMaxVoltageV = 1.280,
+                DefaultAllCoreVoltageV = 1.155,
+                RecommendedMaxDailyVoltageV = 1.175,
+                HardMaxVoltageV = 1.235,
                 MinManualFreqMHz = 3800,
                 DefaultAllCoreFreqMHz = 5100,
-                HardMaxManualFreqMHz = 5600,
-                DefaultThermalAbortC = 92,
+                HardMaxManualFreqMHz = 5550,
+                DefaultThermalAbortC = 90,
                 HardMaxThermalC = 95,
                 MinCoOffset = -35,
                 MaxCoOffset = 30,
@@ -257,13 +257,13 @@ public sealed class RyzenSafetyEnvelope
                 SupportsCurveOptimizer = true,
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.925,
-                DefaultAllCoreVoltageV = 1.200,
-                RecommendedMaxDailyVoltageV = 1.250,
-                HardMaxVoltageV = 1.325,
+                DefaultAllCoreVoltageV = 1.185,
+                RecommendedMaxDailyVoltageV = 1.215,
+                HardMaxVoltageV = 1.275,
                 MinManualFreqMHz = 3400,
                 DefaultAllCoreFreqMHz = isCezanne ? 4200 : 4450,
                 HardMaxManualFreqMHz = isCezanne ? 4650 : 4950,
-                DefaultThermalAbortC = 88,
+                DefaultThermalAbortC = 86,
                 HardMaxThermalC = 90,
                 MinCoOffset = -30,
                 MaxCoOffset = 30,
@@ -283,13 +283,13 @@ public sealed class RyzenSafetyEnvelope
                 SupportsCurveOptimizer = false,
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.950,
-                DefaultAllCoreVoltageV = 1.200,
-                RecommendedMaxDailyVoltageV = 1.225,
-                HardMaxVoltageV = 1.300,
+                DefaultAllCoreVoltageV = 1.175,
+                RecommendedMaxDailyVoltageV = 1.185,
+                HardMaxVoltageV = 1.250,
                 MinManualFreqMHz = 3400,
                 DefaultAllCoreFreqMHz = 4150,
-                HardMaxManualFreqMHz = 4600,
-                DefaultThermalAbortC = 88,
+                HardMaxManualFreqMHz = 4550,
+                DefaultThermalAbortC = 86,
                 HardMaxThermalC = 90,
                 MinCoOffset = -30,
                 MaxCoOffset = 30,
@@ -303,10 +303,19 @@ public sealed class RyzenSafetyEnvelope
             _ => new RyzenSafetyEnvelope
             {
                 Generation = RyzenGeneration.Unknown,
-                Codename = "Generic CPU",
-                GenerationLabel = "Modalità Diagnostica Sicura (Read-Only SMU)",
-                SupportsCurveOptimizer = true,
-                SupportsCurveShaper = false
+                Codename = isX3D ? "Future/Unknown X3D (Protetto)" : "CPU Non Mappata (Solo Lettura)",
+                GenerationLabel = "Modalità Diagnostica Sicura (Read-Only SMU — OC Bloccato)",
+                IsX3D = isX3D,
+                SupportsManualAllCoreOc = false,
+                SupportsCurveOptimizer = false,
+                SupportsCurveShaper = false,
+                X3DProtectionNote = "PROTEZIONE FAIL-CLOSED: CPU futura/non mappata rilevata — scrittura SMU e OC manuale bloccati finché non validata.",
+                MinSafeVoltageV = 0.900,
+                DefaultAllCoreVoltageV = 1.100,
+                RecommendedMaxDailyVoltageV = 1.125,
+                HardMaxVoltageV = 1.150,
+                DefaultThermalAbortC = 85,
+                HardMaxThermalC = 89
             }
         };
     }

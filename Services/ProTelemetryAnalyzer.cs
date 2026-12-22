@@ -26,10 +26,12 @@ public sealed class ProTelemetrySnapshot
     public string ActiveLimiterSubText { get; init; } = "Nessun collo di bottiglia";
     public string ActiveLimiterColorHex { get; init; } = "#43C481";
 
-    // VSoC & Infinity Fabric (FCLK / UCLK / MCLK)
+    // VSoC & Infinity Fabric (FCLK / UCLK / MCLK) + AM5/X3D Live VSoC Guard
     public string VsocFabricDisplay { get; init; } = "N/D";
     public string VsocFabricSubText { get; init; } = "Richiede SMU Live";
     public string VsocColorHex { get; init; } = "#56C2D6";
+    public bool IsVsocDanger { get; init; }
+    public string VsocGuardMessage { get; init; } = string.Empty;
 
     // Thermal Headroom & Session Peaks
     public double? ThermalHeadroomC { get; init; }
@@ -280,10 +282,16 @@ public sealed class ProTelemetryAnalyzer
             limiterColor = "#E5A93C";
         }
 
-        // 6. VSoC & Infinity Fabric (FCLK / UCLK / MCLK 1:1 Sync)
+        // 6. VSoC & Infinity Fabric (FCLK / UCLK / MCLK 1:1 Sync) + AM5/X3D Live VSoC Guard
         string vsocDisp = "N/D";
         string vsocSub = smuLiveReady ? "SMU attivo — sensore non esposto" : "Richiede SMU Live";
         string vsocColor = "#56C2D6";
+        bool isVsocDanger = false;
+        string vsocGuardMsg = string.Empty;
+        bool isAm5Platform = safety.Generation is RyzenGeneration.Zen4Raphael or RyzenGeneration.Zen5GraniteRidge;
+        double am5WarnLimit = safety.IsX3D ? 1.22 : 1.25;
+        double am4WarnLimit = 1.18;
+
         if (sensors.VsocVolts.HasValue || sensors.FclkMHz.HasValue)
         {
             string socStr = sensors.VsocVolts.HasValue ? $"SoC {sensors.VsocVolts.Value:F3}V" : "SoC N/D";
@@ -298,13 +306,37 @@ public sealed class ProTelemetryAnalyzer
             }
             else
             {
-                vsocSub = safety.IsX3D ? "Tetto sicuro VSoC X3D ≤ 1.25V" : "Infinity Fabric & IMC";
+                vsocSub = isAm5Platform && safety.IsX3D
+                    ? "Tetto sicuro VSoC AM5 X3D ≤ 1.20V"
+                    : (isAm5Platform ? "Tetto sicuro VSoC AM5 ≤ 1.25V" : "Infinity Fabric & IMC");
             }
 
             if (sensors.VsocVolts.HasValue)
             {
-                vsocColor = sensors.VsocVolts.Value > 1.30 ? "#E05D66"
-                    : (sensors.VsocVolts.Value > 1.25 && safety.IsX3D ? "#E5A93C" : "#56C2D6");
+                double vsoc = sensors.VsocVolts.Value;
+                if (isAm5Platform && vsoc > am5WarnLimit)
+                {
+                    isVsocDanger = true;
+                    vsocColor = "#E05D66";
+                    vsocGuardMsg = safety.IsX3D
+                        ? $"⚠ VSoC AM5 X3D alto ({vsoc:F3}V > 1.22V)! Abbassa CPU VSoC nel BIOS a 1.15–1.20V per proteggere la 3D V-Cache."
+                        : $"⚠ VSoC AM5 alto ({vsoc:F3}V > 1.25V)! Abbassa CPU VSoC nel BIOS a ≤ 1.25V (1.20V ideale con EXPO).";
+                    vsocSub = $"⚠ VSOC ALTO ({vsoc:F3}V) — abbassa nel BIOS!";
+                    limiterLabel = $"VSOC ALTO ({vsoc:F2}V)";
+                    limiterColor = "#E05D66";
+                    limiterSub = vsocGuardMsg;
+                }
+                else if (!isAm5Platform && vsoc > am4WarnLimit)
+                {
+                    isVsocDanger = true;
+                    vsocColor = "#E5A93C";
+                    vsocGuardMsg = $"⚠ VSoC AM4 elevato ({vsoc:F3}V > 1.18V): consiglia ≤ 1.15V nel BIOS.";
+                    vsocSub = $"⚠ VSoC AM4 alto ({vsoc:F3}V)";
+                }
+                else
+                {
+                    vsocColor = "#56C2D6";
+                }
             }
         }
 
@@ -341,6 +373,8 @@ public sealed class ProTelemetryAnalyzer
             VsocFabricDisplay = vsocDisp,
             VsocFabricSubText = vsocSub,
             VsocColorHex = vsocColor,
+            IsVsocDanger = isVsocDanger,
+            VsocGuardMessage = vsocGuardMsg,
 
             ThermalHeadroomC = headroomC,
             PeakTempC = _peakTempC,

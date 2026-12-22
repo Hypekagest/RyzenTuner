@@ -99,31 +99,59 @@ public sealed class ProfileBackupService
             string fullRoot = Path.GetFullPath(targetProfilesDirectory);
             if (!fullRoot.EndsWith(Path.DirectorySeparatorChar)) fullRoot += Path.DirectorySeparatorChar;
 
+            const int maxEntries = 200;
+            const long maxSingleEntryBytes = 2 * 1024 * 1024; // 2 MB max per JSON file
+            const long maxTotalBytes = 10 * 1024 * 1024;      // 10 MB total anti-zip-bomb cap
+
             int restored = 0;
+            long totalReadBytes = 0;
             using (var zip = ZipFile.OpenRead(sourceZipPath))
             {
+                if (zip.Entries.Count > maxEntries)
+                {
+                    return new ProfileBackupSummary { Success = false, Message = $"Archivio backup respinto: troppi file ({zip.Entries.Count} > {maxEntries})." };
+                }
+
                 foreach (var entry in zip.Entries)
                 {
                     if (string.IsNullOrWhiteSpace(entry.Name)) continue;
                     if (!entry.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
                     if (entry.Name.Equals("_backup_manifest.json", StringComparison.OrdinalIgnoreCase)) continue;
                     if (ExcludedPrefixes.Any(p => entry.Name.StartsWith(p, StringComparison.OrdinalIgnoreCase))) continue;
-
-                    // Validate JSON syntax before overwriting existing user files
-                    using (var sr = new StreamReader(entry.Open()))
+                    if (SecurityHelper.IsReservedWindowsFilename(entry.Name)) continue;
+                    if (entry.Length > maxSingleEntryBytes)
                     {
-                        string content = sr.ReadToEnd();
-                        using var _ = JsonDocument.Parse(content);
-
-                        string destPath = Path.GetFullPath(Path.Combine(targetProfilesDirectory, entry.Name));
-                        if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
-                        {
-                            throw new InvalidOperationException($"Percorso non sicuro nell'archivio backup: {entry.FullName}");
-                        }
-
-                        File.WriteAllText(destPath, content);
-                        restored++;
+                        return new ProfileBackupSummary { Success = false, Message = $"File troppo grande nell'archivio backup ({entry.Name})." };
                     }
+
+                    // Bounded stream read (defends against forged ZIP headers / zip-bombs)
+                    using var stream = entry.Open();
+                    using var ms = new MemoryStream();
+                    byte[] buf = new byte[16384];
+                    int bytesRead;
+                    long entryRead = 0;
+                    while ((bytesRead = stream.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        entryRead += bytesRead;
+                        totalReadBytes += bytesRead;
+                        if (entryRead > maxSingleEntryBytes || totalReadBytes > maxTotalBytes)
+                        {
+                            return new ProfileBackupSummary { Success = false, Message = "Archivio backup respinto per sicurezza (limite dimensione superato)." };
+                        }
+                        ms.Write(buf, 0, bytesRead);
+                    }
+
+                    string content = System.Text.Encoding.UTF8.GetString(ms.ToArray());
+                    using var _ = JsonDocument.Parse(content);
+
+                    string destPath = Path.GetFullPath(Path.Combine(targetProfilesDirectory, entry.Name));
+                    if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException($"Percorso non sicuro nell'archivio backup: {entry.FullName}");
+                    }
+
+                    File.WriteAllText(destPath, content);
+                    restored++;
                 }
             }
 

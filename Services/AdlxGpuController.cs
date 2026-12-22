@@ -119,7 +119,7 @@ public sealed class AdlxGpuController : IDisposable
         {
             try
             {
-                if (!NativeLibrary.TryLoad("amdadlx64.dll", out _dll)) return;
+                if (!NativeLibrary.TryLoad("amdadlx64.dll", typeof(AdlxGpuController).Assembly, DllImportSearchPath.System32, out _dll)) return;
                 if (!NativeLibrary.TryGetExport(_dll, "ADLXQueryFullVersion", out IntPtr pQVer)) return;
                 if (!NativeLibrary.TryGetExport(_dll, "ADLXInitialize", out IntPtr pInit)) return;
                 if (!NativeLibrary.TryGetExport(_dll, "ADLXTerminate", out IntPtr pTerm)) return;
@@ -408,17 +408,21 @@ public sealed class AdlxGpuController : IDisposable
                     {
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualGraphicsTuning2", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
-                            int targetMax = Math.Clamp(safe.MaxCoreClockMHz, rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi);
-                            int targetMin = Math.Clamp(safe.MinCoreClockMHz, rbBefore.HwMinCoreLo, Math.Max(rbBefore.HwMinCoreLo, targetMax - 100));
+                            int maxLo = Math.Min(rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi);
+                            int maxHi = Math.Max(rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi);
+                            int targetMax = Math.Clamp(safe.MaxCoreClockMHz, maxLo, maxHi);
+                            int minLo = Math.Min(rbBefore.HwMinCoreLo, rbBefore.HwMinCoreHi);
+                            int targetMin = Math.Clamp(safe.MinCoreClockMHz, minLo, Math.Max(minLo, targetMax - 100));
                             // Guard RDNA 4 negative offset (-120..0 mV) vs RDNA 2/3 absolute mV (825..1200 mV) so bounds never invert!
+                            bool canApplyVoltage = true;
                             int vLo = rbBefore.HwVoltageLo <= rbBefore.HwVoltageHi ? rbBefore.HwVoltageLo : env.MinSafeVoltageMv;
                             int vHi = rbBefore.HwVoltageLo <= rbBefore.HwVoltageHi ? rbBefore.HwVoltageHi : env.MaxSafeVoltageMv;
                             if (env.UsesVoltageOffsetMv && vLo > 0)
                             {
-                                vLo = env.MinSafeVoltageMv;
-                                vHi = env.MaxSafeVoltageMv;
+                                // RDNA 4 offset mode cannot safely write negative mV into an absolute positive-mV ADLX slot
+                                canApplyVoltage = false;
                             }
-                            int targetVolt = Math.Clamp(safe.CoreVoltageOrOffsetMv, vLo, vHi);
+                            int targetVolt = canApplyVoltage ? Math.Clamp(safe.CoreVoltageOrOffsetMv, vLo, vHi) : 0;
 
                             // Set Max before Min if raising, Min before Max if lowering, so min < max is always valid!
                             if (targetMax >= rbBefore.MinCoreClockMHz)
@@ -432,7 +436,10 @@ public sealed class AdlxGpuController : IDisposable
                                 if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"Max {targetMax}MHz"); else failed.Add("CoreMax");
                             }
 
-                            if (V<FnSetInt>(pIfc, 11)(pIfc, targetVolt) == 0) applied.Add($"Volt {targetVolt}mV"); else failed.Add("Voltage");
+                            if (canApplyVoltage)
+                            {
+                                if (V<FnSetInt>(pIfc, 11)(pIfc, targetVolt) == 0) applied.Add($"Volt {targetVolt}mV"); else failed.Add("Voltage");
+                            }
                         }
                     }
                     finally { SafeRelease(ref pIfc); SafeRelease(ref pRaw); }
@@ -493,17 +500,23 @@ public sealed class AdlxGpuController : IDisposable
                                     try
                                     {
                                         uint n = V<FnGetUInt>(pStates, 3)(pStates);
-                                        int fixedSpd = Math.Clamp(safe.FixedFanSpeedPercent, rbBefore.HwFanSpeedLo, rbBefore.HwFanSpeedHi);
+                                        int fanSpdLo = Math.Min(rbBefore.HwFanSpeedLo, rbBefore.HwFanSpeedHi);
+                                        int fanSpdHi = Math.Max(rbBefore.HwFanSpeedLo, rbBefore.HwFanSpeedHi);
+                                        int fanTempLo = Math.Min(rbBefore.HwFanTempLo, rbBefore.HwFanTempHi);
+                                        int fanTempHi = Math.Max(rbBefore.HwFanTempLo, rbBefore.HwFanTempHi);
+                                        int fixedSpd = Math.Clamp(safe.FixedFanSpeedPercent, fanSpdLo, fanSpdHi);
                                         int[] flatTemps = { 30, 45, 60, 75, 90 };
-                                        int prevT = rbBefore.HwFanTempLo;
-                                        int prevS = rbBefore.HwFanSpeedLo;
+                                        int prevT = fanTempLo;
+                                        int prevS = fanSpdLo;
 
                                         for (uint i = 0; i < n && i < 5; i++)
                                         {
                                             int rawT = safe.FixedFanSpeedEnabled ? flatTemps[i] : safe.FanTempsC[i];
                                             int rawS = safe.FixedFanSpeedEnabled ? fixedSpd : safe.FanSpeedsPct[i];
-                                            int t = Math.Clamp(rawT, prevT + (i == 0 ? 0 : 1), rbBefore.HwFanTempHi - (int)(4 - i));
-                                            int s = Math.Clamp(rawS, prevS, rbBefore.HwFanSpeedHi);
+                                            int minT = prevT + (i == 0 ? 0 : 1);
+                                            int maxT = Math.Max(minT, fanTempHi - (int)(4 - i));
+                                            int t = Math.Clamp(rawT, minT, maxT);
+                                            int s = Math.Clamp(rawS, prevS, Math.Max(prevS, fanSpdHi));
                                             prevT = t;
                                             prevS = s;
 

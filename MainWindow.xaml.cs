@@ -598,14 +598,12 @@ public partial class MainWindow : Window
 
     private void OpenPawnIoSite_Click(object sender, RoutedEventArgs e)
     {
-        try { Process.Start(new ProcessStartInfo { FileName = "https://pawnio.eu/", UseShellExecute = true }); }
-        catch { }
+        Services.SecurityHelper.OpenHttpsUrlDeElevated("https://pawnio.eu/");
     }
 
     private void OpenGitHubRepo_Click(object sender, RoutedEventArgs e)
     {
-        try { Process.Start(new ProcessStartInfo { FileName = "https://github.com/Hypekagest/RyzenTuner", UseShellExecute = true }); }
-        catch { }
+        Services.SecurityHelper.OpenHttpsUrlDeElevated("https://github.com/Hypekagest/RyzenTuner");
     }
 
     private void ApplyAiPredictions_Click(object sender, RoutedEventArgs e)
@@ -647,7 +645,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(_vm.ModulesFolderPath);
-            Process.Start(new ProcessStartInfo { FileName = _vm.ModulesFolderPath, UseShellExecute = true });
+            Services.SecurityHelper.OpenLocalPathDeElevated(_vm.ModulesFolderPath);
         }
         catch { }
     }
@@ -657,7 +655,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(_vm.ProfilesFolderPath);
-            Process.Start(new ProcessStartInfo { FileName = _vm.ProfilesFolderPath, UseShellExecute = true });
+            Services.SecurityHelper.OpenLocalPathDeElevated(_vm.ProfilesFolderPath);
         }
         catch { }
     }
@@ -992,8 +990,7 @@ public partial class MainWindow : Window
 
     private void OpenReleaseNotes_Click(object sender, RoutedEventArgs e)
     {
-        try { Process.Start(new ProcessStartInfo { FileName = _vm.LatestReleasePageUrl, UseShellExecute = true }); }
-        catch { }
+        Services.SecurityHelper.OpenHttpsUrlDeElevated(_vm.LatestReleasePageUrl);
     }
 
     private void DismissUpdateBanner_Click(object sender, RoutedEventArgs e) => _vm.DismissUpdateBanner();
@@ -1236,17 +1233,10 @@ public partial class MainWindow : Window
 
     private void OpenHtmlGuide_Click(object sender, RoutedEventArgs e)
     {
-        string[] candidates =
+        string htmlPath = System.IO.Path.Combine(AppContext.BaseDirectory, "GUIDA_COMPLETA.html");
+        if (File.Exists(htmlPath))
         {
-            System.IO.Path.Combine(AppContext.BaseDirectory, "GUIDA_COMPLETA.html"),
-            System.IO.Path.Combine(AppContext.BaseDirectory, "..", "GUIDA_COMPLETA.html"),
-            System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "GUIDA_COMPLETA.html")
-        };
-        string? htmlPath = candidates.FirstOrDefault(File.Exists);
-        if (htmlPath != null)
-        {
-            try { Process.Start(new ProcessStartInfo { FileName = System.IO.Path.GetFullPath(htmlPath), UseShellExecute = true }); }
-            catch { }
+            Services.SecurityHelper.OpenLocalPathDeElevated(htmlPath);
         }
         else
         {
@@ -1378,11 +1368,7 @@ public partial class MainWindow : Window
     private void DownloadGpuTool_Click(object sender, RoutedEventArgs e)
     {
         string url = _vm.GetSelectedGpuToolDownloadUrl();
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
-        }
-        catch { }
+        Services.SecurityHelper.OpenHttpsUrlDeElevated(url);
     }
 
     private void BrowseGpuTool_Click(object sender, RoutedEventArgs e)

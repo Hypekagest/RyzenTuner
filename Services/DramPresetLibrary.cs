@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using RyzenTuner.Models;
 
@@ -17,6 +18,7 @@ public static class DramPresetLibrary
     public const double HardSafeDailyDdr5VdimmV = 1.40;
     public const double HardSafeDailyAm4VsocV = 1.15;
     public const double HardSafeDailyAm5VsocV = 1.25;
+    public const double HardSafeDailyAm5X3dVsocV = 1.20;
 
     public static List<DramOcPreset> GetPresetsForPlatform(bool isDdr5)
     {
@@ -261,14 +263,17 @@ public static class DramPresetLibrary
     /// </summary>
     public static string GenerateDramBiosSheet(DramOcPreset p, CpuTopologyInfo topology, DramStickIdentity? detectedStick = null)
     {
-        double maxSafeVsoc = p.IsDdr5 ? HardSafeDailyAm5VsocV : HardSafeDailyAm4VsocV;
+        bool isAm5X3d = p.IsDdr5 && topology.SafetyEnvelope.IsX3D;
+        double maxSafeVsoc = isAm5X3d
+            ? HardSafeDailyAm5X3dVsocV
+            : (p.IsDdr5 ? HardSafeDailyAm5VsocV : HardSafeDailyAm4VsocV);
         double maxSafeVdimm = p.IsDdr5 ? HardSafeDailyDdr5VdimmV : HardSafeDailyDdr4VdimmV;
         double safeVsoc = Math.Clamp(p.VsocVolts, 1.00, maxSafeVsoc);
         double safeVdimm = Math.Clamp(p.VdimmVolts, 1.20, maxSafeVdimm);
 
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.1 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
+        sb.AppendLine("  RYZENTUNER v5.1.28 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU Rilevata : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
         if (detectedStick != null && detectedStick.IsDetected)
@@ -300,14 +305,19 @@ public static class DramPresetLibrary
         sb.AppendLine($"  • tWR   = {p.Twr}   |  tRTP  = {p.Trtp}");
         sb.AppendLine($"  • tRDRDSCL = {p.TrdrdScl}  |  tWRWRSCL = {p.TwrwrScl}");
         sb.AppendLine();
+        var inv = CultureInfo.InvariantCulture;
         sb.AppendLine("[4] TENSIONI SICURE DAILY (Audit Termico — Zero Ventola RAM Dedicata)");
-        sb.AppendLine($"  • DRAM Voltage (VDD)  : {safeVdimm:F3} V  (tetto daily sicuro: {maxSafeVdimm:F2} V senza ventola dedicata)");
+        sb.AppendLine($"  • DRAM Voltage (VDD)  : {safeVdimm.ToString("F3", inv)} V  (tetto daily sicuro: {maxSafeVdimm.ToString("F2", inv)} V senza ventola dedicata)");
         if (p.IsDdr5)
         {
-            sb.AppendLine($"  • DRAM VDDQ           : {Math.Clamp(p.VddqVolts, 1.20, maxSafeVdimm):F3} V");
-            sb.AppendLine($"  • CPU VDDIO / MC      : {Math.Clamp(p.VddioVolts, 1.20, 1.38):F3} V");
+            sb.AppendLine($"  • DRAM VDDQ           : {Math.Clamp(p.VddqVolts, 1.20, maxSafeVdimm).ToString("F3", inv)} V");
+            sb.AppendLine($"  • CPU VDDIO / MC      : {Math.Clamp(p.VddioVolts, 1.20, 1.38).ToString("F3", inv)} V");
         }
-        sb.AppendLine($"  • CPU VSoC            : {safeVsoc:F3} V  (tetto daily sicuro {(p.IsDdr5 ? "AM5 ≤ 1.250V" : "AM4 ≤ 1.150V")})");
+        sb.AppendLine($"  • CPU VSoC            : {safeVsoc.ToString("F3", inv)} V  (tetto daily sicuro {(isAm5X3d ? "AM5 X3D ≤ 1.200V — protezione 3D V-Cache" : (p.IsDdr5 ? "AM5 ≤ 1.250V" : "AM4 ≤ 1.150V"))})");
+        if (isAm5X3d)
+        {
+            sb.AppendLine("  ⚠ NOTA 3D V-CACHE AM5: Non superare mai 1.250V VSoC nel BIOS (1.15–1.20V ideale per EXPO 6000 su 7800X3D/9800X3D).");
+        }
         sb.AppendLine();
         sb.AppendLine("[5] NOTE & VERIFICA STABILITÀ");
         sb.AppendLine($"  {p.Notes}");

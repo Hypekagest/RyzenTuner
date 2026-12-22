@@ -29,6 +29,7 @@ public sealed class HybridOcEngine
     private readonly CpuTopologyInfo _topology;
     private DateTime? _highLoadSinceUtc;
     private DateTime? _lowLoadSinceUtc;
+    private int _consecutiveNullTempTicksInP2;
 
     public HybridOcState CurrentState { get; private set; } = HybridOcState.Inactive;
     public event EventHandler<HybridOcTransitionEventArgs>? StateChanged;
@@ -84,8 +85,8 @@ public sealed class HybridOcEngine
             return;
         }
 
-        // 1. Hardware Safety Watchdog: Thermal Abort
-        int safeThermalLimit = Math.Min(config.ThermalAbortC, _topology.SafetyEnvelope.HardMaxThermalC);
+        // 1. Hardware Safety Watchdog: Thermal Abort (clamped to valid range)
+        int safeThermalLimit = Math.Clamp(config.ThermalAbortC, 65, _topology.SafetyEnvelope.HardMaxThermalC);
         if (liveTempC.HasValue && liveTempC.Value >= safeThermalLimit)
         {
             TriggerSafetyRevert($"WATCHDOG TERMICO: {liveTempC.Value:F1}°C >= limite sicuro {safeThermalLimit}°C -> ripristino PBO Stock!");
@@ -100,17 +101,21 @@ public sealed class HybridOcEngine
         }
 
         int hysteresisSec = Math.Clamp(config.HysteresisSeconds, 1, 15);
+        int safeP2Enter = Math.Clamp(config.P2EnterLoadPercent, 50, 98);
+        int safeP1Return = Math.Clamp(config.P1ReturnLoadPercent, 10, Math.Max(10, safeP2Enter - 10));
         DateTime now = DateTime.UtcNow;
 
         if (CurrentState == HybridOcState.ProfileP1GamingPbo)
         {
-            if (averageCpuLoadPercent >= config.P2EnterLoadPercent)
+            _consecutiveNullTempTicksInP2 = 0;
+            // Refuse entering P2 All-Core OC blind without a live temperature reading!
+            if (averageCpuLoadPercent >= safeP2Enter && liveTempC.HasValue)
             {
                 _highLoadSinceUtc ??= now;
                 if ((now - _highLoadSinceUtc.Value).TotalSeconds >= hysteresisSec)
                 {
                     _highLoadSinceUtc = null;
-                    EnterP2(activeProfile, config, $"Carico sostenuto {averageCpuLoadPercent:F0}% >= {config.P2EnterLoadPercent}% -> passaggio a P2.");
+                    EnterP2(activeProfile, config, $"Carico sostenuto {averageCpuLoadPercent:F0}% >= {safeP2Enter}% -> passaggio a P2.");
                 }
             }
             else
@@ -120,13 +125,29 @@ public sealed class HybridOcEngine
         }
         else if (CurrentState == HybridOcState.ProfileP2HeavyAllCore)
         {
-            if (averageCpuLoadPercent <= config.P1ReturnLoadPercent)
+            // Safety guard: if live temperature sensor drops out for 5 consecutive ticks while in P2, return safely to P1!
+            if (!liveTempC.HasValue)
+            {
+                _consecutiveNullTempTicksInP2++;
+                if (_consecutiveNullTempTicksInP2 >= 5)
+                {
+                    _consecutiveNullTempTicksInP2 = 0;
+                    EnterP1(activeProfile, "WATCHDOG SENSORE: temperatura CPU non leggibile per 5s in P2 -> ritorno sicuro a P1 PBO2.");
+                    return;
+                }
+            }
+            else
+            {
+                _consecutiveNullTempTicksInP2 = 0;
+            }
+
+            if (averageCpuLoadPercent <= safeP1Return)
             {
                 _lowLoadSinceUtc ??= now;
                 if ((now - _lowLoadSinceUtc.Value).TotalSeconds >= hysteresisSec)
                 {
                     _lowLoadSinceUtc = null;
-                    EnterP1(activeProfile, $"Carico sceso a {averageCpuLoadPercent:F0}% <= {config.P1ReturnLoadPercent}% -> ritorno a P1 Gaming/PBO2.");
+                    EnterP1(activeProfile, $"Carico sceso a {averageCpuLoadPercent:F0}% <= {safeP1Return}% -> ritorno a P1 Gaming/PBO2.");
                 }
             }
             else
@@ -139,6 +160,7 @@ public sealed class HybridOcEngine
     private void EnterP1(TuningProfile profile, string reason)
     {
         CurrentState = HybridOcState.ProfileP1GamingPbo;
+        _consecutiveNullTempTicksInP2 = 0;
         // ApplyPboLimits cleanly exits Manual OC mode without zeroing CO margins first
         var resPbo = _smuBridge.ApplyPboLimits(
             profile.PptWatts, profile.TdcAmps, profile.EdcAmps,
@@ -155,7 +177,6 @@ public sealed class HybridOcEngine
 
     private void EnterP2(TuningProfile profile, HybridOcConfig config, string reason)
     {
-        CurrentState = HybridOcState.ProfileP2HeavyAllCore;
         SmuApplyResult res;
 
         if (_topology.SafetyEnvelope.SupportsManualAllCoreOc)
@@ -174,13 +195,19 @@ public sealed class HybridOcEngine
             int ecoPpt = Math.Max(65, (int)Math.Round(profile.PptWatts * 0.80));
             int ecoTdc = Math.Max(55, (int)Math.Round(profile.TdcAmps * 0.85));
             int ecoEdc = Math.Max(75, (int)Math.Round(profile.EdcAmps * 0.85));
-            res = _smuBridge.ApplyPboLimits(ecoPpt, ecoTdc, ecoEdc);
+            res = _smuBridge.ApplyPboLimits(ecoPpt, ecoTdc, ecoEdc, profile.ThermalThrottleLimitC, profile.PboScalar);
+        }
+
+        if (res.Success)
+        {
+            CurrentState = HybridOcState.ProfileP2HeavyAllCore;
+            _consecutiveNullTempTicksInP2 = 0;
         }
 
         StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
         {
             NewState = CurrentState,
-            Reason = reason,
+            Reason = res.Success ? reason : $"Passaggio P2 rifiutato ({res.Message}) -> resta in P1.",
             ApplyResult = res
         });
     }

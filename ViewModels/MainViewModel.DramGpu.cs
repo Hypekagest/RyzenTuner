@@ -153,9 +153,11 @@ public sealed partial class MainViewModel
         ? "✏ Timing Personalizzati Attivi (Scheda BIOS e AI calcolate sui tuoi valori manuali)"
         : "✓ Allineato al Preset Consigliato (modifica qualsiasi campo come nel BIOS)";
 
-    private bool IsActiveDramDdr5 => SelectedDramPreset?.IsDdr5 ?? Capabilities.IsDdr5Platform;
-    private double MaxSafeManualVdimm => IsActiveDramDdr5 ? 1.40 : 1.42;
-    private double MaxSafeManualVsoc => IsActiveDramDdr5 ? 1.25 : 1.15;
+    private bool IsActiveDramDdr5 => Capabilities.IsDdr5Platform;
+    private double MaxSafeManualVdimm => IsActiveDramDdr5 ? DramPresetLibrary.HardSafeDailyDdr5VdimmV : DramPresetLibrary.HardSafeDailyDdr4VdimmV;
+    private double MaxSafeManualVsoc => IsActiveDramDdr5
+        ? (Safety.IsX3D ? DramPresetLibrary.HardSafeDailyAm5X3dVsocV : DramPresetLibrary.HardSafeDailyAm5VsocV)
+        : DramPresetLibrary.HardSafeDailyAm4VsocV;
 
     public int ManualDramSpeedMtps { get => _manualDramSpeedMtps; set { _manualDramSpeedMtps = Math.Clamp(value, IsActiveDramDdr5 ? 4800 : 2133, IsActiveDramDdr5 ? 8000 : 4200); OnManualDramChanged(); } }
     public int ManualDramFclkMHz { get => _manualDramFclkMHz; set { _manualDramFclkMHz = Math.Clamp(value, 1000, IsActiveDramDdr5 ? 2200 : 2000); OnManualDramChanged(); } }
@@ -257,10 +259,10 @@ public sealed partial class MainViewModel
         _manualDramTrtp = p.Trtp;
         _manualDramTrdrdScl = p.TrdrdScl;
         _manualDramTwrwrScl = p.TwrwrScl;
-        _manualDramVdimm = Math.Clamp(p.VdimmVolts, 1.10, p.IsDdr5 ? 1.40 : 1.42);
-        _manualDramVddq = Math.Clamp(p.VddqVolts, 1.10, p.IsDdr5 ? 1.40 : 1.42);
-        _manualDramVsoc = Math.Clamp(p.VsocVolts, 0.90, p.IsDdr5 ? 1.25 : 1.15);
-        _manualDramVddio = Math.Clamp(p.VddioVolts, 0.90, p.IsDdr5 ? 1.40 : 1.42);
+        _manualDramVdimm = Math.Clamp(p.VdimmVolts, 1.10, MaxSafeManualVdimm);
+        _manualDramVddq = Math.Clamp(p.VddqVolts, 1.10, MaxSafeManualVdimm);
+        _manualDramVsoc = Math.Clamp(p.VsocVolts, 0.90, MaxSafeManualVsoc);
+        _manualDramVddio = Math.Clamp(p.VddioVolts, 0.90, MaxSafeManualVdimm);
         HasManualDramEdits = markEdited;
 
         foreach (string prop in new[]
@@ -1204,7 +1206,7 @@ public sealed partial class MainViewModel
             SaveActiveDramProfileAndSheet();
             var psi = new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "shutdown.exe",
+                FileName = SecurityHelper.ShutdownExePath,
                 Arguments = "/r /fw /t 2 /c \"RyzenTuner: riavvio diretto nel BIOS UEFI per applicare i timing DRAM\"",
                 UseShellExecute = false,
                 CreateNoWindow = true

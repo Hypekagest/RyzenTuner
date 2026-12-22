@@ -15,14 +15,15 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Hypekagest")]
 [assembly: AssemblyProduct("RyzenTuner by Hypekagest")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Hypekagest. Tutti i diritti riservati.")]
-[assembly: AssemblyVersion("5.1.27.0")]
-[assembly: AssemblyFileVersion("5.1.27.0")]
+[assembly: AssemblyVersion("5.1.28.0")]
+[assembly: AssemblyFileVersion("5.1.28.0")]
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace RyzenTunerSetup
 {
     internal static class Program
     {
-        public const string AppVersion = "5.1.27";
+        public const string AppVersion = "5.1.28";
         public const string AppDisplayName = "RyzenTuner";
         public const string Publisher = "Hypekagest";
         public const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RyzenTuner_Hypekagest";
@@ -72,6 +73,13 @@ namespace RyzenTunerSetup
 
         public static string GetDefaultInstallDir()
         {
+            // Install into Admin-protected %ProgramFiles%\RyzenTuner so elevated binaries & Startup Task
+            // cannot be tampered with by medium-integrity processes!
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (!string.IsNullOrEmpty(pf))
+            {
+                return Path.Combine(pf, "RyzenTuner");
+            }
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Programs",
@@ -310,20 +318,11 @@ namespace RyzenTunerSetup
 
         private static int RunUninstaller(bool silent)
         {
-            string installDir = string.Empty;
-            try
-            {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallKeyPath))
-                {
-                    if (key != null) installDir = key.GetValue("InstallLocation") as string ?? string.Empty;
-                }
-            }
-            catch { }
-
-            if (string.IsNullOrEmpty(installDir))
-            {
-                installDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? GetDefaultInstallDir();
-            }
+            // Derive uninstall directory strictly from this Uninstall.exe's own location (never trust user-writable HKCU alone!)
+            string ownDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? string.Empty;
+            string installDir = (!string.IsNullOrEmpty(ownDir) && File.Exists(Path.Combine(ownDir, "RyzenTuner.exe")))
+                ? ownDir
+                : GetDefaultInstallDir();
 
             if (!silent)
             {
@@ -338,12 +337,12 @@ namespace RyzenTunerSetup
             bool dummyStillRunning;
             StopRunningRyzenTuner(out dummyStillRunning);
 
-            // Remove Windows Startup Scheduled Task if registered
+            // Remove Windows Startup Scheduled Task using absolute System32 path
             try
             {
                 using (Process sp = Process.Start(new ProcessStartInfo
                 {
-                    FileName = "schtasks.exe",
+                    FileName = Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
                     Arguments = "/Delete /TN \"RyzenTuner_AutoApply\" /F",
                     WindowStyle = ProcessWindowStyle.Hidden,
                     CreateNoWindow = true,
@@ -373,11 +372,12 @@ namespace RyzenTunerSetup
                 MessageBox.Show("RyzenTuner è stato disinstallato correttamente.", "Disinstallazione Completata", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
 
-            // Launch safe PowerShell -EncodedCommand cleanup waiting for this Uninstall.exe PID to exit (no cmd.exe metacharacter injection or race!)
+            // Launch safe PowerShell -EncodedCommand cleanup via full System32 path (reject reparse points / junctions!)
             try
             {
                 string fullDir = Path.GetFullPath(installDir);
-                if (!string.IsNullOrEmpty(fullDir) && Directory.Exists(fullDir) && fullDir.IndexOf("RyzenTuner", StringComparison.OrdinalIgnoreCase) >= 0)
+                bool isReparse = Directory.Exists(fullDir) && ((File.GetAttributes(fullDir) & FileAttributes.ReparsePoint) != 0);
+                if (!string.IsNullOrEmpty(fullDir) && Directory.Exists(fullDir) && !isReparse && fullDir.IndexOf("RyzenTuner", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     string escapedDir = fullDir.Replace("'", "''");
                     int myPid = Process.GetCurrentProcess().Id;
@@ -385,7 +385,7 @@ namespace RyzenTunerSetup
                     string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(ps));
                     Process.Start(new ProcessStartInfo
                     {
-                        FileName = "powershell.exe",
+                        FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
                         Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand " + encoded,
                         WindowStyle = ProcessWindowStyle.Hidden,
                         CreateNoWindow = true,

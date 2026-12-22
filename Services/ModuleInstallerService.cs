@@ -37,16 +37,31 @@ public sealed class ModuleInstallerService
 
             string? setupUrl = await FindLatestGitHubAssetUrlAsync("namazso/PawnIO.Setup", ".exe");
             setupUrl ??= "https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe";
+            if (!SecurityHelper.IsTrustedGitHubHttpsUrl(setupUrl))
+            {
+                return new ModuleInstallResult { Success = false, Message = "Download bloccato: URL installer PawnIO non proviene da GitHub HTTPS." };
+            }
 
-            string targetExe = Path.Combine(modulesDir, "PawnIO_setup.exe");
+            string stageDir = SecurityHelper.EnsureAdminOnlyStagingDirectory("ModulesDownload");
+            string stagedExe = Path.Combine(stageDir, "PawnIO_setup.exe");
             progress?.Report("Download di PawnIO_setup.exe (driver firmato Microsoft)...");
             byte[] data = await Http.GetByteArrayAsync(setupUrl);
-            await File.WriteAllBytesAsync(targetExe, data);
+            await File.WriteAllBytesAsync(stagedExe, data);
 
-            progress?.Report("Avvio installer ufficiale PawnIO (accetta la richiesta UAC)...");
+            progress?.Report("Verifica firma digitale Authenticode di PawnIO_setup.exe...");
+            if (!SecurityHelper.VerifyAuthenticodeSignature(stagedExe))
+            {
+                try { File.Delete(stagedExe); } catch { }
+                return new ModuleInstallResult { Success = false, Message = "Sicurezza: firma digitale Authenticode di PawnIO_setup.exe non valida. Esecuzione bloccata." };
+            }
+
+            string targetExe = Path.Combine(modulesDir, "PawnIO_setup.exe");
+            File.Copy(stagedExe, targetExe, overwrite: true);
+
+            progress?.Report("Avvio installer ufficiale PawnIO (firma verificata)...");
             Process.Start(new ProcessStartInfo
             {
-                FileName = targetExe,
+                FileName = stagedExe,
                 UseShellExecute = true
             });
 
@@ -77,16 +92,17 @@ public sealed class ModuleInstallerService
             string? zipUrl = await FindLatestGitHubAssetUrlAsync("irusanov/ZenTimings", ".zip")
                           ?? await FindLatestGitHubAssetUrlAsync("irusanov/ZenStates-Core", ".zip");
 
-            if (string.IsNullOrEmpty(zipUrl))
+            if (string.IsNullOrEmpty(zipUrl) || !SecurityHelper.IsTrustedGitHubHttpsUrl(zipUrl))
             {
                 return new ModuleInstallResult
                 {
                     Success = false,
-                    Message = "Impossibile trovare l'archivio release su GitHub. Scarica ZenTimings da github.com/irusanov/ZenTimings/releases e copia ZenStates-Core.dll in Modules\\."
+                    Message = "Impossibile trovare l'archivio release su GitHub HTTPS. Scarica ZenTimings da github.com/irusanov/ZenTimings/releases e copia ZenStates-Core.dll in Modules\\."
                 };
             }
 
-            string tempZip = Path.Combine(Path.GetTempPath(), $"ZenStatesCore_{Guid.NewGuid():N}.zip");
+            string stageDir = SecurityHelper.EnsureAdminOnlyStagingDirectory("ModulesDownload");
+            string tempZip = Path.Combine(stageDir, $"ZenStatesCore_{Guid.NewGuid():N}.zip");
             try
             {
                 progress?.Report("Download archivio ufficiale ZenStates-Core...");
@@ -150,7 +166,7 @@ public sealed class ModuleInstallerService
                 {
                     string name = asset.GetProperty("name").GetString() ?? string.Empty;
                     string url = asset.GetProperty("browser_download_url").GetString() ?? string.Empty;
-                    if (name.EndsWith(extension, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(url))
+                    if (name.EndsWith(extension, StringComparison.OrdinalIgnoreCase) && SecurityHelper.IsTrustedGitHubHttpsUrl(url))
                     {
                         return url;
                     }

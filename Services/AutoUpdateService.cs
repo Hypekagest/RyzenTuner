@@ -53,7 +53,7 @@ public sealed class AutoUpdateService
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         if (ver != null && ver.Major > 0)
             return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
-        return "5.1.31";
+        return "5.1.32";
     }
 
     public static Version ParseVersion(string raw)

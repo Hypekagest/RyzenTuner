@@ -73,8 +73,8 @@
                                 </Grid.ColumnDefinitions>
                                 <Ellipse x:Name="StatusDot" Grid.Column="0" Width="14" Height="14" Fill="#6E7787" VerticalAlignment="Center" Margin="0,0,14,0" />
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock x:Name="StateTitle" Text="HYBRID OC: SPENTO" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
-                                    <TextBlock x:Name="StateSub" Text="Clicca qui per attivare la gestione automatica Gaming / Heavy Load" FontSize="12.5" FontWeight="Normal" Foreground="{StaticResource TextSecondary}" />
+                                    <TextBlock x:Name="StateTitle" Text="{Binding Loc[HybridOffTitle]}" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                                    <TextBlock x:Name="StateSub" Text="{Binding Loc[HybridOffSub]}" FontSize="12.5" FontWeight="Normal" Foreground="{StaticResource TextSecondary}" />
                                 </StackPanel>
                                 <Border x:Name="Pill" Grid.Column="2" Background="#2E3442" CornerRadius="14" Padding="15,5" VerticalAlignment="Center">
                                     <TextBlock x:Name="PillText" Text="OFF" FontSize="13" FontWeight="SemiBold" Foreground="#CBD2DE" />
@@ -89,9 +89,9 @@
                                 <Setter TargetName="ToggleBg" Property="Background" Value="#163226" />
                                 <Setter TargetName="ToggleBg" Property="BorderBrush" Value="#43C481" />
                                 <Setter TargetName="StatusDot" Property="Fill" Value="#43C481" />
-                                <Setter TargetName="StateTitle" Property="Text" Value="HYBRID OC: ATTIVO (ON)" />
+                                <Setter TargetName="StateTitle" Property="Text" Value="{Binding Loc[HybridOnTitle]}" />
                                 <Setter TargetName="StateTitle" Property="Foreground" Value="#7AE0A8" />
-                                <Setter TargetName="StateSub" Property="Text" Value="Gestione dinamica attiva • Watchdog Termico e WHEA in protezione" />
+                                <Setter TargetName="StateSub" Property="Text" Value="{Binding Loc[HybridOnSub]}" />
                                 <Setter TargetName="StateSub" Property="Foreground" Value="#BCEBD0" />
                                 <Setter TargetName="Pill" Property="Background" Value="#43C481" />
                                 <Setter TargetName="PillText" Property="Text" Value="ON" />

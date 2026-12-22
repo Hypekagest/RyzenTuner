@@ -43,7 +43,7 @@ public sealed class WatchdogPerfMetrics
 public sealed class PendingCrashBreadcrumb
 {
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
-    public string AppVersion { get; set; } = "5.1.31";
+    public string AppVersion { get; set; } = "5.1.32";
     public string Source { get; set; } = "UnhandledException";
     public string ExceptionType { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
@@ -55,7 +55,7 @@ public sealed class DiagnosticSnapshotReport
 {
     public string TicketId { get; set; } = string.Empty;
     public string AnonymousClientId { get; set; } = string.Empty;
-    public string AppVersion { get; set; } = "5.1.31";
+    public string AppVersion { get; set; } = "5.1.32";
     public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
     public string OsVersion { get; set; } = Environment.OSVersion.VersionString;
     public string DotNetVersion { get; set; } = Environment.Version.ToString();
@@ -126,7 +126,7 @@ public sealed class DiagnosticWatchdogService
     private static HttpClient CreateHttpClient()
     {
         var c = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.31");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.32");
         return c;
     }
 

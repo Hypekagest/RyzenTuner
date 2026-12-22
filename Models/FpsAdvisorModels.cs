@@ -76,13 +76,21 @@ public sealed class SystemAuditCheckItem
         _ => "#43C481"
     };
 
-    public string SeverityBadge => Severity switch
-    {
-        AuditSeverity.Critical => "CRITICO",
-        AuditSeverity.Warning => "OTTIMIZZABILE",
-        AuditSeverity.Info => "INFO",
-        _ => "OTTIMALE"
-    };
+    public string SeverityBadge => Services.LocalizationService.IsEnglishGlobal
+        ? Severity switch
+        {
+            AuditSeverity.Critical => "CRITICAL",
+            AuditSeverity.Warning => "OPTIMIZABLE",
+            AuditSeverity.Info => "INFO",
+            _ => "OPTIMAL"
+        }
+        : Severity switch
+        {
+            AuditSeverity.Critical => "CRITICO",
+            AuditSeverity.Warning => "OTTIMIZZABILE",
+            AuditSeverity.Info => "INFO",
+            _ => "OTTIMALE"
+        };
 
     public bool HasOneClickFix => !string.IsNullOrEmpty(FixActionKey);
 }
@@ -119,8 +127,12 @@ public sealed class GameSessionSummary
     public double PeakSingleCoreLoadPct { get; init; }
     public double AvgGpuClockMHz { get; init; }
 
-    public string DominantBottleneckTitle { get; init; } = "Avvia una partita con il Watchdog attivo";
+    public string DominantBottleneckTitle { get; init; } = Services.LocalizationService.IsEnglishGlobal
+        ? "Launch a game with Watchdog enabled"
+        : "Avvia una partita con il Watchdog attivo";
     public string DominantBottleneckColorHex { get; init; } = "#8B95A5";
-    public string ExecutiveVerdict { get; init; } = "Gioca almeno 20–30 secondi: RyzenTuner registrerà il profilo completo del collo di bottiglia e genererà solo i consigli realmente applicabili al tuo PC.";
+    public string ExecutiveVerdict { get; init; } = Services.LocalizationService.IsEnglishGlobal
+        ? "Play for at least 20–30 seconds: RyzenTuner will profile your full bottleneck balance and generate tailored fixes for your PC."
+        : "Gioca almeno 20–30 secondi: RyzenTuner registrerà il profilo completo del collo di bottiglia e genererà solo i consigli realmente applicabili al tuo PC.";
     public List<string> TopRecommendations { get; init; } = new();
 }

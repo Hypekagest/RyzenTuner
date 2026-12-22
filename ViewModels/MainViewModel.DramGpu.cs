@@ -510,8 +510,8 @@ public sealed partial class MainViewModel
         : $"Target {RadeonVoltageMv} mV";
 
     public string RadeonVoltageLiveSubText => RadeonTelemetry.IsLiveData && RadeonTelemetry.CoreVoltageMv > 0
-        ? $"Live PMFW: {RadeonTelemetry.CoreVoltageMv} mV (curva V/F)"
-        : "Curva V/F dinamica RDNA";
+        ? (Loc.IsEnglish ? $"Live PMFW: {RadeonTelemetry.CoreVoltageMv} mV (V/F curve)" : $"Live PMFW: {RadeonTelemetry.CoreVoltageMv} mV (curva V/F)")
+        : (Loc.IsEnglish ? "Dynamic RDNA V/F curve" : "Curva V/F dinamica RDNA");
 
     public RadeonGpuLiveTelemetry RadeonTelemetry
     {
@@ -584,8 +584,12 @@ public sealed partial class MainViewModel
     }
 
     public string RadeonFanModeSummary => _radeonProfile.FixedFanSpeedEnabled
-        ? $"🔒 Velocità Ventola Fissa: {_radeonProfile.FixedFanSpeedPercent}% (Zero-RPM disattivato) — premi 'Applica Live (ADLX)'"
-        : $"📈 Curva Interattiva 5 Punti (trascina i pallini sul grafico): P1 {_radeonProfile.FanTempsC[0]}°/{_radeonProfile.FanSpeedsPct[0]}% • P2 {_radeonProfile.FanTempsC[1]}°/{_radeonProfile.FanSpeedsPct[1]}% • P3 {_radeonProfile.FanTempsC[2]}°/{_radeonProfile.FanSpeedsPct[2]}% • P4 {_radeonProfile.FanTempsC[3]}°/{_radeonProfile.FanSpeedsPct[3]}% • P5 {_radeonProfile.FanTempsC[4]}°/{_radeonProfile.FanSpeedsPct[4]}%";
+        ? (Loc.IsEnglish
+            ? $"🔒 Fixed Fan Speed: {_radeonProfile.FixedFanSpeedPercent}% (Zero-RPM disabled) — click 'Apply Live'"
+            : $"🔒 Velocità Ventola Fissa: {_radeonProfile.FixedFanSpeedPercent}% (Zero-RPM disattivato) — premi 'Applica Live'")
+        : (Loc.IsEnglish
+            ? $"📈 Interactive 5-Point Fan Curve (drag handles on graph): P1 {_radeonProfile.FanTempsC[0]}°/{_radeonProfile.FanSpeedsPct[0]}% • P2 {_radeonProfile.FanTempsC[1]}°/{_radeonProfile.FanSpeedsPct[1]}% • P3 {_radeonProfile.FanTempsC[2]}°/{_radeonProfile.FanSpeedsPct[2]}% • P4 {_radeonProfile.FanTempsC[3]}°/{_radeonProfile.FanSpeedsPct[3]}% • P5 {_radeonProfile.FanTempsC[4]}°/{_radeonProfile.FanSpeedsPct[4]}%"
+            : $"📈 Curva Interattiva 5 Punti (trascina i pallini sul grafico): P1 {_radeonProfile.FanTempsC[0]}°/{_radeonProfile.FanSpeedsPct[0]}% • P2 {_radeonProfile.FanTempsC[1]}°/{_radeonProfile.FanSpeedsPct[1]}% • P3 {_radeonProfile.FanTempsC[2]}°/{_radeonProfile.FanSpeedsPct[2]}% • P4 {_radeonProfile.FanTempsC[3]}°/{_radeonProfile.FanSpeedsPct[3]}% • P5 {_radeonProfile.FanTempsC[4]}°/{_radeonProfile.FanSpeedsPct[4]}%");
 
     // Public point setter called smoothly by direct-drag on the interactive Fan Curve Canvas!
     public void SetFanCurvePoint(int idx, int tempC, int speedPct)

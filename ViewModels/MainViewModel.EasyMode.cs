@@ -47,13 +47,21 @@ public sealed partial class MainViewModel
     public bool IsEzMaxSelected => HybridOcEnabled || ActiveMode == OperatingMode.HybridOcDynamic || ActiveMode == OperatingMode.ManualAllCoreOc;
 
     public string EzCpuHealthTitle => $"{PeakClockMHz:F0} MHz • {LiveTempDisplay}";
-    public string EzCpuHealthSub => LiveTempValue <= 0
-        ? $"Carico {AverageLoadPercent:F0}% • {Safety.Codename}"
-        : (LiveTempValue >= Safety.HardMaxThermalC - 6
-            ? $"Temperatura alta ({LiveTempDisplay}) • Carico {AverageLoadPercent:F0}%"
-            : (LiveTempValue >= 78
-                ? $"Temperatura tiepida ({LiveTempDisplay}) • Carico {AverageLoadPercent:F0}%"
-                : $"Temperatura sicura • Carico {AverageLoadPercent:F0}%"));
+    public string EzCpuHealthSub => Loc.IsEnglish
+        ? (LiveTempValue <= 0
+            ? $"Load {AverageLoadPercent:F0}% • {Safety.Codename}"
+            : (LiveTempValue >= Safety.HardMaxThermalC - 6
+                ? $"High temp ({LiveTempDisplay}) • Load {AverageLoadPercent:F0}%"
+                : (LiveTempValue >= 78
+                    ? $"Warm temp ({LiveTempDisplay}) • Load {AverageLoadPercent:F0}%"
+                    : $"Safe temp • Load {AverageLoadPercent:F0}%")))
+        : (LiveTempValue <= 0
+            ? $"Carico {AverageLoadPercent:F0}% • {Safety.Codename}"
+            : (LiveTempValue >= Safety.HardMaxThermalC - 6
+                ? $"Temperatura alta ({LiveTempDisplay}) • Carico {AverageLoadPercent:F0}%"
+                : (LiveTempValue >= 78
+                    ? $"Temperatura tiepida ({LiveTempDisplay}) • Carico {AverageLoadPercent:F0}%"
+                    : $"Temperatura sicura • Carico {AverageLoadPercent:F0}%")));
 
     public string EzCpuHealthColorHex => LiveTempValue >= Safety.HardMaxThermalC - 6
         ? "#E05D66"
@@ -63,22 +71,26 @@ public sealed partial class MainViewModel
         ? $"{RadeonTelemetry.GpuLoadPercent}% • {RadeonTelemetry.EdgeTempC:F0}°C"
         : (IsNvidiaGpuDetected && NvidiaTelemetry.IsLiveData
             ? $"{NvidiaTelemetry.GpuLoadPercent}% • {NvidiaTelemetry.TemperatureC:F0}°C"
-            : (IsRadeonGpuSupported ? "Pronta (ADLX)" : (IsNvidiaGpuDetected ? "Pronta (NVML)" : "Monitoraggio Base")));
+            : (IsRadeonGpuSupported ? (Loc.IsEnglish ? "Ready (ADLX)" : "Pronta (ADLX)")
+                : (IsNvidiaGpuDetected ? (Loc.IsEnglish ? "Ready (NVML)" : "Pronta (NVML)")
+                    : (Loc.IsEnglish ? "Basic Monitoring" : "Monitoraggio Base"))));
 
     public string EzGpuHealthSub => IsRadeonGpuSupported && RadeonTelemetry.IsLiveData
         ? $"{RadeonGpu.AdapterName} • {RadeonTelemetry.CoreClockMHz} MHz • {RadeonTelemetry.FanRpmDisplay}"
         : (IsNvidiaGpuDetected && NvidiaTelemetry.IsLiveData
             ? $"{NvidiaGpu.AdapterName} • {NvidiaTelemetry.CoreClockMHz} MHz • {NvidiaTelemetry.FanDisplay}"
-            : (IsRadeonGpuSupported ? RadeonGpu.AdapterName : (IsNvidiaGpuDetected ? NvidiaGpu.AdapterName : "Supporto AMD RX 6000–9000 & NVIDIA GTX 1000–RTX 5000")));
+            : (IsRadeonGpuSupported ? RadeonGpu.AdapterName : (IsNvidiaGpuDetected ? NvidiaGpu.AdapterName : (Loc.IsEnglish ? "AMD RX 6000–9000 & NVIDIA GTX 1000–RTX 5000 support" : "Supporto AMD RX 6000–9000 & NVIDIA GTX 1000–RTX 5000"))));
 
     public string EzStabilityTitle => ProTelemetry.IsVsocDanger
         ? ProTelemetry.ActiveLimiterLabel
-        : (RecentWheaCount == 0 ? "Stabile • 0 Errori" : $"{RecentWheaCount} Errori WHEA");
+        : (RecentWheaCount == 0
+            ? (Loc.IsEnglish ? "Stable • 0 Errors" : "Stabile • 0 Errori")
+            : (Loc.IsEnglish ? $"{RecentWheaCount} WHEA Errors" : $"{RecentWheaCount} Errori WHEA"));
     public string EzStabilitySub => ProTelemetry.IsVsocDanger
         ? ProTelemetry.VsocGuardMessage
         : (_smuBridge.LiveSmuWriteReady
-            ? "PawnIO SMU attivo • Protezione anti-crash pronta"
-            : "Modalità sicura • Installa PawnIO per applicare live");
+            ? (Loc.IsEnglish ? "PawnIO SMU active • Anti-crash protection ready" : "PawnIO SMU attivo • Protezione anti-crash pronta")
+            : (Loc.IsEnglish ? "Safe mode • Install PawnIO for live apply" : "Modalità sicura • Installa PawnIO per applicare live"));
     public string EzStabilityColorHex => ProTelemetry.IsVsocDanger
         ? "#E05D66"
         : (RecentWheaCount == 0 ? "#43C481" : "#E5A93C");
@@ -87,9 +99,11 @@ public sealed partial class MainViewModel
     {
         get
         {
-            if (SystemAuditItems.Count == 0) return "Scansione pronta";
+            if (SystemAuditItems.Count == 0) return Loc.IsEnglish ? "Scan ready" : "Scansione pronta";
             int issues = SystemAuditItems.Count(i => i.Severity is AuditSeverity.Critical or AuditSeverity.Warning);
-            return issues == 0 ? "Sistema Ottimale ✔" : $"{issues} freni FPS trovati";
+            return issues == 0
+                ? (Loc.IsEnglish ? "System Optimal ✔" : "Sistema Ottimale ✔")
+                : (Loc.IsEnglish ? $"{issues} FPS bottlenecks found" : $"{issues} freni FPS trovati");
         }
     }
 
@@ -97,11 +111,11 @@ public sealed partial class MainViewModel
     {
         get
         {
-            if (SystemAuditItems.Count == 0) return "Controlla SAM/ReBAR, RAM 1:1, VBS e GPU";
+            if (SystemAuditItems.Count == 0) return Loc.IsEnglish ? "Checks SAM/ReBAR, RAM 1:1, VBS & GPU" : "Controlla SAM/ReBAR, RAM 1:1, VBS e GPU";
             var first = SystemAuditItems.FirstOrDefault(i => i.Severity is AuditSeverity.Critical or AuditSeverity.Warning);
             return first != null
-                ? $"Priorità: {first.Title} ({first.EstimatedGainBadge})"
-                : "SAM/ReBAR, RAM, Windows e GPU risultano già allineati!";
+                ? (Loc.IsEnglish ? $"Priority: {first.Title} ({first.EstimatedGainBadge})" : $"Priorità: {first.Title} ({first.EstimatedGainBadge})")
+                : (Loc.IsEnglish ? "SAM/ReBAR, RAM, Windows & GPU are already aligned!" : "SAM/ReBAR, RAM, Windows e GPU risultano già allineati!");
         }
     }
 

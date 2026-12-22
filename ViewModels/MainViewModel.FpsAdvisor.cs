@@ -72,15 +72,17 @@ public sealed partial class MainViewModel
 
     public string AdvisorGpuHeadroomText =>
         LiveBottleneck.IsGamingActive
-            ? $"GPU {LiveBottleneck.GpuLoadPct}% (Margine libero: {LiveBottleneck.GpuHeadroomPct}%) • Clock {LiveBottleneck.GpuClockMHz} / {LiveBottleneck.GpuTargetMaxClockMHz} MHz"
+            ? (Loc.IsEnglish
+                ? $"GPU {LiveBottleneck.GpuLoadPct}% (Headroom: {LiveBottleneck.GpuHeadroomPct}%) • Clock {LiveBottleneck.GpuClockMHz} / {LiveBottleneck.GpuTargetMaxClockMHz} MHz"
+                : $"GPU {LiveBottleneck.GpuLoadPct}% (Margine libero: {LiveBottleneck.GpuHeadroomPct}%) • Clock {LiveBottleneck.GpuClockMHz} / {LiveBottleneck.GpuTargetMaxClockMHz} MHz")
             : (HasAnyLiveGpuTelemetry
                 ? $"GPU {GetUnifiedLiveGpuTelemetry().GpuLoadPercent}% • Clock {GetUnifiedLiveGpuTelemetry().CoreClockMHz} MHz"
-                : "GPU in attesa di carico 3D");
+                : (Loc.IsEnglish ? "GPU waiting for 3D load" : "GPU in attesa di carico 3D"));
 
     public string AdvisorLiveFpsText =>
         LiveBottleneck.CurrentFps >= 10
             ? $"{LiveBottleneck.CurrentFps:F0} FPS (1% Low {LiveBottleneck.OnePercentLowFps:F0}) • {LiveBottleneck.ActiveGameName}"
-            : "In attesa gioco 3D (ETW)";
+            : (Loc.IsEnglish ? "Waiting for 3D game (ETW)" : "In attesa gioco 3D (ETW)");
 
     public string SessionRecommendationsText =>
         SessionSummary.TopRecommendations.Count > 0
@@ -127,16 +129,28 @@ public sealed partial class MainViewModel
 
             _lastCodAudit = codRes;
             _lastAdvisorContext = ctxRes;
-            SystemAuditItems.Clear();
-            foreach (var item in items) SystemAuditItems.Add(item);
+            void UpdateAuditCollection()
+            {
+                SystemAuditItems.Clear();
+                foreach (var item in items) SystemAuditItems.Add(item);
+            }
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher != null && !dispatcher.CheckAccess())
+                dispatcher.Invoke(UpdateAuditCollection);
+            else
+                UpdateAuditCollection();
 
             // Refresh session report immediately with the newly verified hardware context
             SessionSummary = _fpsAdvisor.BuildSessionSummary(_lastAdvisorContext);
 
             int issues = items.Count(i => i.Severity is AuditSeverity.Critical or AuditSeverity.Warning);
             FpsAdvisorActionBanner = issues > 0
-                ? $"Scansione completata: trovati {issues} freni reali su {items.Count} controlli — usa i Fix 1-Click qui sotto!"
-                : $"Scansione completata: tutti i {items.Count} controlli risultano già ottimali sul tuo PC!";
+                ? (Loc.IsEnglish
+                    ? $"Scan complete: found {issues} real bottleneck(s) across {items.Count} checks — use the 1-Click Fixes below!"
+                    : $"Scansione completata: trovati {issues} freni reali su {items.Count} controlli — usa i Fix 1-Click qui sotto!")
+                : (Loc.IsEnglish
+                    ? $"Scan complete: all {items.Count} checks are already optimal on your PC!"
+                    : $"Scansione completata: tutti i {items.Count} controlli risultano già ottimali sul tuo PC!");
             OnPropertyChanged(nameof(HasCodWorkerFixAvailable));
             OnPropertyChanged(nameof(CodFixButtonText));
             RefreshEzModeProperties();

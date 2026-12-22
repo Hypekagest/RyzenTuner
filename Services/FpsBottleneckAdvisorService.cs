@@ -132,12 +132,15 @@ public sealed class FpsBottleneckAdvisorService
         if (!isGameActive)
         {
             _recentFpsWindow.Clear();
+            bool en = LocalizationService.IsEnglishGlobal;
             return new LiveBottleneckSnapshot
             {
                 Category = BottleneckCategory.IdleNoGame,
-                BadgeTitle = "IN ATTESA GIOCO 3D",
+                BadgeTitle = en ? "WAITING FOR 3D GAME" : "IN ATTESA GIOCO 3D",
                 BadgeColorHex = "#8B95A5",
-                DiagnosisLine = "Nessun gioco 3D attivo al momento. Avvia un gioco: l'Advisor classificherà automaticamente CPU, GPU, RAM e Clock in tempo reale.",
+                DiagnosisLine = en
+                    ? "No active 3D game right now. Launch a game: Advisor will automatically classify CPU, GPU, RAM and Clock bottlenecks in real time."
+                    : "Nessun gioco 3D attivo al momento. Avvia un gioco: l'Advisor classificherà automaticamente CPU, GPU, RAM e Clock in tempo reale.",
                 ImmediateActionHint = BuildIdleHint(sysContext),
                 CpuAvgLoadPct = Math.Round(avgCpuLoadPct, 1),
                 HottestCoreLoadPct = Math.Round(hottestCoreLoad, 1),
@@ -361,32 +364,45 @@ public sealed class FpsBottleneckAdvisorService
         var items = new List<SystemAuditCheckItem>();
 
         // 1. AMD SAM / Resizable BAR (GPU-Z exact PCIe BAR aperture inspection via cfgmgr32.dll)
+        bool en = LocalizationService.IsEnglishGlobal;
         var (rebarActive, barMB, rebarSource) = DetectResizableBarStatus();
         if (rebarActive == true)
         {
-            string barText = barMB >= 1024 ? $"Attivo (BAR {barMB} MB rilevato — {rebarSource})" : $"Attivo ({rebarSource})";
+            string barText = barMB >= 1024
+                ? (en ? $"Active (BAR {barMB} MB detected — {rebarSource})" : $"Attivo (BAR {barMB} MB rilevato — {rebarSource})")
+                : (en ? $"Active ({rebarSource})" : $"Attivo ({rebarSource})");
             items.Add(new SystemAuditCheckItem
             {
                 Id = "rebar",
                 Title = "Resizable BAR / AMD SAM",
                 StatusValue = barText,
                 EstimatedGainBadge = "OK",
-                Explanation = "La CPU accede direttamente all'intera VRAM della GPU tramite Large Memory Range PCIe.",
-                ActionRecommendation = "Già attivo e funzionante — nessuna azione richiesta.",
+                Explanation = en
+                    ? "The CPU accesses the entire GPU VRAM directly through PCIe Large Memory Range."
+                    : "La CPU accede direttamente all'intera VRAM della GPU tramite Large Memory Range PCIe.",
+                ActionRecommendation = en
+                    ? "Already active and working — no action required."
+                    : "Già attivo e funzionante — nessuna azione richiesta.",
                 Severity = AuditSeverity.Ok
             });
         }
         else if (rebarActive == false)
         {
-            string barText = barMB > 0 ? $"Disattivo (BAR limitato a {barMB} MB)" : "Disattivo (nessun Large Memory Range PCIe)";
+            string barText = barMB > 0
+                ? (en ? $"Disabled (BAR limited to {barMB} MB)" : $"Disattivo (BAR limitato a {barMB} MB)")
+                : (en ? "Disabled (no PCIe Large Memory Range)" : "Disattivo (nessun Large Memory Range PCIe)");
             items.Add(new SystemAuditCheckItem
             {
                 Id = "rebar",
                 Title = "Resizable BAR / AMD SAM",
                 StatusValue = barText,
                 EstimatedGainBadge = "+6%..+16% FPS",
-                Explanation = "Con Resizable BAR / SAM spento la CPU vede solo blocchi VRAM da 256 MB, frenando i giochi DX12/Vulkan moderni.",
-                ActionRecommendation = "Nel BIOS attiva 'Above 4G Decoding = Enabled' e 'Re-Size BAR Support = Auto/Enabled' (con CSM disattivo / UEFI).",
+                Explanation = en
+                    ? "With Resizable BAR / SAM disabled, the CPU can only address 256 MB VRAM blocks, bottlenecking modern DX12/Vulkan games."
+                    : "Con Resizable BAR / SAM spento la CPU vede solo blocchi VRAM da 256 MB, frenando i giochi DX12/Vulkan moderni.",
+                ActionRecommendation = en
+                    ? "In BIOS enable 'Above 4G Decoding = Enabled' and 'Re-Size BAR Support = Auto/Enabled' (with CSM off / UEFI)."
+                    : "Nel BIOS attiva 'Above 4G Decoding = Enabled' e 'Re-Size BAR Support = Auto/Enabled' (con CSM disattivo / UEFI).",
                 Severity = AuditSeverity.Critical
             });
         }
@@ -396,10 +412,14 @@ public sealed class FpsBottleneckAdvisorService
             {
                 Id = "rebar",
                 Title = "Resizable BAR / AMD SAM",
-                StatusValue = "Verifica richiede permessi Amministratore",
+                StatusValue = en ? "Check requires Administrator privileges" : "Verifica richiede permessi Amministratore",
                 EstimatedGainBadge = "INFO",
-                Explanation = "Avvia RyzenTuner come Amministratore per leggere la dimensione reale della finestra BAR PCIe (come GPU-Z).",
-                ActionRecommendation = "Riavvia RyzenTuner con privilegi elevati per la lettura esatta.",
+                Explanation = en
+                    ? "Run RyzenTuner as Administrator to inspect exact PCIe BAR aperture size (GPU-Z style)."
+                    : "Avvia RyzenTuner come Amministratore per leggere la dimensione reale della finestra BAR PCIe (come GPU-Z).",
+                ActionRecommendation = en
+                    ? "Restart RyzenTuner with elevated privileges for exact inspection."
+                    : "Riavvia RyzenTuner con privilegi elevati per la lettura esatta.",
                 Severity = AuditSeverity.Info
             });
         }
@@ -409,15 +429,20 @@ public sealed class FpsBottleneckAdvisorService
         items.Add(new SystemAuditCheckItem
         {
             Id = "vbs",
-            Title = "Windows VBS / Integrità Memoria (HVCI)",
-            StatusValue = vbsOn ? $"ATTIVO ({vbsDetail})" : "Disattivo (Zero overhead)",
+            Title = en ? "Windows VBS / Memory Integrity (HVCI)" : "Windows VBS / Integrità Memoria (HVCI)",
+            StatusValue = vbsOn
+                ? (en ? $"ENABLED ({vbsDetail})" : $"ATTIVO ({vbsDetail})")
+                : (en ? "Disabled (Zero overhead)" : "Disattivo (Zero overhead)"),
             EstimatedGainBadge = vbsOn ? "+4%..+9% FPS (CPU-Bound)" : "OK",
             Explanation = vbsOn
-                ? "La virtualizzazione di sicurezza VBS/HVCI aggiunge latenza alle chiamate kernel/driver e riduce gli FPS nei giochi CPU-bound."
-                : "Nessun overhead da virtualizzazione HVCI sul kernel grafico.",
+                ? (en ? "VBS/HVCI security virtualization adds kernel/driver call latency and lowers FPS in CPU-bound games."
+                      : "La virtualizzazione di sicurezza VBS/HVCI aggiunge latenza alle chiamate kernel/driver e riduce gli FPS nei giochi CPU-bound.")
+                : (en ? "Zero HVCI virtualization overhead on the graphics kernel."
+                      : "Nessun overhead da virtualizzazione HVCI sul kernel grafico."),
             ActionRecommendation = vbsOn
-                ? "In Sicurezza di Windows → Sicurezza dispositivi → Isolamento core, disattiva 'Integrità memoria' (se usi il PC principalmente per gaming)."
-                : "Già ottimale — nessuna azione richiesta.",
+                ? (en ? "In Windows Security → Device Security → Core Isolation, disable 'Memory Integrity' (if this is primarily a gaming PC)."
+                      : "In Sicurezza di Windows → Sicurezza dispositivi → Isolamento core, disattiva 'Integrità memoria' (se usi il PC principalmente per gaming).")
+                : (en ? "Already optimal — no action required." : "Già ottimale — nessuna azione richiesta."),
             Severity = vbsOn ? AuditSeverity.Warning : AuditSeverity.Ok
         });
 
@@ -518,15 +543,18 @@ public sealed class FpsBottleneckAdvisorService
             items.Add(new SystemAuditCheckItem
             {
                 Id = "rdna_minclock",
-                Title = "Radeon Anti-Downclock (Min Clock GPU)",
+                Title = en ? "Radeon Anti-Downclock (GPU Min Clock)" : "Radeon Anti-Downclock (Min Clock GPU)",
                 StatusValue = $"Min {radeonProfile.MinCoreClockMHz} MHz / Max {radeonProfile.MaxCoreClockMHz} MHz (Gap {gap} MHz)",
                 EstimatedGainBadge = minTooLow ? "+5%..+15% 1% Low" : "OK",
                 Explanation = minTooLow
-                    ? "In scenari parzialmente CPU-bound, un Min Clock basso permette alla Radeon di tagliare la frequenza GPU causando micro-stutter."
-                    : "Il Min Clock è vicino al Max Clock: la GPU mantiene frequenze stabili anche in scene CPU-bound.",
+                    ? (en ? "In partially CPU-bound scenes, a low Min Clock lets Radeon aggressively downclock causing micro-stutter."
+                          : "In scenari parzialmente CPU-bound, un Min Clock basso permette alla Radeon di tagliare la frequenza GPU causando micro-stutter.")
+                    : (en ? "Min Clock is close to Max Clock: the GPU sustains stable clocks even in CPU-bound scenes."
+                          : "Il Min Clock è vicino al Max Clock: la GPU mantiene frequenze stabili anche in scene CPU-bound."),
                 ActionRecommendation = minTooLow
-                    ? "Usa il Fix 1-Click per impostare Min Clock = Max − 100 MHz live via AMD ADLX."
-                    : "Già ottimale — nessuna azione richiesta.",
+                    ? (en ? "Use the 1-Click Fix to lock Min Clock = Max − 100 MHz live via AMD ADLX."
+                          : "Usa il Fix 1-Click per impostare Min Clock = Max − 100 MHz live via AMD ADLX.")
+                    : (en ? "Already optimal — no action required." : "Già ottimale — nessuna azione richiesta."),
                 Severity = minTooLow ? AuditSeverity.Warning : AuditSeverity.Ok,
                 FixActionKey = minTooLow ? "FIX_RDNA_MINCLOCK" : string.Empty
             });
@@ -974,17 +1002,22 @@ public sealed class FpsBottleneckAdvisorService
 
     private static string BuildIdleHint(AdvisorSystemContext ctx)
     {
+        bool en = LocalizationService.IsEnglishGlobal;
         var pending = new List<string>();
-        if (ctx.IsReBarEnabled == false) pending.Add("SAM/ReBAR spento");
-        if (ctx.IsRamSynced1To1 == false) pending.Add("FCLK:UCLK non 1:1");
-        if (ctx.CanTightenSubTimings) pending.Add("Sub-timing RAM (tRFC/tFAW) ottimizzabili");
-        if (ctx.IsVbsEnabled) pending.Add("VBS/HVCI attivo");
-        if (!ctx.IsGpuMinClockLocked) pending.Add("Min Clock GPU libero");
+        if (ctx.IsReBarEnabled == false) pending.Add(en ? "SAM/ReBAR disabled" : "SAM/ReBAR spento");
+        if (ctx.IsRamSynced1To1 == false) pending.Add(en ? "FCLK:UCLK not 1:1" : "FCLK:UCLK non 1:1");
+        if (ctx.CanTightenSubTimings) pending.Add(en ? "RAM sub-timings (tRFC/tFAW) optimizable" : "Sub-timing RAM (tRFC/tFAW) ottimizzabili");
+        if (ctx.IsVbsEnabled) pending.Add(en ? "VBS/HVCI active" : "VBS/HVCI attivo");
+        if (!ctx.IsGpuMinClockLocked) pending.Add(en ? "GPU Min Clock unlocked" : "Min Clock GPU libero");
 
         if (pending.Count == 0)
-            return $"{BuildAlreadyOptimalSummary(ctx)} — sistema ben configurato, avvia un gioco per analizzare il comportamento reale in partita.";
+            return en
+                ? $"{BuildAlreadyOptimalSummary(ctx)} — system well configured, launch a game to profile live performance."
+                : $"{BuildAlreadyOptimalSummary(ctx)} — sistema ben configurato, avvia un gioco per analizzare il comportamento reale in partita.";
 
-        return $"Freni rilevati sul PC: {string.Join(" • ", pending)} — guarda i Fix 1-Click qui sotto!";
+        return en
+            ? $"Bottlenecks detected on this PC: {string.Join(" • ", pending)} — check the 1-Click Fixes below!"
+            : $"Freni rilevati sul PC: {string.Join(" • ", pending)} — guarda i Fix 1-Click qui sotto!";
     }
 
     private static string BuildContextAwareCpu1THint(AdvisorSystemContext ctx)

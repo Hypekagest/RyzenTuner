@@ -157,26 +157,48 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public bool HasAutoTunerProfiles => AutoTunerProfiles.Count > 0;
     public bool HasNoAutoTunerProfiles => AutoTunerProfiles.Count == 0;
-    public string ActiveProfileDisplay => SelectedProfile?.Name ?? "Nessuno";
+    public string ActiveProfileDisplay => SelectedProfile?.Name ?? (Loc.IsEnglish ? "None" : "Nessuno");
+    public string ActiveProfileBanner => Loc.IsEnglish
+        ? $"Active profile: {ActiveProfileDisplay}"
+        : $"Profilo attivo: {ActiveProfileDisplay}";
+    public string ModulesFolderBanner => Loc.IsEnglish
+        ? $"Modules folder: {ModulesFolderPath}"
+        : $"Cartella moduli: {ModulesFolderPath}";
+    public string InstalledVersionBanner => Loc.IsEnglish
+        ? $"Installed: {CurrentVersionDisplay}"
+        : $"Installata: {CurrentVersionDisplay}";
 
-    public IReadOnlyList<WorkloadOption> AvailableWorkloads { get; } = new List<WorkloadOption>
-    {
-        new() { Mode = WorkloadMode.GamingSim, DisplayName = "Gaming (Simulazione Videogiochi — Consigliato)" },
-        new() { Mode = WorkloadMode.IdleTransientDcfr, DisplayName = "DCFR Idle / C-State Transient (Anti-Crash WHEA-18)" },
-        new() { Mode = WorkloadMode.TransientBurst, DisplayName = "Transient Burst (Salti Boost / Idle)" },
-        new() { Mode = WorkloadMode.MixedFloatInt, DisplayName = "Misto Float + Integer" },
-        new() { Mode = WorkloadMode.CacheStress, DisplayName = "Stress Cache L1 / L2 / L3" },
-        new() { Mode = WorkloadMode.Avx2Heavy, DisplayName = "AVX2 / FMA Heavy (Carico Estremo)" }
-    };
+    public IReadOnlyList<WorkloadOption> AvailableWorkloads => Loc.IsEnglish
+        ? new List<WorkloadOption>
+        {
+            new() { Mode = WorkloadMode.GamingSim, DisplayName = "Gaming (Game Workload Simulation — Recommended)" },
+            new() { Mode = WorkloadMode.IdleTransientDcfr, DisplayName = "DCFR Idle / C-State Transient (Anti-WHEA-18)" },
+            new() { Mode = WorkloadMode.TransientBurst, DisplayName = "Transient Burst (Boost / Idle Jumps)" },
+            new() { Mode = WorkloadMode.MixedFloatInt, DisplayName = "Mixed Float + Integer" },
+            new() { Mode = WorkloadMode.CacheStress, DisplayName = "L1 / L2 / L3 Cache Stress" },
+            new() { Mode = WorkloadMode.Avx2Heavy, DisplayName = "AVX2 / FMA Heavy (Extreme Load)" }
+        }
+        : new List<WorkloadOption>
+        {
+            new() { Mode = WorkloadMode.GamingSim, DisplayName = "Gaming (Simulazione Videogiochi — Consigliato)" },
+            new() { Mode = WorkloadMode.IdleTransientDcfr, DisplayName = "DCFR Idle / C-State Transient (Anti-Crash WHEA-18)" },
+            new() { Mode = WorkloadMode.TransientBurst, DisplayName = "Transient Burst (Salti Boost / Idle)" },
+            new() { Mode = WorkloadMode.MixedFloatInt, DisplayName = "Misto Float + Integer" },
+            new() { Mode = WorkloadMode.CacheStress, DisplayName = "Stress Cache L1 / L2 / L3" },
+            new() { Mode = WorkloadMode.Avx2Heavy, DisplayName = "AVX2 / FMA Heavy (Carico Estremo)" }
+        };
 
     public string CpuSummaryLine =>
         (Topology.SmtEnabled ? $"{Topology.PhysicalCores} Core / {Topology.LogicalProcessors} Thread" : $"{Topology.PhysicalCores} Core") +
         $"  •  {Topology.CcdCount} CCD  •  L2 {Topology.L2CacheKBPerCore}KB  •  L3 {Topology.L3CacheMBTotal}MB";
 
-    public string SafetyLimitsSummary =>
-        $"Limiti sicuri {Safety.Codename}: Vcore max {Safety.HardMaxVoltageV:F3}V (daily ≤ {Safety.RecommendedMaxDailyVoltageV:F3}V)  •  CO {Safety.MinCoOffset}..+{Safety.MaxCoOffset}  •  Abort termico {Safety.DefaultThermalAbortC}°C";
+    public string SafetyLimitsSummary => Loc.IsEnglish
+        ? $"Safe limits {Safety.Codename}: Vcore max {Safety.HardMaxVoltageV:F3}V (daily ≤ {Safety.RecommendedMaxDailyVoltageV:F3}V)  •  CO {Safety.MinCoOffset}..+{Safety.MaxCoOffset}  •  Thermal abort {Safety.DefaultThermalAbortC}°C"
+        : $"Limiti sicuri {Safety.Codename}: Vcore max {Safety.HardMaxVoltageV:F3}V (daily ≤ {Safety.RecommendedMaxDailyVoltageV:F3}V)  •  CO {Safety.MinCoOffset}..+{Safety.MaxCoOffset}  •  Abort termico {Safety.DefaultThermalAbortC}°C";
 
-    public string SmuStatusBadge => _smuBridge.LiveSmuWriteReady ? "SMU LIVE ATTIVO" : "SAFE / BIOS MODE";
+    public string SmuStatusBadge => _smuBridge.LiveSmuWriteReady
+        ? (Loc.IsEnglish ? "LIVE SMU ACTIVE" : "SMU LIVE ATTIVO")
+        : "SAFE / BIOS MODE";
     public string SmuStatusDetails => _smuBridge.StatusSummary;
     public string ModulesFolderPath => _smuBridge.ModulesDirectory;
     public string ProfilesFolderPath => _profileService.ProfilesDirectory;
@@ -185,13 +207,21 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool HasX3DNote => !string.IsNullOrEmpty(Safety.X3DProtectionNote);
     public string HybridP2DisplayTitle => Safety.SupportsManualAllCoreOc
         ? $"Target: {ActiveManualFreqMHz} MHz"
-        : "PBO2 Eco Termico (3D V-Cache)";
+        : (Loc.IsEnglish ? "PBO2 Thermal Eco (3D V-Cache)" : "PBO2 Eco Termico (3D V-Cache)");
     public string HybridP2DisplaySub => Safety.SupportsManualAllCoreOc
-        ? $"Vcore sicuro: {ActiveManualVoltageV:F3} V (auto-calibrato)"
-        : "Protezione X3D attiva • CO preservato";
+        ? (Loc.IsEnglish
+            ? $"Safe Vcore: {ActiveManualVoltageV:F3} V (auto-calibrated)"
+            : $"Vcore sicuro: {ActiveManualVoltageV:F3} V (auto-calibrato)")
+        : (Loc.IsEnglish
+            ? "X3D protection active • CO preserved"
+            : "Protezione X3D attiva • CO preservato");
     public bool IsStartupTaskRegistered => _startupTaskService.IsTaskRegistered();
-    public string StartupTaskStatusBadge => IsStartupTaskRegistered ? "ATTIVO ALL'AVVIO" : "DISATTIVATO";
-    public string StartupToggleButtonText => IsStartupTaskRegistered ? "Disattiva Avvio Automatico" : "Attiva Avvio Automatico Windows";
+    public string StartupTaskStatusBadge => Loc.IsEnglish
+        ? (IsStartupTaskRegistered ? "ACTIVE AT STARTUP" : "DISABLED")
+        : (IsStartupTaskRegistered ? "ATTIVO ALL'AVVIO" : "DISATTIVATO");
+    public string StartupToggleButtonText => Loc.IsEnglish
+        ? (IsStartupTaskRegistered ? "Disable Windows Startup" : "Enable Windows Auto-Startup")
+        : (IsStartupTaskRegistered ? "Disattiva Avvio Automatico" : "Attiva Avvio Automatico Windows");
     public bool StartMinimizedOnStartup
     {
         get => _appSettings.StartMinimizedOnStartup;
@@ -205,7 +235,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             }
         }
     }
-    public string CopyrightNotice => "Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.";
+    public string CopyrightNotice => Loc.IsEnglish
+        ? "Copyright © 2026 Hypekagest — All rights reserved. Unauthorized distribution prohibited."
+        : "Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.";
 
     // Navigation Index & Visibility Helpers (0..6)
     public int ActiveNavIndex
@@ -372,6 +404,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 }
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(ActiveProfileDisplay));
+                OnPropertyChanged(nameof(ActiveProfileBanner));
                 ApplySelectedProfileToCoreView();
                 RefreshBiosGuidePreview();
                 RaiseProfilePropertyChanges();
@@ -512,7 +545,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public string UptimeText { get => _uptimeText; set { _uptimeText = value; OnPropertyChanged(); } }
     public int RecentWheaCount { get => _recentWheaCount; set { _recentWheaCount = value; OnPropertyChanged(); OnPropertyChanged(nameof(WheaDisplay)); OnPropertyChanged(nameof(WheaSubText)); } }
     public string WheaDisplay => RecentWheaCount.ToString();
-    public string WheaSubText => RecentWheaCount == 0 ? "Stabile • OK" : "Errori rilevati";
+    public string WheaSubText => RecentWheaCount == 0
+        ? (Loc.IsEnglish ? "Stable • OK" : "Stabile • OK")
+        : (Loc.IsEnglish ? "Errors detected" : "Errori rilevati");
     public string BiosGuidePreview { get => _biosGuidePreview; set { _biosGuidePreview = value; OnPropertyChanged(); } }
     public string LastSmuActionBanner { get => _lastSmuActionBanner; set { _lastSmuActionBanner = value; OnPropertyChanged(); } }
 
@@ -797,7 +832,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.31 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v5.1.32 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
 
         InitializeProfilesTable();
@@ -944,9 +979,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         else
         {
             // Never flap to "Installa PawnIO" when PawnIO/SMU is actually installed!
+            bool en = Loc.IsEnglish;
             string statusTempSub = _smuBridge.LiveSmuWriteReady ? "SMU Live..."
-                : (_smuBridge.PawnIoDriverInstalled && !_smuBridge.IsRunningAsAdmin ? "Avvia Admin"
-                : (_smuBridge.PawnIoDriverInstalled ? "SMU in attesa" : "Installa PawnIO"));
+                : (_smuBridge.PawnIoDriverInstalled && !_smuBridge.IsRunningAsAdmin ? (en ? "Run Admin" : "Avvia Admin")
+                : (_smuBridge.PawnIoDriverInstalled ? (en ? "SMU waiting" : "SMU in attesa") : (en ? "Install PawnIO" : "Installa PawnIO")));
 
             LiveTempValue = 0;
             LiveTempDisplay = _smuBridge.LiveSmuWriteReady ? "..." : "N/D";
@@ -956,7 +992,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             LiveVcoreSub = ActiveMode == OperatingMode.ManualAllCoreOc ? "Target OC" : "PBO2 / BIOS";
             LivePowerValue = ActivePpt;
             LivePowerDisplay = $"{ActivePpt}W";
-            LivePowerSub = "Limite PPT";
+            LivePowerSub = en ? "PPT Limit" : "Limite PPT";
 
             if (_smuBridge.PawnIoDriverInstalled && _smuBridge.IsRunningAsAdmin)
             {

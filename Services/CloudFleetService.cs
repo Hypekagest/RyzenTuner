@@ -25,7 +25,7 @@ public sealed class AnonymousFleetSubmission
     public int WheaCount { get; set; }
     public int BenchmarkSc { get; set; }
     public int BenchmarkMc { get; set; }
-    public string AppVersion { get; set; } = "5.1.31";
+    public string AppVersion { get; set; } = "5.1.32";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -145,7 +145,9 @@ public sealed class CloudFleetService
 
         if (combined.Count == 0)
         {
-            return (false, 0, 0, "Sincronizzazione Cloud Fleet temporaneamente non disponibile. Il modello AI locale continua a imparare offline.");
+            return (false, 0, 0, LocalizationService.IsEnglishGlobal
+                ? "Cloud Fleet sync temporarily unavailable. Local AI model continues learning offline."
+                : "Sincronizzazione Cloud Fleet temporaneamente non disponibile. Il modello AI locale continua a imparare offline.");
         }
 
         var mergedList = combined.Values.ToList();
@@ -192,7 +194,9 @@ public sealed class CloudFleetService
             }
             catch
             {
-                return (false, "Sincronizzazione Cloud Fleet non riuscita (riproverà automaticamente al prossimo test).");
+                return (false, LocalizationService.IsEnglishGlobal
+                    ? "Cloud Fleet sync failed (will retry automatically on next test)."
+                    : "Sincronizzazione Cloud Fleet non riuscita (riproverà automaticamente al prossimo test).");
             }
         }
 

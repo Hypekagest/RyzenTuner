@@ -170,11 +170,14 @@ public sealed class ProTelemetryAnalyzer
             : vdroopMv <= 80.0 ? "#E5A93C"
             : "#E05D66";
 
+        bool en = LocalizationService.IsEnglishGlobal;
         string impText = vrmImpedanceMohm.HasValue ? $" • {vrmImpedanceMohm.Value:F2} mΩ" : "";
         string vdroopDisplay = hasVdroopSensor ? $"-{vdroopMv:F0} mV" : "N/D";
         string vdroopSub = hasVdroopSensor
-            ? $"Picco: -{_peakVdroopMv:F0} mV • {llcGrade}{impText} ({vdroopSource})"
-            : (smuLiveReady ? "SMU attivo — in attesa lettura SVI2" : "Attiva PawnIO per Vdroop SVI2");
+            ? (en ? $"Peak: -{_peakVdroopMv:F0} mV • {llcGrade}{impText} ({vdroopSource})" : $"Picco: -{_peakVdroopMv:F0} mV • {llcGrade}{impText} ({vdroopSource})")
+            : (smuLiveReady
+                ? (en ? "SMU active — waiting for SVI2" : "SMU attivo — in attesa lettura SVI2")
+                : (en ? "Enable PawnIO for SVI2 Vdroop" : "Attiva PawnIO per Vdroop SVI2"));
 
         // 3. True Ryzen Clock Stretching Index (%)
         // NEVER compare all-core average against 1T peak in PBO2 gaming (idle/light cores naturally run lower!).
@@ -212,11 +215,13 @@ public sealed class ProTelemetryAnalyzer
         string stretchColor = stretchPct <= 3.5 ? "#43C481"
             : stretchPct <= 8.0 ? "#E5A93C"
             : "#E05D66";
-        string stretchLabel = stretchPct <= 3.5 ? "Nessuno (100% eff.)"
-            : stretchPct <= 8.0 ? "Lieve (vicino limite)"
-            : "STRETCHING ATTIVO!";
+        string stretchLabel = stretchPct <= 3.5 ? (en ? "None (100% eff.)" : "Nessuno (100% eff.)")
+            : stretchPct <= 8.0 ? (en ? "Mild (near limit)" : "Lieve (vicino limite)")
+            : (en ? "STRETCHING ACTIVE!" : "STRETCHING ATTIVO!");
         string stretchDisplay = $"{stretchPct:F1}%";
-        string stretchSub = $"Δ {stretchMHz:F0} MHz • Picco {_peakClockStretchPct:F1}% • {stretchLabel}";
+        string stretchSub = en
+            ? $"Δ {stretchMHz:F0} MHz • Peak {_peakClockStretchPct:F1}% • {stretchLabel}"
+            : $"Δ {stretchMHz:F0} MHz • Picco {_peakClockStretchPct:F1}% • {stretchLabel}";
 
         // 4. Thermal Headroom & Session Peak
         double? headroomC = null;
@@ -234,8 +239,8 @@ public sealed class ProTelemetryAnalyzer
         string headroomDisplay = headroomC.HasValue ? $"{headroomC.Value:+0.0;-0.0;0.0} °C" : "N/D";
         string vrmTempNote = sensors.VrmTempC.HasValue ? $" • VRM {sensors.VrmTempC.Value:F0}°C" : "";
         string headroomSub = _peakTempC.HasValue
-            ? $"Picco Tctl: {_peakTempC.Value:F1}°C / {safeThermalLimitC}°C{vrmTempNote}"
-            : "Sensori termici in attesa";
+            ? (en ? $"Peak Tctl: {_peakTempC.Value:F1}°C / {safeThermalLimitC}°C{vrmTempNote}" : $"Picco Tctl: {_peakTempC.Value:F1}°C / {safeThermalLimitC}°C{vrmTempNote}")
+            : (en ? "Waiting for thermal sensors" : "Sensori termici in attesa");
 
         // 5. Real-Time Bottleneck Limiter Detector (PPT / TDC / EDC / Thermal / Clock Stretch / Vdroop)
         double pptPct = sensors.PackagePowerWatts.HasValue && activePptLimitW > 0
@@ -245,11 +250,11 @@ public sealed class ProTelemetryAnalyzer
         double edcPct = sensors.EdcAmps.HasValue && activeEdcLimitA > 0
             ? (sensors.EdcAmps.Value / activeEdcLimitA) * 100.0 : 0;
 
-        string limiterLabel = "LIBERO (OK)";
+        string limiterLabel = en ? "FREE (OK)" : "LIBERO (OK)";
         string limiterColor = "#43C481";
         string limiterSub = sensors.IsLiveSmuData
             ? $"PPT {pptPct:F0}% • TDC {tdcPct:F0}% • EDC {edcPct:F0}%"
-            : "Carico entro i limiti";
+            : (en ? "Load within limits" : "Carico entro i limiti");
 
         if (headroomC.HasValue && headroomC.Value <= 3.0)
         {
@@ -284,7 +289,9 @@ public sealed class ProTelemetryAnalyzer
 
         // 6. VSoC & Infinity Fabric (FCLK / UCLK / MCLK 1:1 Sync) + AM5/X3D Live VSoC Guard
         string vsocDisp = "N/D";
-        string vsocSub = smuLiveReady ? "SMU attivo — sensore non esposto" : "Richiede SMU Live";
+        string vsocSub = smuLiveReady
+            ? (en ? "SMU active — sensor not exposed" : "SMU attivo — sensore non esposto")
+            : (en ? "Requires Live SMU" : "Richiede SMU Live");
         string vsocColor = "#56C2D6";
         bool isVsocDanger = false;
         string vsocGuardMsg = string.Empty;
@@ -347,7 +354,7 @@ public sealed class ProTelemetryAnalyzer
         string effDisp = effMhzW > 0 ? $"{effMhzW:F1} MHz/W" : "-";
         string effSub = (_vcoreMinV.HasValue && _vcoreMaxV.HasValue)
             ? $"Vcore {_vcoreMinV.Value:F3}–{_vcoreMaxV.Value:F3}V"
-            : "Vcore Min/Max in attesa";
+            : (en ? "Waiting for Vcore Min/Max" : "Vcore Min/Max in attesa");
 
         return new ProTelemetrySnapshot
         {

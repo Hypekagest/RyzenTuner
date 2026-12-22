@@ -490,12 +490,19 @@ public sealed class RadeonGpuBridge : IDisposable
 
     public static (string Label, string ColorHex) EvaluateThermalPasteHealth(double hotspotDeltaC, double hotspotTempC)
     {
-        if (hotspotTempC <= 10) return ("In attesa carico", "#98A2B3");
+        bool en = LocalizationService.IsEnglishGlobal;
+        if (hotspotTempC <= 10) return (en ? "Waiting for load" : "In attesa carico", "#98A2B3");
         if (hotspotDeltaC >= 28 || hotspotTempC >= 102)
-            return ($"⚠ CRITICO (ΔT {hotspotDeltaC:F0}°C — Probabile Pump-Out Pasta Termica!)", "#E05D66");
+            return (en
+                ? $"⚠ CRITICAL (ΔT {hotspotDeltaC:F0}°C — Possible Thermal Paste Pump-Out!)"
+                : $"⚠ CRITICO (ΔT {hotspotDeltaC:F0}°C — Probabile Pump-Out Pasta Termica!)", "#E05D66");
         if (hotspotDeltaC >= 20 || hotspotTempC >= 92)
-            return ($"Discreto (ΔT {hotspotDeltaC:F0}°C — Monitorare Hotspot)", "#E5A93C");
-        return ($"Eccellente (ΔT {hotspotDeltaC:F0}°C — Pasta Termica Sana)", "#43C481");
+            return (en
+                ? $"Fair (ΔT {hotspotDeltaC:F0}°C — Monitor Hotspot)"
+                : $"Discreto (ΔT {hotspotDeltaC:F0}°C — Monitorare Hotspot)", "#E5A93C");
+        return (en
+            ? $"Excellent (ΔT {hotspotDeltaC:F0}°C — Thermal Paste OK)"
+            : $"Eccellente (ΔT {hotspotDeltaC:F0}°C — Pasta Termica Sana)", "#43C481");
     }
 
     /// <summary>

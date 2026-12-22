@@ -453,16 +453,27 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
         }
     }
 
-    public string DiagnosticStateLabel => DiagnosticState switch
-    {
-        CoreDiagnosticState.Untested => "In attesa",
-        CoreDiagnosticState.Testing => "In test...",
-        CoreDiagnosticState.ProbingDeeper => "Ricerca limite...",
-        CoreDiagnosticState.StableConverged => "Stabile",
-        CoreDiagnosticState.Unstable => "Instabile",
-        CoreDiagnosticState.WheaDetected => "Errore WHEA",
-        _ => "N/D"
-    };
+    public string DiagnosticStateLabel => Services.LocalizationService.IsEnglishGlobal
+        ? DiagnosticState switch
+        {
+            CoreDiagnosticState.Untested => "Idle",
+            CoreDiagnosticState.Testing => "Testing...",
+            CoreDiagnosticState.ProbingDeeper => "Probing limit...",
+            CoreDiagnosticState.StableConverged => "Stable",
+            CoreDiagnosticState.Unstable => "Unstable",
+            CoreDiagnosticState.WheaDetected => "WHEA Error",
+            _ => "N/A"
+        }
+        : DiagnosticState switch
+        {
+            CoreDiagnosticState.Untested => "In attesa",
+            CoreDiagnosticState.Testing => "In test...",
+            CoreDiagnosticState.ProbingDeeper => "Ricerca limite...",
+            CoreDiagnosticState.StableConverged => "Stabile",
+            CoreDiagnosticState.Unstable => "Instabile",
+            CoreDiagnosticState.WheaDetected => "Errore WHEA",
+            _ => "N/D"
+        };
 
     public string StateColorHex => DiagnosticState switch
     {
@@ -481,14 +492,25 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
 
     public string QualityBadge
     {
-        get => _qualityBadge;
+        get => Services.LocalizationService.IsEnglishGlobal && _qualityBadge == "Da analizzare"
+            ? "Pending"
+            : _qualityBadge;
         set { if (_qualityBadge != value) { _qualityBadge = value; OnPropertyChanged(); } }
     }
 
     public string StatusNote
     {
-        get => _statusNote;
+        get => Services.LocalizationService.IsEnglishGlobal && _statusNote == "Non testato"
+            ? "Not tested"
+            : _statusNote;
         set { if (_statusNote != value) { _statusNote = value; OnPropertyChanged(); } }
+    }
+
+    public void RefreshLocalizedLabels()
+    {
+        OnPropertyChanged(nameof(DiagnosticStateLabel));
+        OnPropertyChanged(nameof(QualityBadge));
+        OnPropertyChanged(nameof(StatusNote));
     }
 
     public int WheaCount
@@ -629,10 +651,14 @@ public sealed class AutoTunerProfileCardItem
     public required string MetaSummary { get; init; }
     public bool IsActive { get; init; }
     public string BorderHex => IsActive ? "#43C481" : "#2E3340";
-    public string BadgeText => IsActive ? "ATTIVO" : "PRONTO";
+    public string BadgeText => Services.LocalizationService.IsEnglishGlobal
+        ? (IsActive ? "ACTIVE" : "READY")
+        : (IsActive ? "ATTIVO" : "PRONTO");
     public string BadgeBgHex => IsActive ? "#182C23" : "#232732";
     public string BadgeFgHex => IsActive ? "#43C481" : "#98A2B3";
-    public string ActionButtonText => IsActive ? "✓ Attivo" : "⚡ Applica";
+    public string ActionButtonText => Services.LocalizationService.IsEnglishGlobal
+        ? (IsActive ? "✓ Active" : "⚡ Apply")
+        : (IsActive ? "✓ Attivo" : "⚡ Applica");
 }
 
 /// <summary>
@@ -703,7 +729,11 @@ public sealed class ProfileTableRow : INotifyPropertyChanged
     };
 
     public string NameColorHex => _isActive ? "#43C481" : "#E4E7EC";
-    public string ActionButtonText => _isActive ? "✓ Attivo" : "⚡ Applica";
+    public string ActionButtonText => Services.LocalizationService.IsEnglishGlobal
+        ? (_isActive ? "✓ Active" : "⚡ Apply")
+        : (_isActive ? "✓ Attivo" : "⚡ Applica");
+
+    public void RefreshLocalizedLabels() => OnPropertyChanged(nameof(ActionButtonText));
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? prop = null) =>
@@ -795,7 +825,7 @@ public sealed class MemoryTimingsSnapshot
 
     public string PrimaryTimingsDisplay => Tcl > 0
         ? $"{MemoryType} {EffectiveMtps:F0} {SpeedUnit} (MCLK {DramFreqMHz:F0} MHz)  •  CL{Tcl}-{Trcdrd}-{Trp}-{Tras} (tRC {Trc}, tRFC {Trfc})"
-        : "Attiva PawnIO / Avvia lettura RAM";
+        : (Services.LocalizationService.IsEnglishGlobal ? "Enable PawnIO / Run RAM scan" : "Attiva PawnIO / Avvia lettura RAM");
 }
 
 /// <summary>

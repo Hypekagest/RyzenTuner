@@ -28,11 +28,79 @@ public sealed partial class MainViewModel
     public void ToggleUiLanguage()
     {
         string next = Loc.ToggleLanguage();
+        bool en = next == "en";
         _appSettings.UiLanguage = next;
         _settingsService.Save(_appSettings);
         OnPropertyChanged(nameof(UiLanguage));
+        ApplyLocalizedDynamicDefaults(en, refreshLiveAudit: true);
+        SampleTelemetry();
+        AppendLog(en ? "[UI] Interface language switched to English (EN)." : "[UI] Lingua interfaccia cambiata in Italiano (IT).");
+    }
+
+    private void ApplyLocalizedDynamicDefaults(bool en, bool refreshLiveAudit)
+    {
+        EzStatusBanner = en
+            ? "Welcome to EZ Mode! Pick a quick safe profile below or switch to Advanced Mode at top-right for all expert controls."
+            : "Benvenuto in EZ Mode! Scegli un profilo rapido qui sotto oppure passa ad Advanced Mode in alto per tutti i controlli esperti.";
+
+        if (!_isDiagnosticRunning)
+        {
+            DiagnosticStatus = en
+                ? "Ready: choose speed and start the per-core adaptive Auto-Tuner."
+                : "Pronto: scegli la velocità e avvia l'Auto-Tuner adattivo per-core.";
+        }
+        if (!_isAllCoreTuning)
+        {
+            AllCoreTuneStatus = en
+                ? "Choose a safe preset and start the All-Core Auto-Tuner to find optimal frequency and voltage."
+                : "Scegli un profilo sicuro e avvia l'Auto-Tuner All-Core per trovare frequenza e tensione ottimali.";
+        }
+        if (!_isPerCoreGamingOcRunning)
+        {
+            PerCoreGamingOcStatus = en
+                ? "Ready: preserves verified COs, actively overclocks in 25/50 MHz steps with 2/2 double verification, and updates ALL (GAME), 1T-4T, 5T-8T."
+                : "Pronto: preserva i CO certificati, overclocca attivamente a step 25/50 MHz con doppia verifica 2/2 e aggiorna ALL (GAME), 1T-4T, 5T-8T.";
+        }
+        if (!_hybridOcEnabled)
+        {
+            HybridOcStateBadge = en ? "Inactive" : "Inattivo";
+        }
+        if (LastSmuActionBanner.Contains("Cloud Fleet", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(LastSmuActionBanner))
+        {
+            LastSmuActionBanner = en
+                ? "Cloud Fleet sync temporarily unavailable. Local AI model continues learning offline."
+                : "Sincronizzazione Cloud Fleet temporaneamente non disponibile. Il modello AI locale continua a imparare offline.";
+        }
+
+        foreach (var core in Cores) core.RefreshLocalizedLabels();
+        foreach (var row in ProfilesTable) row.RefreshLocalizedLabels();
+
         RefreshCompareReport();
-        AppendLog($"[UI] Lingua interfaccia cambiata in {(next == "en" ? "English (EN)" : "Italiano (IT)")}.");
+        RefreshEzModeProperties();
+        RefreshFpsAdvisorSessionNow();
+        if (refreshLiveAudit && _fpsAdvisorAuditInitialized && !IsFpsAuditRunning)
+        {
+            _ = RunFpsSystemAuditAsync();
+        }
+
+        OnPropertyChanged(nameof(CopyrightNotice));
+        OnPropertyChanged(nameof(ActiveProfileDisplay));
+        OnPropertyChanged(nameof(ActiveProfileBanner));
+        OnPropertyChanged(nameof(ModulesFolderBanner));
+        OnPropertyChanged(nameof(InstalledVersionBanner));
+        OnPropertyChanged(nameof(AvailableWorkloads));
+        OnPropertyChanged(nameof(SelectedWorkload));
+        OnPropertyChanged(nameof(HybridP2DisplayTitle));
+        OnPropertyChanged(nameof(HybridP2DisplaySub));
+        OnPropertyChanged(nameof(StartupTaskStatusBadge));
+        OnPropertyChanged(nameof(StartupToggleButtonText));
+        OnPropertyChanged(nameof(RadeonVoltageLiveSubText));
+        OnPropertyChanged(nameof(RadeonFanModeSummary));
+        OnPropertyChanged(nameof(SafetyLimitsSummary));
+        OnPropertyChanged(nameof(SmuStatusBadge));
+        OnPropertyChanged(nameof(WheaSubText));
+        OnPropertyChanged(nameof(AdvisorGpuHeadroomText));
+        OnPropertyChanged(nameof(AdvisorLiveFpsText));
     }
 
     // --- NVIDIA GPU PROPERTIES ---
@@ -184,6 +252,7 @@ public sealed partial class MainViewModel
     {
         // Restore persisted IT/EN language
         Loc.SetLanguage(_appSettings.UiLanguage);
+        if (Loc.IsEnglish) ApplyLocalizedDynamicDefaults(en: true, refreshLiveAudit: false);
 
         // Initialize Before vs After Compare
         _compareService = new BeforeAfterCompareService(_profileService.ProfilesDirectory);

@@ -624,6 +624,7 @@ public sealed class AdlxGpuController : IDisposable
                 int rPwr = V<FnGetDouble>(pMet, 9)(pMet, out double gpuPwr);
                 int rTbp = V<FnGetDouble>(pMet, 10)(pMet, out double tbp);
                 int rFan = V<FnGetInt>(pMet, 11)(pMet, out int fanRpm);
+                int rVramUsed = V<FnGetInt>(pMet, 12)(pMet, out int vramUsedMb);
                 int rVolt = V<FnGetInt>(pMet, 13)(pMet, out int voltMv);
 
                 double powerW = (rTbp == 0 && tbp > 0.1) ? tbp : (rPwr == 0 && gpuPwr >= 0 ? gpuPwr : 0);
@@ -643,6 +644,7 @@ public sealed class AdlxGpuController : IDisposable
                     BoardPowerWatts = Math.Round(powerW, 1),
                     FanRpm = rFan == 0 ? Math.Max(0, fanRpm) : 0,
                     FanPercent = 0,
+                    VramUsedMB = rVramUsed == 0 ? Math.Max(0, vramUsedMb) : 0,
                     GpuLoadPercent = rUsage == 0 ? Math.Clamp((int)Math.Round(usage), 0, 100) : 0,
                     CurrentFps = 0,
                     ThermalPasteHealth = pasteText,

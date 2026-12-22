@@ -168,9 +168,13 @@ public sealed class RadeonGpuLiveTelemetry
     public double BoardPowerWatts { get; init; }
     public int FanRpm { get; init; }
     public int FanPercent { get; init; }
+    public int VramUsedMB { get; init; }
     public string FanRpmDisplay => FanRpm > 0
-        ? $"{FanRpm} RPM"
+        ? (FanPercent > 0 ? $"{FanRpm} RPM ({FanPercent}%)" : $"{FanRpm} RPM")
         : (SourceLabel.Contains("Zero-RPM", StringComparison.OrdinalIgnoreCase) ? "0 RPM (Zero-RPM)" : "0 RPM");
+    public string VramUsedDisplay => VramUsedMB > 0
+        ? $"VRAM: {VramUsedMB} MB usati"
+        : $"VRAM: {MemoryClockMHz} MHz";
     public int GpuLoadPercent { get; init; }
     public int CurrentFps { get; init; }
     public string ThermalPasteHealth { get; init; } = "N/D";

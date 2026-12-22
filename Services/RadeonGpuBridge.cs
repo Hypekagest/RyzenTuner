@@ -360,10 +360,50 @@ public sealed class RadeonGpuBridge : IDisposable
             };
         }
 
-        // PRIMARY TELEMETRY ENGINE (v5.1.5): AMD ADLX GetCurrentGPUMetrics (reads real TBP/GPUPower W, Voltage mV, Fan RPM, VRAM MHz!)
+        // PRIMARY TELEMETRY ENGINE (v5.1.5): AMD ADLX GetCurrentGPUMetrics (reads real TBP/GPUPower W, Voltage mV, Fan RPM, VRAM MHz & MB!)
         var adlxTel = _adlx?.ReadLiveGpuMetrics(LastDriverReadback.ZeroRpmEnabled);
         if (adlxTel != null && adlxTel.IsLiveData)
         {
+            int mergedFanPct = adlxTel.FanPercent;
+            if (mergedFanPct <= 0 && _adlContext != IntPtr.Zero && _adlQueryPmLog != null && _primaryAdapterIndex >= 0)
+            {
+                try
+                {
+                    var pm = new AdlPmLogDataOutput
+                    {
+                        Size = Marshal.SizeOf<AdlPmLogDataOutput>(),
+                        Sensors = new AdlSingleSensorData[256]
+                    };
+                    if (_adlQueryPmLog(_adlContext, _primaryAdapterIndex, ref pm) == 0 &&
+                        pm.Sensors != null && pm.Sensors[SensorFanPct].Supported != 0)
+                    {
+                        mergedFanPct = Math.Clamp(pm.Sensors[SensorFanPct].Value, 0, 100);
+                    }
+                }
+                catch { }
+            }
+
+            if (mergedFanPct != adlxTel.FanPercent)
+            {
+                return new RadeonGpuLiveTelemetry
+                {
+                    IsLiveData = adlxTel.IsLiveData,
+                    CoreClockMHz = adlxTel.CoreClockMHz,
+                    MemoryClockMHz = adlxTel.MemoryClockMHz,
+                    CoreVoltageMv = adlxTel.CoreVoltageMv,
+                    EdgeTempC = adlxTel.EdgeTempC,
+                    HotspotTempC = adlxTel.HotspotTempC,
+                    BoardPowerWatts = adlxTel.BoardPowerWatts,
+                    FanRpm = adlxTel.FanRpm,
+                    FanPercent = mergedFanPct,
+                    VramUsedMB = adlxTel.VramUsedMB,
+                    GpuLoadPercent = adlxTel.GpuLoadPercent,
+                    CurrentFps = adlxTel.CurrentFps,
+                    ThermalPasteHealth = adlxTel.ThermalPasteHealth,
+                    ThermalPasteColorHex = adlxTel.ThermalPasteColorHex,
+                    SourceLabel = adlxTel.SourceLabel
+                };
+            }
             return adlxTel;
         }
 

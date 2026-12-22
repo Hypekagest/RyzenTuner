@@ -69,6 +69,10 @@ public partial class MainWindow : Window
 
         Loaded += async (_, _) =>
         {
+            if (_vm.Loc.IsEnglish)
+            {
+                _vm.Loc.ApplyToVisualTree(this);
+            }
             if (App.IsStartupLaunch)
             {
                 if (_vm.StartMinimizedOnStartup)
@@ -1419,7 +1423,23 @@ public partial class MainWindow : Window
     // =========================================================================
     private void ToggleUiMode_Click(object sender, RoutedEventArgs e) => _vm.ToggleUiMode();
 
-    private void ToggleUiLanguage_Click(object sender, RoutedEventArgs e) => _vm.ToggleUiLanguage();
+    private void ToggleUiLanguage_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.ToggleUiLanguage();
+        _vm.Loc.ApplyToVisualTree(this);
+    }
+
+    private void SaveRadeonProfile_Click(object sender, RoutedEventArgs e) => _vm.SaveCurrentRadeonProfileExplicit();
+
+    private void NewRadeonProfile_Click(object sender, RoutedEventArgs e) => _vm.CreateNewRadeonSavedProfile(_vm.NewRadeonProfileName);
+
+    private void DeleteRadeonProfile_Click(object sender, RoutedEventArgs e) => _vm.DeleteSelectedRadeonSavedProfile();
+
+    private void SaveNvidiaProfile_Click(object sender, RoutedEventArgs e) => _vm.SaveCurrentNvidiaProfileExplicit();
+
+    private void NewNvidiaProfile_Click(object sender, RoutedEventArgs e) => _vm.CreateNewNvidiaSavedProfile(_vm.NewRadeonProfileName);
+
+    private void DeleteNvidiaProfile_Click(object sender, RoutedEventArgs e) => _vm.DeleteSelectedNvidiaSavedProfile();
 
     private void ApplyNvidiaLive_Click(object sender, RoutedEventArgs e) => _vm.ApplyNvidiaProfileLive();
 
@@ -1458,11 +1478,67 @@ public partial class MainWindow : Window
 
     private void EzOpenAdvisor_Click(object sender, RoutedEventArgs e) => _vm.OpenAdvisorFromEz();
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref NativeMonitorInfo lpmi);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private struct NativeMonitorInfo
+    {
+        public uint cbSize;
+        public NativeRect rcMonitor;
+        public NativeRect rcWork;
+        public uint dwFlags;
+    }
+
+    private Rect GetCurrentMonitorWorkAreaDip()
+    {
+        try
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                IntPtr hMon = MonitorFromWindow(hwnd, 2u); // MONITOR_DEFAULTTONEAREST
+                var mi = new NativeMonitorInfo { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMonitorInfo>() };
+                if (hMon != IntPtr.Zero && GetMonitorInfoW(hMon, ref mi))
+                {
+                    var source = PresentationSource.FromVisual(this);
+                    if (source?.CompositionTarget != null)
+                    {
+                        var m = source.CompositionTarget.TransformFromDevice;
+                        Point tl = m.Transform(new Point(mi.rcWork.Left, mi.rcWork.Top));
+                        Point br = m.Transform(new Point(mi.rcWork.Right, mi.rcWork.Bottom));
+                        double w = br.X - tl.X;
+                        double h = br.Y - tl.Y;
+                        if (w >= 640 && h >= 480)
+                        {
+                            return new Rect(tl.X, tl.Y, w, h);
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+        return SystemParameters.WorkArea;
+    }
+
     private void ApplyWindowSizeForUiMode(bool isEasyMode)
     {
         try
         {
-            Rect workArea = SystemParameters.WorkArea;
+            // Keep the window strictly on the CURRENT monitor (Monitor 1, 2, 3...) — never snap back to Primary Monitor!
+            Rect workArea = GetCurrentMonitorWorkAreaDip();
+            double prevCenterX = IsLoaded ? (Left + (ActualWidth > 100 ? ActualWidth : Width) / 2.0) : (workArea.Left + workArea.Width / 2.0);
+            double prevCenterY = IsLoaded ? (Top + (ActualHeight > 100 ? ActualHeight : Height) / 2.0) : (workArea.Top + workArea.Height / 2.0);
+
             if (isEasyMode)
             {
                 if (WindowState == WindowState.Normal && Width >= 1100 && Height >= 720)
@@ -1492,8 +1568,10 @@ public partial class MainWindow : Window
 
             if (WindowState == WindowState.Normal && IsLoaded)
             {
-                Left = workArea.Left + Math.Max(0, (workArea.Width - Width) / 2.0);
-                Top = workArea.Top + Math.Max(0, (workArea.Height - Height) / 2.0);
+                double desiredLeft = prevCenterX - Width / 2.0;
+                double desiredTop = prevCenterY - Height / 2.0;
+                Left = Math.Clamp(desiredLeft, workArea.Left, Math.Max(workArea.Left, workArea.Right - Width));
+                Top = Math.Clamp(desiredTop, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - Height));
             }
         }
         catch { }

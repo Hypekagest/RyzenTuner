@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using RyzenTuner.Models;
 using RyzenTuner.Services;
 
@@ -194,51 +195,72 @@ public sealed partial class MainViewModel
         NvidiaGpu = _nvidiaBridge.DetectedGpu;
         if (NvidiaGpu.IsNvmlAvailable)
         {
-            NvidiaTelemetry = _nvidiaBridge.ReadLiveTelemetry();
-            bool hadDriverCrash = false;
-            bool restored = false;
-
-            if (_appSettings.SavedNvidiaProfile != null &&
-                (string.IsNullOrWhiteSpace(_appSettings.SavedNvidiaGpuName) ||
-                 string.Equals(_appSettings.SavedNvidiaGpuName, NvidiaGpu.AdapterName, StringComparison.OrdinalIgnoreCase)))
+            _suppressNvidiaPersist = true;
+            try
             {
+                NvidiaTelemetry = _nvidiaBridge.ReadLiveTelemetry();
+                var nvStore = _gpuProfileStore?.LoadNvidiaStore() ?? new NvidiaGpuProfileStore();
+                if (nvStore.Profiles.Count == 0)
+                {
+                    var pPersonal = _appSettings.SavedNvidiaProfile != null
+                        ? CloneNvidiaProfile(_appSettings.SavedNvidiaProfile)
+                        : new NvidiaTuningProfile { Name = "🎮 Profilo Personale", PowerLimitPercent = 100, FixedFanPercent = 55 };
+                    pPersonal.Name = "🎮 Profilo Personale";
+                    var pSafe = _nvidiaBridge.GetRecommendedGamingSafeProfile();
+                    pSafe.Name = "🛡 Gaming-Safe";
+                    var pStock = new NvidiaTuningProfile { Name = "⚡ Stock", PowerLimitPercent = 100, FixedFanPercent = 55 };
+                    nvStore.Profiles.Add(pPersonal);
+                    nvStore.Profiles.Add(pSafe);
+                    nvStore.Profiles.Add(pStock);
+                    nvStore.ActiveProfileName = pPersonal.Name;
+                    _gpuProfileStore?.SaveNvidiaStore(nvStore);
+                }
+
+                NvidiaSavedProfiles.Clear();
+                foreach (var p in nvStore.Profiles) NvidiaSavedProfiles.Add(CloneNvidiaProfile(p));
+
+                bool hadDriverCrash = false;
+                bool restored = false;
                 DateTime since = _appSettings.LastNvidiaProfileSavedUtc ?? DateTime.UtcNow.AddMinutes(-15);
                 if (since < DateTime.UtcNow.AddMinutes(-15)) since = DateTime.UtcNow.AddMinutes(-15);
-                hadDriverCrash = RadeonStressAutoTuner.HasRecentDisplayTdr4101(since);
+                if (_appSettings.SavedNvidiaProfile != null || nvStore.Profiles.Count > 0)
+                {
+                    hadDriverCrash = RadeonStressAutoTuner.HasRecentDisplayTdr4101(since);
+                }
+
+                var activeNv = NvidiaSavedProfiles.FirstOrDefault(p => p.Name.Equals(nvStore.ActiveProfileName, StringComparison.OrdinalIgnoreCase))
+                               ?? NvidiaSavedProfiles.FirstOrDefault();
 
                 if (hadDriverCrash)
                 {
                     _appSettings.SavedNvidiaProfile = null;
                     _appSettings.LastNvidiaProfileSavedUtc = null;
                     _settingsService.Save(_appSettings);
-                    NvidiaProfile = _nvidiaBridge.GetRecommendedGamingSafeProfile();
+                    NvidiaProfile = new NvidiaTuningProfile { Name = "⚡ Stock", PowerLimitPercent = 100, FixedFanPercent = 55 };
                     AppendLog("[NVIDIA GPU Lab] ⚠ Rilevato crash driver GPU (TDR 4101): impostazioni NVIDIA riportate a default.");
+                }
+                else if (activeNv != null)
+                {
+                    _selectedNvidiaSavedProfile = activeNv;
+                    OnPropertyChanged(nameof(SelectedNvidiaSavedProfile));
+                    NvidiaProfile = NvidiaGpuBridge.ClampProfile(activeNv, NvidiaGpu.Safety, NvidiaGpu.MaxStockBoostClockMHz);
+                    restored = true;
                 }
                 else
                 {
-                    NvidiaProfile = NvidiaGpuBridge.ClampProfile(_appSettings.SavedNvidiaProfile, NvidiaGpu.Safety, NvidiaGpu.MaxStockBoostClockMHz);
-                    restored = true;
+                    NvidiaProfile = new NvidiaTuningProfile { Name = "⚡ Stock", PowerLimitPercent = 100, FixedFanPercent = 55 };
                 }
-            }
-            else
-            {
-                NvidiaProfile = new NvidiaTuningProfile
-                {
-                    Name = "Stock Sicuro",
-                    CoreClockOffsetMHz = 0,
-                    VramClockOffsetMHz = 0,
-                    PowerLimitPercent = 100,
-                    MinClockLockMHz = 0,
-                    FixedFanEnabled = false,
-                    FixedFanPercent = 55
-                };
-            }
 
-            NvidiaStatusText = hadDriverCrash
-                ? "⚠ Crash driver GPU rilevato: profilo NVIDIA resettato in sicurezza."
-                : (restored
-                    ? $"✓ Impostazioni NVIDIA salvate ripristinate (Core {NvidiaProfile.CoreClockOffsetMHz:+#;-#;0} MHz • VRAM {NvidiaProfile.VramClockOffsetMHz:+#;-#;0} MHz • PL {NvidiaProfile.PowerLimitPercent}%)."
-                    : NvidiaGpu.CompatibilityNotice);
+                NvidiaStatusText = hadDriverCrash
+                    ? "⚠ Crash driver GPU rilevato: profilo NVIDIA resettato in sicurezza."
+                    : (restored
+                        ? $"✓ Profilo NVIDIA '{NvidiaProfile.Name}' caricato (Core {NvidiaProfile.CoreClockOffsetMHz:+#;-#;0} MHz • VRAM {NvidiaProfile.VramClockOffsetMHz:+#;-#;0} MHz • PL {NvidiaProfile.PowerLimitPercent}%)."
+                        : NvidiaGpu.CompatibilityNotice);
+            }
+            finally
+            {
+                _suppressNvidiaPersist = false;
+            }
 
             AppendLog($"[NVIDIA GPU Lab] {NvidiaGpu.CompatibilityNotice}");
         }
@@ -253,10 +275,120 @@ public sealed partial class MainViewModel
         }
     }
 
+    private ObservableCollection<NvidiaTuningProfile> _nvidiaSavedProfiles = new();
+    private NvidiaTuningProfile? _selectedNvidiaSavedProfile;
+    private bool _suppressNvidiaPersist;
+
+    public ObservableCollection<NvidiaTuningProfile> NvidiaSavedProfiles => _nvidiaSavedProfiles;
+
+    public NvidiaTuningProfile? SelectedNvidiaSavedProfile
+    {
+        get => _selectedNvidiaSavedProfile;
+        set
+        {
+            if (_selectedNvidiaSavedProfile != value)
+            {
+                _selectedNvidiaSavedProfile = value;
+                OnPropertyChanged();
+                if (value != null && !_suppressNvidiaPersist)
+                {
+                    _suppressNvidiaPersist = true;
+                    try
+                    {
+                        NvidiaProfile = CloneNvidiaProfile(value);
+                    }
+                    finally { _suppressNvidiaPersist = false; }
+                    PersistNvidiaProfile();
+                    NvidiaStatusText = $"✓ Profilo NVIDIA '{value.Name}' caricato. Clicca 'Applica Live' per attivarlo.";
+                }
+            }
+        }
+    }
+
+    public void SaveCurrentNvidiaProfileExplicit()
+    {
+        PersistNvidiaProfile();
+        NvidiaStatusText = $"💾 Profilo NVIDIA '{NvidiaProfile.Name}' salvato (Core {NvidiaProfile.CoreClockOffsetMHz:+#;-#;0} MHz • VRAM {NvidiaProfile.VramClockOffsetMHz:+#;-#;0} MHz • PL {NvidiaProfile.PowerLimitPercent}%).";
+        LastSmuActionBanner = NvidiaStatusText;
+    }
+
+    public void CreateNewNvidiaSavedProfile(string? name)
+    {
+        string clean = string.IsNullOrWhiteSpace(name) ? $"GeForce Profile {NvidiaSavedProfiles.Count + 1}" : name.Trim();
+        int idx = 2;
+        string unique = clean;
+        while (NvidiaSavedProfiles.Any(p => p.Name.Equals(unique, StringComparison.OrdinalIgnoreCase))) unique = $"{clean} {idx++}";
+        var copy = CloneNvidiaProfile(NvidiaProfile);
+        copy.Name = unique;
+        NvidiaProfile.Name = unique;
+        _suppressNvidiaPersist = true;
+        try
+        {
+            NvidiaSavedProfiles.Add(copy);
+            _selectedNvidiaSavedProfile = copy;
+            OnPropertyChanged(nameof(SelectedNvidiaSavedProfile));
+        }
+        finally { _suppressNvidiaPersist = false; }
+        PersistNvidiaProfile();
+        NvidiaStatusText = $"✓ Nuovo profilo NVIDIA '{unique}' creato e salvato!";
+    }
+
+    public void DeleteSelectedNvidiaSavedProfile()
+    {
+        if (SelectedNvidiaSavedProfile == null || NvidiaSavedProfiles.Count <= 1) return;
+        string rem = SelectedNvidiaSavedProfile.Name;
+        _suppressNvidiaPersist = true;
+        try
+        {
+            NvidiaSavedProfiles.Remove(SelectedNvidiaSavedProfile);
+            _selectedNvidiaSavedProfile = NvidiaSavedProfiles.FirstOrDefault();
+            OnPropertyChanged(nameof(SelectedNvidiaSavedProfile));
+            if (_selectedNvidiaSavedProfile != null) NvidiaProfile = CloneNvidiaProfile(_selectedNvidiaSavedProfile);
+        }
+        finally { _suppressNvidiaPersist = false; }
+        PersistNvidiaProfile();
+        NvidiaStatusText = $"🗑 Profilo NVIDIA '{rem}' eliminato.";
+    }
+
+    private static NvidiaTuningProfile CloneNvidiaProfile(NvidiaTuningProfile s) => new()
+    {
+        Name = s.Name,
+        CoreClockOffsetMHz = s.CoreClockOffsetMHz,
+        VramClockOffsetMHz = s.VramClockOffsetMHz,
+        PowerLimitPercent = s.PowerLimitPercent,
+        MinClockLockMHz = s.MinClockLockMHz,
+        FixedFanEnabled = s.FixedFanEnabled,
+        FixedFanPercent = s.FixedFanPercent,
+        UpdatedAtUtc = DateTime.UtcNow
+    };
+
     private void PersistNvidiaProfile()
     {
-        if (!IsNvidiaGpuSupported) return;
-        _appSettings.SavedNvidiaProfile = NvidiaGpuBridge.ClampProfile(_nvidiaProfile, NvidiaGpu.Safety, NvidiaGpu.MaxStockBoostClockMHz);
+        if (_suppressNvidiaPersist || !IsNvidiaGpuSupported) return;
+        var snap = NvidiaGpuBridge.ClampProfile(_nvidiaProfile, NvidiaGpu.Safety, NvidiaGpu.MaxStockBoostClockMHz);
+        if (_selectedNvidiaSavedProfile != null)
+        {
+            snap.Name = _selectedNvidiaSavedProfile.Name;
+            _nvidiaProfile.Name = snap.Name;
+            int idx = NvidiaSavedProfiles.IndexOf(_selectedNvidiaSavedProfile);
+            if (idx >= 0)
+            {
+                _suppressNvidiaPersist = true;
+                try
+                {
+                    NvidiaSavedProfiles[idx] = CloneNvidiaProfile(snap);
+                    _selectedNvidiaSavedProfile = NvidiaSavedProfiles[idx];
+                    OnPropertyChanged(nameof(SelectedNvidiaSavedProfile));
+                }
+                finally { _suppressNvidiaPersist = false; }
+            }
+        }
+        _gpuProfileStore?.SaveNvidiaStore(new NvidiaGpuProfileStore
+        {
+            ActiveProfileName = snap.Name,
+            Profiles = NvidiaSavedProfiles.Select(CloneNvidiaProfile).ToList()
+        });
+        _appSettings.SavedNvidiaProfile = snap;
         _appSettings.SavedNvidiaGpuName = NvidiaGpu.AdapterName;
         _appSettings.LastNvidiaProfileSavedUtc = DateTime.UtcNow;
         _settingsService.Save(_appSettings);

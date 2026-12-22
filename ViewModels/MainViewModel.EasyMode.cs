@@ -61,11 +61,15 @@ public sealed partial class MainViewModel
 
     public string EzGpuHealthTitle => IsRadeonGpuSupported && RadeonTelemetry.IsLiveData
         ? $"{RadeonTelemetry.GpuLoadPercent}% • {RadeonTelemetry.EdgeTempC:F0}°C"
-        : (IsRadeonGpuSupported ? "Pronta (ADLX)" : "Monitoraggio Base");
+        : (IsNvidiaGpuDetected && NvidiaTelemetry.IsLiveData
+            ? $"{NvidiaTelemetry.GpuLoadPercent}% • {NvidiaTelemetry.TemperatureC:F0}°C"
+            : (IsRadeonGpuSupported ? "Pronta (ADLX)" : (IsNvidiaGpuDetected ? "Pronta (NVML)" : "Monitoraggio Base")));
 
     public string EzGpuHealthSub => IsRadeonGpuSupported && RadeonTelemetry.IsLiveData
         ? $"{RadeonGpu.AdapterName} • {RadeonTelemetry.CoreClockMHz} MHz • {RadeonTelemetry.FanRpmDisplay}"
-        : (IsRadeonGpuSupported ? RadeonGpu.AdapterName : "Controllo Radeon dedicato per RX 6000–9000");
+        : (IsNvidiaGpuDetected && NvidiaTelemetry.IsLiveData
+            ? $"{NvidiaGpu.AdapterName} • {NvidiaTelemetry.CoreClockMHz} MHz • {NvidiaTelemetry.FanDisplay}"
+            : (IsRadeonGpuSupported ? RadeonGpu.AdapterName : (IsNvidiaGpuDetected ? NvidiaGpu.AdapterName : "Supporto AMD RX 6000–9000 & NVIDIA GTX 1000–RTX 5000")));
 
     public string EzStabilityTitle => ProTelemetry.IsVsocDanger
         ? ProTelemetry.ActiveLimiterLabel
@@ -185,15 +189,21 @@ public sealed partial class MainViewModel
 
     public void ApplyEzRadeonSafeTuning()
     {
-        if (!IsRadeonGpuSupported)
+        if (IsRadeonGpuSupported)
         {
-            EzStatusBanner = "Controllo diretto GPU disponibile per AMD Radeon RX 6000 / 7000 / 9000.";
+            var res = ApplyRadeonProfileLive();
+            EzStatusBanner = res.Success
+                ? $"🎮 Profilo Radeon GPU applicato ({RadeonMinClockMHz}–{RadeonMaxClockMHz} MHz • VRAM {RadeonVramClockMHz} MHz)."
+                : res.Message;
             return;
         }
-        var res = ApplyRadeonProfileLive();
-        EzStatusBanner = res.Success
-            ? $"🎮 Profilo Radeon GPU applicato ({RadeonMinClockMHz}–{RadeonMaxClockMHz} MHz • VRAM {RadeonVramClockMHz} MHz)."
-            : res.Message;
+        if (IsNvidiaGpuSupported)
+        {
+            var res = ApplyNvidiaProfileLive();
+            EzStatusBanner = res.Message;
+            return;
+        }
+        EzStatusBanner = "Controllo diretto GPU disponibile per AMD Radeon RX 6000–9000 e NVIDIA GeForce GTX 1000–RTX 5000.";
     }
 
     public void RestoreEverythingToStockFromEz()
@@ -203,6 +213,10 @@ public sealed partial class MainViewModel
         if (IsRadeonGpuSupported)
         {
             ResetRadeonToStockLive();
+        }
+        if (IsNvidiaGpuDetected)
+        {
+            ResetNvidiaToStockLive();
         }
         EzStatusBanner = "↩ Tutto ripristinato ai valori Stock sicuri di fabbrica (CPU + GPU).";
         RefreshEzModeProperties();

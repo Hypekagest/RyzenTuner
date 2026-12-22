@@ -1415,9 +1415,32 @@ public partial class MainWindow : Window
     }
 
     // =========================================================================
-    // EZ MODE <-> ADVANCED MODE (BIOS-STYLE WINDOW SWITCH — CLICK ONLY, NO F7)
+    // EZ MODE <-> ADVANCED MODE + IT/EN LANGUAGE + NVIDIA LAB + BEFORE/AFTER
     // =========================================================================
     private void ToggleUiMode_Click(object sender, RoutedEventArgs e) => _vm.ToggleUiMode();
+
+    private void ToggleUiLanguage_Click(object sender, RoutedEventArgs e) => _vm.ToggleUiLanguage();
+
+    private void ApplyNvidiaLive_Click(object sender, RoutedEventArgs e) => _vm.ApplyNvidiaProfileLive();
+
+    private void ResetNvidiaStock_Click(object sender, RoutedEventArgs e) => _vm.ResetNvidiaToStockLive();
+
+    private void LoadNvidiaSafePreset_Click(object sender, RoutedEventArgs e) => _vm.LoadNvidiaGamingSafePreset();
+
+    private async void CompareSaveBefore_Click(object sender, RoutedEventArgs e) => await _vm.CaptureBeforeBaselineAsync();
+
+    private async void CompareMeasureAfter_Click(object sender, RoutedEventArgs e) => await _vm.MeasureAfterCompareAsync();
+
+    private void CompareCopyMd_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_vm.CompareReport.MarkdownReport))
+        {
+            Clipboard.SetText(_vm.CompareReport.MarkdownReport);
+            MessageBox.Show("Report Prima vs Dopo copiato negli appunti!", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void CompareReset_Click(object sender, RoutedEventArgs e) => _vm.ResetBeforeAfterCompare();
 
     private void EzApplyPreset_Click(object sender, RoutedEventArgs e)
     {

@@ -73,8 +73,8 @@ public sealed partial class MainViewModel
     public string AdvisorGpuHeadroomText =>
         LiveBottleneck.IsGamingActive
             ? $"GPU {LiveBottleneck.GpuLoadPct}% (Margine libero: {LiveBottleneck.GpuHeadroomPct}%) • Clock {LiveBottleneck.GpuClockMHz} / {LiveBottleneck.GpuTargetMaxClockMHz} MHz"
-            : (IsRadeonGpuSupported && RadeonTelemetry.IsLiveData
-                ? $"GPU {RadeonTelemetry.GpuLoadPercent}% • Clock {RadeonTelemetry.CoreClockMHz} MHz"
+            : (HasAnyLiveGpuTelemetry
+                ? $"GPU {GetUnifiedLiveGpuTelemetry().GpuLoadPercent}% • Clock {GetUnifiedLiveGpuTelemetry().CoreClockMHz} MHz"
                 : "GPU in attesa di carico 3D");
 
     public string AdvisorLiveFpsText =>
@@ -164,19 +164,35 @@ public sealed partial class MainViewModel
         switch (fixKey)
         {
             case "FIX_RDNA_MINCLOCK":
-                if (!IsRadeonGpuSupported)
+                if (IsRadeonGpuSupported)
                 {
-                    FpsAdvisorActionBanner = "Fix RDNA Min-Clock disponibile solo su AMD Radeon RX 6000/7000/9000.";
-                    return;
+                    int targetMin = Math.Clamp(RadeonProfile.MaxCoreClockMHz - 100, RadeonGpu.Safety.MinCoreClockMHz, RadeonProfile.MaxCoreClockMHz - 50);
+                    RadeonProfile.MinCoreClockMHz = targetMin;
+                    OnPropertyChanged(nameof(RadeonMinClockMHz));
+                    var gpuRes = ApplyRadeonProfileLive();
+                    FpsAdvisorActionBanner = (gpuRes.Success && !gpuRes.SimulatedOnly)
+                        ? $"Fix applicato: Min Clock GPU fissato a {targetMin} MHz (Max {RadeonProfile.MaxCoreClockMHz} MHz) — anti-downclock attivo!"
+                        : $"Profilo aggiornato a Min {targetMin} MHz ({gpuRes.Message}).";
+                    _ = RunFpsSystemAuditAsync();
                 }
-                int targetMin = Math.Clamp(RadeonProfile.MaxCoreClockMHz - 100, RadeonGpu.Safety.MinCoreClockMHz, RadeonProfile.MaxCoreClockMHz - 50);
-                RadeonProfile.MinCoreClockMHz = targetMin;
-                OnPropertyChanged(nameof(RadeonMinClockMHz));
-                var gpuRes = ApplyRadeonProfileLive();
-                FpsAdvisorActionBanner = (gpuRes.Success && !gpuRes.SimulatedOnly)
-                    ? $"Fix applicato: Min Clock GPU fissato a {targetMin} MHz (Max {RadeonProfile.MaxCoreClockMHz} MHz) — anti-downclock attivo!"
-                    : $"Profilo aggiornato a Min {targetMin} MHz ({gpuRes.Message}).";
-                _ = RunFpsSystemAuditAsync();
+                else if (IsNvidiaGpuSupported)
+                {
+                    if (NvidiaSupportsLockedClocks)
+                    {
+                        NvidiaMinClockLockMHz = Math.Max(1200, NvidiaMinLockHi - 150);
+                    }
+                    else
+                    {
+                        NvidiaPowerLimitPct = Math.Min(NvidiaPowerLimitHi, 108);
+                    }
+                    var nvRes = ApplyNvidiaProfileLive();
+                    FpsAdvisorActionBanner = nvRes.Message;
+                    _ = RunFpsSystemAuditAsync();
+                }
+                else
+                {
+                    FpsAdvisorActionBanner = "Fix GPU anti-downclock disponibile per AMD Radeon RX 6000–9000 e NVIDIA GTX 1000–RTX 5000.";
+                }
                 break;
 
             case "FIX_RECALC_DRAM_TIMINGS":
@@ -258,25 +274,26 @@ public sealed partial class MainViewModel
 
         // If the Micro-HUD fast timer isn't active, sample ETW at 1 Hz while Advisor view or Watchdog is active
         FrametimeSnapshot ft = _lastFrametimeSnapshot;
+        var unifiedGpu = GetUnifiedLiveGpuTelemetry();
+        bool hasLiveGpu = HasAnyLiveGpuTelemetry;
         if (!GamingOverlayEnabled || !HudSettings.ShowFrametime)
         {
-            if (IsFpsAdvisorView || (IsRadeonGpuSupported && RadeonTelemetry.IsLiveData && RadeonTelemetry.GpuLoadPercent >= 25))
+            if (IsFpsAdvisorView || (hasLiveGpu && unifiedGpu.GpuLoadPercent >= 25))
             {
-                bool hasGpuFps = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData && RadeonTelemetry.CurrentFps >= 5;
-                ft = _frametimeMonitor.Sample(hasGpuFps ? RadeonTelemetry.CurrentFps : null);
+                bool hasGpuFps = hasLiveGpu && unifiedGpu.CurrentFps >= 5;
+                ft = _frametimeMonitor.Sample(hasGpuFps ? unifiedGpu.CurrentFps : null);
                 _lastFrametimeSnapshot = ft;
             }
         }
 
-        bool hasLiveGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
-        int gpuTargetMax = hasLiveGpu ? RadeonProfile.MaxCoreClockMHz : 2400;
+        int gpuTargetMax = GetUnifiedGpuTargetMaxClockMHz();
         double cpuTemp = (sensors.TctlTempC.HasValue && sensors.TctlTempC.Value > 0) ? sensors.TctlTempC.Value : LiveTempValue;
 
         LiveBottleneck = _fpsAdvisor.AnalyzeLiveTick(
             Cores,
             AverageLoadPercent,
             ProTelemetry,
-            RadeonTelemetry,
+            unifiedGpu,
             hasLiveGpu,
             gpuTargetMax,
             ft,

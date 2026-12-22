@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+
+PackageIdentifier: Hypekagest.RyzenTuner
+PackageVersion: 5.1.29
+PackageLocale: it-IT
+Publisher: Hypekagest
+PublisherUrl: https://github.com/Hypekagest/RyzenTuner
+PublisherSupportUrl: https://github.com/Hypekagest/RyzenTuner/issues
+Author: Hypekagest
+PackageName: RyzenTuner
+PackageUrl: https://github.com/Hypekagest/RyzenTuner
+License: MIT
+Copyright: Copyright (c) 2026 Hypekagest
+ShortDescription: Suite Zero-WinRing0 per AMD Ryzen: Auto-Tuner CO, Hybrid OC, DRAM Lab, GPU Lab AMD/NVIDIA e FPS Bottleneck Advisor
+Description: >-
+  RyzenTuner è la suite Windows moderna per diagnostica, telemetria e tuning sicuro di processori AMD Ryzen 3000/5000/7000/9000
+  (inclusi X3D), con EZ Mode e Advanced Mode, bridge SMU tramite PawnIO (Zero-WinRing0), Auto-Tuner Curve Optimizer con salvataggio
+  anti-crash, FPS & Bottleneck Advisor nativo ETW, confronto Prima vs Dopo e controllo live GPU per AMD Radeon RX 6000-9000
+  e NVIDIA GeForce GTX 1000-RTX 5000.
+ReleaseNotesUrl: https://github.com/Hypekagest/RyzenTuner/releases/tag/v5.1.29
+ManifestType: locale
+ManifestVersion: 1.6.0

@@ -1,0 +1,25 @@
+# Created for Microsoft winget-pkgs submission (https://github.com/microsoft/winget-pkgs)
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: Hypekagest.RyzenTuner
+PackageVersion: 5.1.29
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.19041.0
+InstallerType: exe
+Scope: machine
+InstallModes:
+  - interactive
+  - silent
+InstallerSwitches:
+  Silent: --silent
+  SilentWithProgress: --silent
+  InstallLocation: --dir "<INSTALLPATH>"
+UpgradeBehavior: install
+ElevationRequirement: elevationRequired
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Hypekagest/RyzenTuner/releases/download/v5.1.29/RyzenTuner-Setup-v5.1.29.exe
+    InstallerSha256: A62AA21B8E49A5742A982780213350F01096AC3CDB93B07C02C013180197BE26
+ManifestType: installer
+ManifestVersion: 1.6.0

@@ -970,11 +970,19 @@ public sealed partial class MainViewModel
                     {
                         ActivateProfileTableRow(row);
                     }
-                    // Coordinated CPU + GPU Game Auto-Switch!
-                    if (swEvent.IsGameDetected && SyncGpuProfileWithGame && IsRadeonGpuSupported && _radeonBridge != null)
+                    // Coordinated CPU + GPU Game Auto-Switch (AMD Radeon or NVIDIA GeForce)!
+                    if (swEvent.IsGameDetected && SyncGpuProfileWithGame)
                     {
-                        var gpuRes = _radeonBridge.ApplyProfileLive(RadeonProfile);
-                        AppendLog($"[App-Aware GPU Sync] Applicato profilo Radeon per '{swEvent.ActiveAppName}': {gpuRes.Message}");
+                        if (IsRadeonGpuSupported && _radeonBridge != null)
+                        {
+                            var gpuRes = _radeonBridge.ApplyProfileLive(RadeonProfile);
+                            AppendLog($"[App-Aware GPU Sync] Applicato profilo Radeon per '{swEvent.ActiveAppName}': {gpuRes.Message}");
+                        }
+                        else if (IsNvidiaGpuSupported && _nvidiaBridge != null)
+                        {
+                            var nvRes = _nvidiaBridge.ApplyProfileLive(NvidiaProfile);
+                            AppendLog($"[App-Aware GPU Sync] Applicato profilo NVIDIA per '{swEvent.ActiveAppName}': {nvRes.Message}");
+                        }
                     }
                     if (swEvent.IsGameDetected && X3dSmartParkingEnabled && IsDualCcdX3d)
                     {
@@ -987,7 +995,13 @@ public sealed partial class MainViewModel
         if (GamingOverlayEnabled)
         {
             string activeRowName = ProfilesTable.FirstOrDefault(r => r.IsActive)?.Name ?? ActiveProfileDisplay;
-            bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
+            bool hasGpu = HasAnyLiveGpuTelemetry;
+            var liveGpu = GetUnifiedLiveGpuTelemetry();
+            string gpuTempStr = IsRadeonGpuSupported
+                ? $"{liveGpu.EdgeTempC:F0}° / {liveGpu.HotspotTempC:F0}°C"
+                : $"{liveGpu.EdgeTempC:F0}°C";
+            string gpuFanStr = liveGpu.FanRpm > 0 ? $"{liveGpu.FanRpm} RPM" : $"{liveGpu.FanPercent}%";
+
             GamingOverlayTelemetryUpdated?.Invoke(this, new HudTelemetrySnapshot
             {
                 Profile = activeRowName,
@@ -1000,9 +1014,9 @@ public sealed partial class MainViewModel
                 Limiter = ProTelemetry.ActiveLimiterLabel,
                 LimiterHex = ProTelemetry.ActiveLimiterColorHex,
                 HasGpuData = hasGpu,
-                GpuClockVram = hasGpu ? $"{RadeonTelemetry.CoreClockMHz} / {RadeonTelemetry.MemoryClockMHz} MHz" : "N/D",
-                GpuTemp = hasGpu ? $"{RadeonTelemetry.EdgeTempC:F0}° / {RadeonTelemetry.HotspotTempC:F0}°C" : "N/D",
-                GpuPowerFan = hasGpu ? $"{RadeonTelemetry.BoardPowerWatts:F0}W • {RadeonTelemetry.FanRpm} RPM" : "N/D",
+                GpuClockVram = hasGpu ? $"{liveGpu.CoreClockMHz} / {liveGpu.MemoryClockMHz} MHz" : "N/D",
+                GpuTemp = hasGpu ? gpuTempStr : "N/D",
+                GpuPowerFan = hasGpu ? $"{liveGpu.BoardPowerWatts:F0}W • {gpuFanStr}" : "N/D",
                 FrametimeText = HudSettings.ShowFrametime ? _lastHudFpsText : "-",
                 FrametimeHex = _lastHudFpsHex
             });

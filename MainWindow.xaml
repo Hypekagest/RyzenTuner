@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v5.1.28 © Hypekagest — CPU, DRAM &amp; Radeon Lab"
+        Title="RyzenTuner v5.1.29 © Hypekagest — CPU, DRAM &amp; GPU Lab"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,12 +38,46 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v5.1.28 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v5.1.29 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                         <Border Background="#1B212D" BorderBrush="#353D4F" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="10,0,0,0" VerticalAlignment="Center">
                             <TextBlock Text="{Binding UiModeBadgeText}" FontSize="9.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" />
                         </Border>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <!-- Dynamic IT / EN Language Toggle -->
+                        <Button Content="{Binding Loc.LanguageSwitchLabel}"
+                                Click="ToggleUiLanguage_Click"
+                                WindowChrome.IsHitTestVisibleInChrome="True"
+                                Cursor="Hand"
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Foreground="#D5DCE8"
+                                Background="#1C222E"
+                                BorderBrush="#3A4356"
+                                BorderThickness="1"
+                                Padding="9,3"
+                                Margin="0,0,7,0"
+                                VerticalAlignment="Center"
+                                ToolTip="{Binding Loc.LanguageSwitchTooltip}">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="LangBorder"
+                                            Background="{TemplateBinding Background}"
+                                            BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="{TemplateBinding BorderThickness}"
+                                            CornerRadius="12"
+                                            Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="LangBorder" Property="Background" Value="#2A3244" />
+                                            <Setter TargetName="LangBorder" Property="BorderBrush" Value="#56C2D6" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
                         <!-- BIOS-style EZ Mode <-> Advanced Mode switch button (click-only, zero game-conflicting F-keys!) -->
                         <Button Content="{Binding UiModeSwitchLabel}"
                                 Click="ToggleUiMode_Click"
@@ -118,7 +152,7 @@
                             <Image Source="pack://application:,,,/Assets/app_icon.png" Width="38" Height="38" Margin="0,0,12,0" RenderOptions.BitmapScalingMode="HighQuality" />
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="{Binding Topology.ProcessorName}" FontSize="16.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
-                                <TextBlock Text="EZ Mode — Controlli rapidi e sicuri in 1 click (clicca 'Advanced Mode' in alto per tutte le funzioni esperte)" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
+                                <TextBlock Text="{Binding Loc[EzSubtitle]}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
                             </StackPanel>
                         </StackPanel>
                         <Border DockPanel.Dock="Right" Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="5" Padding="9,4" VerticalAlignment="Center">
@@ -134,28 +168,28 @@
                         <UniformGrid Columns="4" Margin="0,0,0,12">
                             <Border Style="{StaticResource CardBorder}" BorderBrush="{Binding EzCpuHealthColorHex}" Margin="0,0,10,0">
                                 <StackPanel>
-                                    <TextBlock Text="⚡ PROCESSORE (CPU)" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
+                                    <TextBlock Text="{Binding Loc[EzCardCpu]}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                     <TextBlock Text="{Binding EzCpuHealthTitle}" FontSize="15" FontWeight="SemiBold" Foreground="{Binding EzCpuHealthColorHex}" Margin="0,4,0,2" />
                                     <TextBlock Text="{Binding EzCpuHealthSub}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
                             <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6" Margin="0,0,10,0">
                                 <StackPanel>
-                                    <TextBlock Text="🎮 SCHEDA VIDEO (GPU)" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
+                                    <TextBlock Text="{Binding Loc[EzCardGpu]}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                     <TextBlock Text="{Binding EzGpuHealthTitle}" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,4,0,2" />
                                     <TextBlock Text="{Binding EzGpuHealthSub}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
                             <Border Style="{StaticResource CardBorder}" BorderBrush="{Binding EzStabilityColorHex}" Margin="0,0,10,0">
                                 <StackPanel>
-                                    <TextBlock Text="🛡 STABILITÀ SISTEMA" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
+                                    <TextBlock Text="{Binding Loc[EzCardStab]}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                     <TextBlock Text="{Binding EzStabilityTitle}" FontSize="15" FontWeight="SemiBold" Foreground="{Binding EzStabilityColorHex}" Margin="0,4,0,2" />
                                     <TextBlock Text="{Binding EzStabilitySub}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
                             <Border Style="{StaticResource CardBorder}" BorderBrush="{Binding EzAdvisorQuickColorHex}">
                                 <StackPanel>
-                                    <TextBlock Text="🚀 FRENI FPS &amp; SISTEMA" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
+                                    <TextBlock Text="{Binding Loc[EzCardAdvisor]}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
                                     <TextBlock Text="{Binding EzAdvisorQuickTitle}" FontSize="15" FontWeight="SemiBold" Foreground="{Binding EzAdvisorQuickColorHex}" Margin="0,4,0,2" />
                                     <TextBlock Text="{Binding EzAdvisorQuickSub}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
                                 </StackPanel>
@@ -165,32 +199,32 @@
                         <!-- 2. 3 Beginner-Friendly 1-Click Profiles -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="SCEGLI COSA VUOI FARE IN 1 CLICK (PROFILI SICURI)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,10" />
+                                <TextBlock Text="{Binding Loc[EzProfilesHeader]}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,10" />
                                 <UniformGrid Columns="3" Margin="0,0,0,12">
                                     <Border Background="#141821" BorderBrush="#43C481" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,10,0">
                                         <DockPanel>
-                                            <Button DockPanel.Dock="Bottom" Content="🌿 Attiva Silenzioso" Style="{StaticResource SecondaryButton}" Tag="Eco" Click="EzApplyPreset_Click" Margin="0,10,0,0" />
+                                            <Button DockPanel.Dock="Bottom" Content="{Binding Loc[EzEcoBtn]}" Style="{StaticResource SecondaryButton}" Tag="Eco" Click="EzApplyPreset_Click" Margin="0,10,0,0" />
                                             <StackPanel>
-                                                <TextBlock Text="🌿 Silenzioso &amp; Fresco" FontSize="13.5" FontWeight="SemiBold" Foreground="#43C481" />
-                                                <TextBlock Text="Riduce consumi, rumore e temperature (limite 75°C). Ideale per lavoro, studio e silenzio totale." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                <TextBlock Text="{Binding Loc[EzEcoTitle]}" FontSize="13.5" FontWeight="SemiBold" Foreground="#43C481" />
+                                                <TextBlock Text="{Binding Loc[EzEcoDesc]}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                             </StackPanel>
                                         </DockPanel>
                                     </Border>
                                     <Border Background="#141821" BorderBrush="#56C2D6" BorderThickness="1.3" CornerRadius="8" Padding="12" Margin="0,0,10,0">
                                         <DockPanel>
-                                            <Button DockPanel.Dock="Bottom" Content="🎮 Attiva Gaming" Style="{StaticResource PrimaryButton}" Tag="Gaming" Click="EzApplyPreset_Click" Margin="0,10,0,0" />
+                                            <Button DockPanel.Dock="Bottom" Content="{Binding Loc[EzGamingBtn]}" Style="{StaticResource PrimaryButton}" Tag="Gaming" Click="EzApplyPreset_Click" Margin="0,10,0,0" />
                                             <StackPanel>
-                                                <TextBlock Text="🎮 Gaming Bilanciato" FontSize="13.5" FontWeight="SemiBold" Foreground="#56C2D6" />
-                                                <TextBlock Text="Massimo boost nei giochi con temperature controllate (PBO2 + Curve Optimizer sicuro)." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                <TextBlock Text="{Binding Loc[EzGamingTitle]}" FontSize="13.5" FontWeight="SemiBold" Foreground="#56C2D6" />
+                                                <TextBlock Text="{Binding Loc[EzGamingDesc]}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                             </StackPanel>
                                         </DockPanel>
                                     </Border>
                                     <Border Background="#141821" BorderBrush="#E87635" BorderThickness="1" CornerRadius="8" Padding="12">
                                         <DockPanel>
-                                            <Button DockPanel.Dock="Bottom" Content="🚀 Attiva Prestazioni Max" Style="{StaticResource SecondaryButton}" Tag="Max" Click="EzApplyPreset_Click" Margin="0,10,0,0" />
+                                            <Button DockPanel.Dock="Bottom" Content="{Binding Loc[EzMaxBtn]}" Style="{StaticResource SecondaryButton}" Tag="Max" Click="EzApplyPreset_Click" Margin="0,10,0,0" />
                                             <StackPanel>
-                                                <TextBlock Text="🚀 Prestazioni Max" FontSize="13.5" FontWeight="SemiBold" Foreground="#E87635" />
-                                                <TextBlock Text="Attiva Hybrid OC dinamico (boost in gioco + massima potenza all-core su carichi pesanti)." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                <TextBlock Text="{Binding Loc[EzMaxTitle]}" FontSize="13.5" FontWeight="SemiBold" Foreground="#E87635" />
+                                                <TextBlock Text="{Binding Loc[EzMaxDesc]}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                             </StackPanel>
                                         </DockPanel>
                                     </Border>
@@ -201,12 +235,12 @@
                                     <StackPanel>
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button Content="🎯 Auto-Calibra la mia CPU (1-Click)" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanStartDiagnostic}" Click="EzAutoCalibrate_Click" Margin="0,0,8,0" />
-                                                <Button Content="⏹ Ferma" Style="{StaticResource SecondaryButton}" Visibility="{Binding IsDiagnosticRunning, Converter={StaticResource BoolToVis}}" Click="StopDiagnostic_Click" />
+                                                <Button Content="{Binding Loc[EzAutoBtn]}" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanStartDiagnostic}" Click="EzAutoCalibrate_Click" Margin="0,0,8,0" />
+                                                <Button Content="{Binding Loc[EzStopBtn]}" Style="{StaticResource SecondaryButton}" Visibility="{Binding IsDiagnosticRunning, Converter={StaticResource BoolToVis}}" Click="StopDiagnostic_Click" />
                                             </StackPanel>
                                             <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="Prima volta? Fai calibrare la CPU in automatico" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
-                                                <TextBlock Text="Testa ogni core in modo sicuro, trova i valori ottimali senza rischi e li salva automaticamente." FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                                                <TextBlock Text="{Binding Loc[EzAutoTitle]}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                                                <TextBlock Text="{Binding Loc[EzAutoDesc]}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
                                             </StackPanel>
                                         </DockPanel>
                                         <StackPanel Visibility="{Binding IsDiagnosticRunning, Converter={StaticResource BoolToVis}}" Margin="0,8,0,0">
@@ -228,24 +262,40 @@
 
                             <Border Grid.Column="0" Style="{StaticResource CardBorder}">
                                 <StackPanel>
-                                    <TextBlock Text="INTERRUTTORI RAPIDI" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,8" />
-                                    <CheckBox Content="Overlay FPS &amp; Temperature in gioco (Micro-HUD)" IsChecked="{Binding GamingOverlayEnabled}" Margin="0,0,0,8" ToolTip="Mostra FPS reali, 1% Low e temperature sopra i giochi" />
-                                    <CheckBox Content="Protezione Anti-Crash automatica (Game Crash Guard)" IsChecked="{Binding GameCrashGuardEnabled}" Margin="0,0,0,8" ToolTip="Se un gioco o il driver GPU crasha, stabilizza tutto automaticamente" />
-                                    <CheckBox Content="Riduci nella barra di sistema (Tray) alla chiusura" IsChecked="{Binding MinimizeToTray}" ToolTip="Mantiene attivo il monitoraggio in background senza ingombrare" />
+                                    <TextBlock Text="{Binding Loc[EzTogglesHeader]}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,8" />
+                                    <CheckBox Content="{Binding Loc[EzToggleHud]}" IsChecked="{Binding GamingOverlayEnabled}" Margin="0,0,0,8" ToolTip="Mostra FPS reali, 1% Low e temperature sopra i giochi" />
+                                    <CheckBox Content="{Binding Loc[EzToggleCrash]}" IsChecked="{Binding GameCrashGuardEnabled}" Margin="0,0,0,8" ToolTip="Se un gioco o il driver GPU crasha, stabilizza tutto automaticamente" />
+                                    <CheckBox Content="{Binding Loc[EzToggleTray]}" IsChecked="{Binding MinimizeToTray}" ToolTip="Mantiene attivo il monitoraggio in background senza ingombrare" />
                                 </StackPanel>
                             </Border>
 
                             <Border Grid.Column="2" Style="{StaticResource CardBorder}">
                                 <StackPanel>
-                                    <TextBlock Text="SCHEDA VIDEO &amp; OTTIMIZZAZIONE FPS" FontSize="11.5" FontWeight="SemiBold" Foreground="#E05D66" Margin="0,0,0,8" />
+                                    <TextBlock Text="{Binding Loc[EzGpuCardHeader]}" FontSize="11.5" FontWeight="SemiBold" Foreground="#E05D66" Margin="0,0,0,8" />
                                     <TextBlock Text="{Binding EzGpuHealthSub}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,10" />
                                     <WrapPanel>
-                                        <Button Content="⚡ Applica Profilo GPU Sicuro" Style="{StaticResource PrimaryButton}" Visibility="{Binding IsRadeonGpuSupported, Converter={StaticResource BoolToVis}}" Click="EzApplyRadeonSafe_Click" Margin="0,0,8,6" />
-                                        <Button Content="🔍 Controlla Freni FPS (Advisor)" Style="{StaticResource SecondaryButton}" Click="EzOpenAdvisor_Click" Margin="0,0,0,6" />
+                                        <Button Content="{Binding Loc[EzGpuApplyBtn]}" Style="{StaticResource PrimaryButton}" Visibility="{Binding ShowAnyGpuSupported, Converter={StaticResource BoolToVis}}" Click="EzApplyRadeonSafe_Click" Margin="0,0,8,6" />
+                                        <Button Content="{Binding Loc[EzAdvisorBtn]}" Style="{StaticResource SecondaryButton}" Click="EzOpenAdvisor_Click" Margin="0,0,0,6" />
                                     </WrapPanel>
                                 </StackPanel>
                             </Border>
                         </Grid>
+
+                        <!-- 4. 1-Click Before vs After Real Gain Compare Card -->
+                        <Border Style="{StaticResource CardBorder}" BorderBrush="#9E7CF0" Margin="0,0,0,6">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock Text="{Binding Loc[CompareHeader]}" FontSize="11.5" FontWeight="SemiBold" Foreground="#9E7CF0" VerticalAlignment="Center" />
+                                    <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
+                                        <Button Content="{Binding Loc[CompareSaveBefore]}" Style="{StaticResource SecondaryButton}" Padding="9,4" FontSize="11" IsEnabled="{Binding CanMeasureCompare}" Click="CompareSaveBefore_Click" Margin="0,0,6,0" />
+                                        <Button Content="{Binding Loc[CompareMeasureAfter]}" Style="{StaticResource PrimaryButton}" Padding="9,4" FontSize="11" IsEnabled="{Binding CanMeasureCompare}" Click="CompareMeasureAfter_Click" Margin="0,0,6,0" />
+                                        <Button Content="{Binding Loc[CompareCopyMd]}" Style="{StaticResource MiniButton}" Padding="8,4" FontSize="11" Visibility="{Binding CompareReport.HasAfter, Converter={StaticResource BoolToVis}}" Click="CompareCopyMd_Click" Margin="0,0,6,0" />
+                                        <Button Content="{Binding Loc[CompareReset]}" Style="{StaticResource MiniButton}" Padding="8,4" FontSize="11" Visibility="{Binding CompareReport.HasBaseline, Converter={StaticResource BoolToVis}}" Click="CompareReset_Click" />
+                                    </WrapPanel>
+                                </DockPanel>
+                                <TextBlock Text="{Binding CompareReport.Headline}" FontSize="11.5" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
 
@@ -253,8 +303,8 @@
                 <Border Grid.Row="2" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,8,0,0">
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                            <Button Content="↩ Ripristina Tutto a Stock" Style="{StaticResource SecondaryButton}" Click="EzRestoreStock_Click" Margin="0,0,8,0" ToolTip="Riporta immediatamente CPU e GPU ai valori sicuri di fabbrica" />
-                            <Button Content="⚙ Advanced Mode" Style="{StaticResource PrimaryButton}" Click="ToggleUiMode_Click" />
+                            <Button Content="{Binding Loc[EzRestoreStockBtn]}" Style="{StaticResource SecondaryButton}" Click="EzRestoreStock_Click" Margin="0,0,8,0" ToolTip="Riporta immediatamente CPU e GPU ai valori sicuri di fabbrica" />
+                            <Button Content="{Binding Loc[EzAdvancedBtn]}" Style="{StaticResource PrimaryButton}" Click="ToggleUiMode_Click" />
                         </StackPanel>
                         <TextBlock Text="{Binding EzStatusBanner}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" TextWrapping="Wrap" />
                     </DockPanel>
@@ -285,7 +335,7 @@
                             <TextBlock Text="by Hypekagest © 2026" FontSize="11" Foreground="{StaticResource AccentCyan}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="v5.1.28 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
+                    <TextBlock Text="v5.1.29 • RyzenPilot AI" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,6" />
                     <Border Background="#182C23" BorderBrush="{StaticResource AccentGreen}" BorderThickness="1" CornerRadius="4" Padding="7,3" HorizontalAlignment="Left">
                         <TextBlock Text="{Binding SmuStatusBadge}" FontSize="10.5" FontWeight="Medium" Foreground="{StaticResource AccentGreen}" />
                     </Border>
@@ -303,21 +353,21 @@
 
                 <!-- Navigation Buttons -->
                 <StackPanel>
-                    <TextBlock Text="NAVIGAZIONE" FontSize="10.5" FontWeight="SemiBold" Foreground="#7B8494" Margin="10,0,0,6" />
-                    <RadioButton Content="⚡  Control Center" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsControlView, Mode=OneWay}" Tag="0" Checked="NavItem_Checked" />
-                    <RadioButton Content="🎯  Auto-Tuner CO" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAutoTunerView, Mode=OneWay}" Tag="1" Checked="NavItem_Checked" />
-                    <RadioButton Content="🔥  Hybrid &amp; Manual OC" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsHybridManualView, Mode=OneWay}" Tag="2" Checked="NavItem_Checked" />
-                    <RadioButton Content="📈  Benchmark &amp; Grafici" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsBenchChartsView, Mode=OneWay}" Tag="3" Checked="NavItem_Checked" />
-                    <RadioButton Content="🛠  BIOS &amp; Profili" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsBiosProfilesView, Mode=OneWay}" Tag="4" Checked="NavItem_Checked" />
-                    <RadioButton Content="🛡  PawnIO, Power &amp; WHEA" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsSystemView, Mode=OneWay}" Tag="5" Checked="NavItem_Checked" />
-                    <RadioButton Content="🧠  RyzenPilot AI &amp; Cloud" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAiCloudView, Mode=OneWay}" Tag="7" Checked="NavItem_Checked" />
-                    <RadioButton Content="🧪  Enthusiast Lab (PRO)" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsEnthusiastView, Mode=OneWay}" Tag="8" Checked="NavItem_Checked" Foreground="#E5A93C" />
-                    <RadioButton Content="🧬  DRAM OC Lab" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsDramOcView, Mode=OneWay}" Tag="10" Checked="NavItem_Checked" Foreground="#43C481" />
-                    <RadioButton Content="🎮  Radeon GPU Lab" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsRadeonGpuView, Mode=OneWay}" Tag="11" Checked="NavItem_Checked" Foreground="#E05D66" />
-                    <RadioButton Content="🚀  FPS &amp; Bottleneck Advisor" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsFpsAdvisorView, Mode=OneWay}" Tag="13" Checked="NavItem_Checked" Foreground="#9E7CF0" />
-                    <RadioButton Content="⚙   Impostazioni &amp; HUD" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsHudSettingsView, Mode=OneWay}" Tag="12" Checked="NavItem_Checked" Foreground="#FF8C42" />
-                    <RadioButton Content="📖  Guida Completa" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsGuideView, Mode=OneWay}" Tag="9" Checked="NavItem_Checked" Foreground="#56C2D6" />
-                    <RadioButton Content="©   Hypekagest" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAboutView, Mode=OneWay}" Tag="6" Checked="NavItem_Checked" />
+                    <TextBlock Text="{Binding Loc[NavHeader]}" FontSize="10.5" FontWeight="SemiBold" Foreground="#7B8494" Margin="10,0,0,6" />
+                    <RadioButton Content="{Binding Loc[NavControl]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsControlView, Mode=OneWay}" Tag="0" Checked="NavItem_Checked" />
+                    <RadioButton Content="{Binding Loc[NavAutoTuner]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAutoTunerView, Mode=OneWay}" Tag="1" Checked="NavItem_Checked" />
+                    <RadioButton Content="{Binding Loc[NavHybrid]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsHybridManualView, Mode=OneWay}" Tag="2" Checked="NavItem_Checked" />
+                    <RadioButton Content="{Binding Loc[NavBench]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsBenchChartsView, Mode=OneWay}" Tag="3" Checked="NavItem_Checked" />
+                    <RadioButton Content="{Binding Loc[NavBios]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsBiosProfilesView, Mode=OneWay}" Tag="4" Checked="NavItem_Checked" />
+                    <RadioButton Content="{Binding Loc[NavSystem]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsSystemView, Mode=OneWay}" Tag="5" Checked="NavItem_Checked" />
+                    <RadioButton Content="{Binding Loc[NavAiCloud]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAiCloudView, Mode=OneWay}" Tag="7" Checked="NavItem_Checked" />
+                    <RadioButton Content="{Binding Loc[NavEnthusiast]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsEnthusiastView, Mode=OneWay}" Tag="8" Checked="NavItem_Checked" Foreground="#E5A93C" />
+                    <RadioButton Content="{Binding Loc[NavDram]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsDramOcView, Mode=OneWay}" Tag="10" Checked="NavItem_Checked" Foreground="#43C481" />
+                    <RadioButton Content="{Binding Loc[NavGpu]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsRadeonGpuView, Mode=OneWay}" Tag="11" Checked="NavItem_Checked" Foreground="#E05D66" />
+                    <RadioButton Content="{Binding Loc[NavAdvisor]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsFpsAdvisorView, Mode=OneWay}" Tag="13" Checked="NavItem_Checked" Foreground="#9E7CF0" />
+                    <RadioButton Content="{Binding Loc[NavSettings]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsHudSettingsView, Mode=OneWay}" Tag="12" Checked="NavItem_Checked" Foreground="#FF8C42" />
+                    <RadioButton Content="{Binding Loc[NavGuide]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsGuideView, Mode=OneWay}" Tag="9" Checked="NavItem_Checked" Foreground="#56C2D6" />
+                    <RadioButton Content="{Binding Loc[NavAbout]}" Style="{StaticResource NavRailItem}" GroupName="MainNav" IsChecked="{Binding IsAboutView, Mode=OneWay}" Tag="6" Checked="NavItem_Checked" />
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -1709,7 +1759,7 @@
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Content="🌐 Apri Guida Completa nel Browser" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="14,0,0,0" Click="OpenHtmlGuide_Click" />
                                 <StackPanel>
-                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.28" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
+                                    <TextBlock Text="📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.29" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
                                     <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextSecondary}"
                                                Text="Spiegata in italiano semplice anche se parti da zero: cosa significa ogni sigla, cosa fa ogni pulsante e da dove conviene iniziare. Clicca qualsiasi screenshot per ingrandirlo a schermo intero!" />
                                 </StackPanel>
@@ -2058,43 +2108,159 @@
             <!-- VIEW 11: AMD RADEON GPU LAB (SOLO RX 6000 / 7000 / 9000)  -->
             <!-- ========================================================= -->
             <Grid Grid.Row="2" Visibility="{Binding IsRadeonGpuView, Converter={StaticResource BoolToVis}}">
-                <!-- RADEON SAFETY DISCLAIMER GATE -->
+                <!-- GPU LAB SAFETY DISCLAIMER GATE (AMD RADEON + NVIDIA GEFORCE) -->
                 <Border Visibility="{Binding IsRadeonLocked, Converter={StaticResource BoolToVis}}"
                         Style="{StaticResource CardBorder}" BorderBrush="#E05D66" VerticalAlignment="Center" MaxWidth="780" Padding="24">
                     <StackPanel>
-                        <TextBlock Text="🎮  AMD RADEON GPU LAB — RX 6000 / 7000 / 9000 (RDNA 2 / 3 / 4)" FontSize="16" FontWeight="SemiBold" Foreground="#E05D66" Margin="0,0,0,10" />
+                        <TextBlock Text="🎮  GPU LAB — AMD RADEON (RX 6000–9000) &amp; NVIDIA GEFORCE (GTX 1000–RTX 5000)" FontSize="15.5" FontWeight="SemiBold" Foreground="#E05D66" Margin="0,0,0,10" />
                         <TextBlock TextWrapping="Wrap" FontSize="12.5" LineHeight="20" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,12"
-                                   Text="Sezione dedicata al tuning avanzato stile Hydra RX-Tuner per GPU AMD Radeon RX 6000 (RDNA 2), RX 7000 (RDNA 3) e RX 9000 (RDNA 4: RX 9070 / 9070 XT / 9060 XT): telemetria ADL Overdrive8, Monitor Salute Pasta Termica (Hotspot ΔT), Rilevatore Regressione VRAM ECC, RDNA AI Sweet-Spot ed export diretto profili AMD Adrenalin (.xml)." />
+                                   Text="Sezione dedicata al monitoraggio e tuning sicuro per schede video AMD Radeon RX 6000 / 7000 / 9000 (ADLX/ADL Live + curva ventole interattiva + AI) e NVIDIA GeForce GTX 1000 Pascal → RTX 2000/3000/4000 → RTX 5000 Blackwell (NVML + NVAPI nativi senza driver esterni)." />
                         <Border Background="#26181A" BorderBrush="#E05D66" BorderThickness="1" CornerRadius="6" Padding="14" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="LIMITAZIONE HARDWARE &amp; DISCLAIMER DI SICUREZZA" FontSize="12" FontWeight="SemiBold" Foreground="#E05D66" Margin="0,0,0,6" />
-                                <TextBlock Text="• Supporto ESCLUSIVO per AMD Radeon RX 6000, RX 7000 e RX 9000. Schede NVIDIA, Intel o AMD precedenti (RX 5000 / Vega / Polaris) non vengono modificate." TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                <TextBlock Text="• Undervolt eccessivo o VRAM troppo spinta possono causare timeout del driver AMD Adrenalin (schermata nera temporanea e ripristino automatico ai default). Tutti i profili rispettano tetti rigidi di frequenza, tensione e Power Limit." TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                                <TextBlock Text="LIMITAZIONI HARDWARE &amp; DISCLAIMER DI SICUREZZA" FontSize="12" FontWeight="SemiBold" Foreground="#E05D66" Margin="0,0,0,6" />
+                                <TextBlock Text="• Supporto nativo per AMD Radeon RX 6000 / 7000 / 9000 (RDNA 2/3/4) e NVIDIA GeForce GTX 1000 / GTX 1600 / RTX 2000 / 3000 / 4000 / 5000. GPU integrate o legacy precedenti non vengono mai modificate." TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                <TextBlock Text="• Ogni profilo applica limiti rigidi di frequenza, voltaggio, Power Limit e pavimento ventole minimo di sicurezza; in caso di crash driver (TDR 4101) il profilo salvato torna automaticamente a default." TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
                             </StackPanel>
                         </Border>
-                        <CheckBox Content="Ho compreso i rischi del tuning GPU Radeon e accetto la responsabilità nell'uso di Radeon GPU Lab." IsChecked="{Binding RadeonDisclaimerChecked}" FontSize="12" Margin="0,0,0,14" />
-                        <Button Content="🔓  Sblocca Radeon GPU Lab" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding RadeonDisclaimerChecked}" Click="UnlockRadeonLab_Click" HorizontalAlignment="Left" Padding="16,9" />
+                        <CheckBox Content="Ho compreso i rischi del tuning GPU e accetto la responsabilità nell'uso del GPU Lab." IsChecked="{Binding RadeonDisclaimerChecked}" FontSize="12" Margin="0,0,0,14" />
+                        <Button Content="🔓  Sblocca GPU Lab" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding RadeonDisclaimerChecked}" Click="UnlockRadeonLab_Click" HorizontalAlignment="Left" Padding="16,9" />
                     </StackPanel>
                 </Border>
 
-                <!-- UNLOCKED RADEON GPU LAB -->
+                <!-- UNLOCKED GPU LAB (AUTO-SELECTS AMD RADEON OR NVIDIA GEFORCE WORKSPACE) -->
                 <Grid Visibility="{Binding IsRadeonUnlocked, Converter={StaticResource BoolToVis}}">
-                    <!-- UNSUPPORTED GPU NOTICE (NVIDIA / INTEL / OLDER AMD) -->
-                    <Border Visibility="{Binding IsRadeonGpuUnsupported, Converter={StaticResource BoolToVis}}"
+                    <!-- UNSUPPORTED GPU NOTICE (INTEL / LEGACY PRE-GTX1000 / PRE-RX6000) -->
+                    <Border Visibility="{Binding ShowUnsupportedGpuNotice, Converter={StaticResource BoolToVis}}"
                             Style="{StaticResource CardBorder}" BorderBrush="#E5A93C" VerticalAlignment="Center" MaxWidth="760" Padding="24">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,10">
-                                <TextBlock Text="🛡  NESSUNA GPU AMD RADEON RX 6000 / 7000 / 9000 RILEVATA" FontSize="15" FontWeight="SemiBold" Foreground="#E5A93C" />
+                                <TextBlock Text="🛡  NESSUNA GPU SUPPORTATA (AMD RX 6000–9000 / NVIDIA GTX 1000–RTX 5000) RILEVATA" FontSize="14.5" FontWeight="SemiBold" Foreground="#E5A93C" />
                                 <Button Content="🔒 Blocca" Style="{StaticResource MiniButton}" HorizontalAlignment="Right" Click="LockRadeonLab_Click" />
                             </DockPanel>
                             <TextBlock Text="{Binding RadeonGpu.CompatibilityNotice}" TextWrapping="Wrap" FontSize="12.5" LineHeight="20" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,10" />
                             <TextBlock Text="Architetture supportate in questa versione:" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
-                            <TextBlock Text="• AMD Radeon RX 6000 Series (RDNA 2: RX 6400 → RX 6950 XT)" FontSize="12" Foreground="{StaticResource TextSecondary}" />
-                            <TextBlock Text="• AMD Radeon RX 7000 Series (RDNA 3: RX 7600 → RX 7900 XTX)" FontSize="12" Foreground="{StaticResource TextSecondary}" />
-                            <TextBlock Text="• AMD Radeon RX 9000 Series (RDNA 4: RX 9060 / 9070 / 9070 XT)" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10" />
-                            <TextBlock Text="Nessun registro GPU è stato toccato. Il supporto resta disattivato in sicurezza fino al rilevamento di una Radeon RX 6000–9000." FontSize="11.5" Foreground="{StaticResource AccentGreen}" TextWrapping="Wrap" />
+                            <TextBlock Text="• AMD Radeon RX 6000 / RX 7000 / RX 9000 Series (RDNA 2 / 3 / 4)" FontSize="12" Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="• NVIDIA GeForce GTX 1000 (Pascal), GTX 1600 / RTX 2000 (Turing), RTX 3000 (Ampere), RTX 4000 (Ada), RTX 5000 (Blackwell)" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10" />
+                            <TextBlock Text="Nessun registro GPU è stato toccato. Il supporto resta disattivato in sicurezza fino al rilevamento di una GPU supportata." FontSize="11.5" Foreground="{StaticResource AccentGreen}" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
+
+                    <!-- SUPPORTED NVIDIA GEFORCE (GTX 1000 -> RTX 5000) WORKSPACE -->
+                    <ScrollViewer Visibility="{Binding ShowNvidiaGpuWorkspace, Converter={StaticResource BoolToVis}}" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Margin="0,0,6,8">
+                            <Border Style="{StaticResource CardBorder}" BorderBrush="#43C481" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,8">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding NvidiaGpu.AdapterName}" FontSize="15" FontWeight="SemiBold" Foreground="#43C481" />
+                                            <TextBlock FontSize="11.5" Foreground="{StaticResource AccentCyan}">
+                                                <Run Text="{Binding NvidiaGpu.Safety.ArchitectureLabel, Mode=OneWay}" />
+                                                <Run Text="  •  Driver " />
+                                                <Run Text="{Binding NvidiaGpu.DriverVersion, Mode=OneWay}" />
+                                                <Run Text="  •  " />
+                                                <Run Text="{Binding NvidiaTelemetry.SourceLabel, Mode=OneWay}" />
+                                            </TextBlock>
+                                        </StackPanel>
+                                        <Button DockPanel.Dock="Right" Content="🔒 Blocca" Style="{StaticResource MiniButton}" HorizontalAlignment="Right" VerticalAlignment="Top" Click="LockRadeonLab_Click" />
+                                    </DockPanel>
+                                    <UniformGrid Columns="5">
+                                        <StackPanel>
+                                            <TextBlock Text="CORE / VRAM CLK" FontSize="9.5" Foreground="#7B8494" />
+                                            <TextBlock Text="{Binding NvidiaTelemetry.CoreClockMHz, StringFormat={}{0} MHz}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" />
+                                            <TextBlock Text="{Binding NvidiaTelemetry.MemoryClockMHz, StringFormat=VRAM: {0} MHz}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="TEMP GPU &amp; P-STATE" FontSize="9.5" Foreground="#7B8494" />
+                                            <TextBlock Text="{Binding NvidiaTelemetry.TemperatureC, StringFormat={}{0:F0}°C}" FontSize="13.5" FontWeight="SemiBold" Foreground="#E5A93C" />
+                                            <TextBlock FontSize="10.5" Foreground="{StaticResource TextSecondary}">
+                                                <Run Text="{Binding NvidiaTelemetry.PStateLabel, Mode=OneWay}" />
+                                                <Run Text=" • " />
+                                                <Run Text="{Binding NvidiaTelemetry.ThrottleStatus, Mode=OneWay}" />
+                                            </TextBlock>
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="MEMORIA VRAM" FontSize="9.5" Foreground="#7B8494" />
+                                            <TextBlock Text="{Binding NvidiaTelemetry.VramUsedMB, StringFormat={}{0} MB}" FontSize="13.5" FontWeight="SemiBold" Foreground="#56C2D6" />
+                                            <TextBlock Text="{Binding NvidiaTelemetry.VramTotalMB, StringFormat=Totale: {0} MB}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="ASSORBIMENTO / TDP" FontSize="9.5" Foreground="#7B8494" />
+                                            <TextBlock Text="{Binding NvidiaTelemetry.PowerDisplay}" FontSize="13.5" FontWeight="SemiBold" Foreground="#9E7CF0" />
+                                            <TextBlock Text="{Binding NvidiaGpu.DefaultPowerLimitW, StringFormat=Stock TDP: {0}W}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="VENTOLE &amp; CARICO" FontSize="9.5" Foreground="#7B8494" />
+                                            <TextBlock Text="{Binding NvidiaTelemetry.FanDisplay}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" />
+                                            <TextBlock Text="{Binding NvidiaTelemetry.GpuLoadPercent, StringFormat=GPU Load: {0}%}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" />
+                                        </StackPanel>
+                                    </UniformGrid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Loc[NvHeaderBadge]}" FontSize="12" FontWeight="SemiBold" Foreground="#43C481" Margin="0,0,0,4" />
+                                    <TextBlock Text="{Binding Loc[NvDisclaimerNote]}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="18" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0">
+                                            <DockPanel Margin="0,0,0,2">
+                                                <TextBlock Text="Core Clock Offset (MHz)" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                                                <TextBlock Text="{Binding NvidiaCoreOffsetMHz, StringFormat={}{0:+#;-#;0} MHz}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" HorizontalAlignment="Right" />
+                                            </DockPanel>
+                                            <Slider Minimum="{Binding NvidiaCoreOffsetLo}" Maximum="{Binding NvidiaCoreOffsetHi}" Value="{Binding NvidiaCoreOffsetMHz}" TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,0,0,10" />
+
+                                            <DockPanel Margin="0,0,0,2">
+                                                <TextBlock Text="VRAM Clock Offset (MHz)" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                                                <TextBlock Text="{Binding NvidiaVramOffsetMHz, StringFormat={}{0:+#;-#;0} MHz}" FontSize="11.5" FontWeight="SemiBold" Foreground="#9E7CF0" HorizontalAlignment="Right" />
+                                            </DockPanel>
+                                            <Slider Minimum="{Binding NvidiaVramOffsetLo}" Maximum="{Binding NvidiaVramOffsetHi}" Value="{Binding NvidiaVramOffsetMHz}" TickFrequency="10" IsSnapToTickEnabled="True" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="2">
+                                            <DockPanel Margin="0,0,0,2">
+                                                <TextBlock Text="Power Limit (%)" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                                                <TextBlock Text="{Binding NvidiaPowerLimitPct, StringFormat={}{0}%}" FontSize="11.5" FontWeight="SemiBold" Foreground="#43C481" HorizontalAlignment="Right" />
+                                            </DockPanel>
+                                            <Slider Minimum="{Binding NvidiaPowerLimitLo}" Maximum="{Binding NvidiaPowerLimitHi}" Value="{Binding NvidiaPowerLimitPct}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,10" />
+
+                                            <DockPanel Margin="0,0,0,2">
+                                                <TextBlock Text="Anti-Downclock Min Lock (RTX 2000–5000)" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                                                <TextBlock Text="{Binding NvidiaMinLockLabel}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" HorizontalAlignment="Right" />
+                                            </DockPanel>
+                                            <Slider Minimum="0" Maximum="{Binding NvidiaMinLockHi}" Value="{Binding NvidiaMinClockLockMHz}" IsEnabled="{Binding NvidiaSupportsLockedClocks}" TickFrequency="50" IsSnapToTickEnabled="True" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Border Background="#12161E" BorderBrush="#262B37" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="52" />
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox Grid.Column="0" Content="🔒 Ventola Fissa Sicura (min 40%):" IsChecked="{Binding NvidiaFixedFanEnabled}" VerticalAlignment="Center" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,12,0" />
+                                            <Slider Grid.Column="1" Minimum="40" Maximum="100" Value="{Binding NvidiaFixedFanPct}" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" Text="{Binding NvidiaFixedFanPct, StringFormat={}{0}%}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Border>
+
+                                    <TextBlock Text="{Binding NvidiaStatusText}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                    <WrapPanel>
+                                        <Button Content="{Binding Loc[NvApplyLive]}" Style="{StaticResource PrimaryButton}" Click="ApplyNvidiaLive_Click" Margin="0,0,8,4" />
+                                        <Button Content="{Binding Loc[NvResetStock]}" Style="{StaticResource SecondaryButton}" Click="ResetNvidiaStock_Click" Margin="0,0,8,4" />
+                                        <Button Content="{Binding Loc[NvPresetSafe]}" Style="{StaticResource SecondaryButton}" Click="LoadNvidiaSafePreset_Click" Margin="0,0,0,4" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
 
                     <!-- SUPPORTED AMD RX 6000 / 7000 / 9000 WORKSPACE -->
                     <ScrollViewer Visibility="{Binding IsRadeonGpuSupported, Converter={StaticResource BoolToVis}}" VerticalScrollBarVisibility="Auto">

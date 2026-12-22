@@ -30,6 +30,7 @@ public sealed class AppSettings
     public bool Am5McrEnabled { get; set; } = true;
     public bool Am5PdmEnabled { get; set; } = true;
     public bool IsEasyMode { get; set; } = true;
+    public string UiLanguage { get; set; } = "it";
     public Models.HudOverlaySettings HudSettings { get; set; } = new();
     public List<Models.AppProfileRule> CustomAppRules { get; set; } = new();
 
@@ -46,6 +47,11 @@ public sealed class AppSettings
     public Models.RadeonTuningProfile? SavedRadeonProfile { get; set; }
     public string SavedRadeonGpuName { get; set; } = string.Empty;
     public DateTime? LastRadeonProfileSavedUtc { get; set; }
+
+    // Persisted NVIDIA GeForce Lab settings (GTX 1000 -> RTX 5000; reset ONLY on system/driver crash or manual Stock reset)
+    public Models.NvidiaTuningProfile? SavedNvidiaProfile { get; set; }
+    public string SavedNvidiaGpuName { get; set; } = string.Empty;
+    public DateTime? LastNvidiaProfileSavedUtc { get; set; }
 }
 
 /// <summary>

@@ -9,7 +9,59 @@
  *   GET  /watchdog/feed       — ONE SINGLE PERMANENT LINK summarizing ALL bugs, crashes, slow ticks & hardware health!
  *                               Default: clean Markdown ready to paste/feed into AI (?format=json for raw JSON, ?version=5.1.14, ?severity=ERROR)
  *   POST /diag & GET /diag    — Legacy per-ticket diagnostic route (kept for backwards compatibility)
+ * Optional Security Secret (recommended):
+ *   Set Cloudflare Worker Secret `ADMIN_READ_TOKEN` (Settings -> Variables & Secrets -> Secret).
+ *   When set, `GET /watchdog/feed` and `GET /diag` require either:
+ *     - Header: `Authorization: Bearer <YOUR_SECRET>`
+ *     - Query : `?token=<YOUR_SECRET>`
+ *   Anonymous client POST routes (`/submit`, `/watchdog/ingest`, `/priors`) stay open with rate limiting.
  */
+
+// Per-isolate sliding-window rate limiter (anti-spam guard on POST endpoints)
+const _ipBuckets = new Map();
+function isRateLimited(request, limitPerMin = 60) {
+  const ip = request.headers.get("CF-Connecting-IP") || "anon";
+  const now = Date.now();
+  let bucket = _ipBuckets.get(ip);
+  if (!bucket || now - bucket.winStart > 60_000) {
+    bucket = { winStart: now, count: 0 };
+  }
+  bucket.count++;
+  _ipBuckets.set(ip, bucket);
+  if (_ipBuckets.size > 2000) {
+    for (const [k, v] of _ipBuckets) {
+      if (now - v.winStart > 60_000) _ipBuckets.delete(k);
+    }
+  }
+  return bucket.count > limitPerMin;
+}
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+function checkAdminReadAuth(request, url, env, cors) {
+  const expected = env?.ADMIN_READ_TOKEN;
+  if (!expected) return null; // Backwards-compatible until user sets Cloudflare Secret ADMIN_READ_TOKEN
+  const authHeader = request.headers.get("Authorization") || "";
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const queryTok = (url.searchParams.get("token") || "").trim();
+  const provided = bearer || queryTok;
+  if (!provided || !timingSafeEqualStr(provided, String(expected))) {
+    return new Response(JSON.stringify({ error: "Unauthorized: valid ADMIN_READ_TOKEN required" }), {
+      status: 401,
+      headers: { ...cors, "WWW-Authenticate": "Bearer" }
+    });
+  }
+  return null;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -20,16 +72,26 @@ export default {
         headers: {
           ...cors,
           "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type"
+          "Access-Control-Allow-Headers": "Content-Type,Authorization"
         }
       });
+    }
+
+    if (request.method === "POST" && isRateLimited(request, 60)) {
+      return new Response(JSON.stringify({ error: "Rate limit exceeded, retry later" }), { status: 429, headers: cors });
     }
 
     // -------------------------------------------------------------------------
     // 1. CLOUD FLEET ML PRIORS (POST /submit, GET /priors)
     // -------------------------------------------------------------------------
     if (request.method === "POST" && url.pathname === "/submit") {
-      const data = await request.json();
+      const rawSubmit = await request.text();
+      if (!rawSubmit || rawSubmit.length > 32768) {
+        return new Response(JSON.stringify({ error: "Payload too large or empty" }), { status: 400, headers: cors });
+      }
+      let data;
+      try { data = JSON.parse(rawSubmit); }
+      catch { return new Response(JSON.stringify({ error: "Invalid JSON" }), { status: 400, headers: cors }); }
       if (!data?.CpuModel || typeof data.PhysicalCores !== "number") {
         return new Response(JSON.stringify({ error: "Invalid anonymous payload" }), { status: 400, headers: cors });
       }
@@ -95,7 +157,9 @@ export default {
         return new Response(JSON.stringify({ error: "Payload too large or empty" }), { status: 400, headers: cors });
       }
 
-      const report = JSON.parse(rawText);
+      let report;
+      try { report = JSON.parse(rawText); }
+      catch { return new Response(JSON.stringify({ error: "Invalid JSON" }), { status: 400, headers: cors }); }
       const nowIso = new Date().toISOString();
       const index = await env.RYZEN_FLEET.get("watchdog:index", "json") || {
         updatedAtUtc: nowIso,
@@ -222,6 +286,8 @@ export default {
     }
 
     if (request.method === "GET" && url.pathname === "/watchdog/feed") {
+      const authErr = checkAdminReadAuth(request, url, env, cors);
+      if (authErr) return authErr;
       const format = (url.searchParams.get("format") || "md").toLowerCase();
       const filterVer = (url.searchParams.get("version") || "").trim();
       const filterSev = (url.searchParams.get("severity") || "").trim().toUpperCase();
@@ -303,13 +369,17 @@ export default {
       if (!rawText || rawText.length > 150000) {
         return new Response(JSON.stringify({ error: "Payload too large or empty" }), { status: 400, headers: cors });
       }
-      const diag = JSON.parse(rawText);
+      let diag;
+      try { diag = JSON.parse(rawText); }
+      catch { return new Response(JSON.stringify({ error: "Invalid JSON" }), { status: 400, headers: cors }); }
       const id = (diag?.TicketId || `RT-${crypto.randomUUID().slice(0, 6).toUpperCase()}`).replace(/[^A-Z0-9-]/gi, "");
       await env.RYZEN_FLEET.put(`diag:${id}`, JSON.stringify(diag), { expirationTtl: 60 * 60 * 24 * 30 });
       return new Response(JSON.stringify({ ok: true, ticketId: id }), { headers: cors });
     }
 
     if (request.method === "GET" && url.pathname === "/diag") {
+      const authErr = checkAdminReadAuth(request, url, env, cors);
+      if (authErr) return authErr;
       const id = (url.searchParams.get("id") || "").replace(/[^A-Z0-9-]/gi, "");
       if (id) {
         const report = await env.RYZEN_FLEET.get(`diag:${id}`, "json");

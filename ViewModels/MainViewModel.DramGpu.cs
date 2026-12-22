@@ -733,6 +733,7 @@ public sealed partial class MainViewModel
         AppendLog($"[DRAM OC Lab] Caricati {DramPresets.Count} preset {(Capabilities.IsDdr5Platform ? "DDR5 (AM5 • VDIMM ≤ 1.40V)" : "DDR4 (AM4 • VDIMM ≤ 1.42V)")}.");
         if (DramStick.IsDetected) AppendLog($"[DRAM SPD] {DramStick.Summary}");
         AppendLog($"[Radeon GPU Lab] {RadeonGpu.CompatibilityNotice}");
+        InitializeNvidiaCompareAndLoc();
     }
 
     public void DetectPhysicalRamStickAndRecommendPreset(bool autoSelectPreset = true)
@@ -1312,6 +1313,7 @@ public sealed partial class MainViewModel
         {
             RadeonTelemetry = _radeonBridge.ReadLiveTelemetry();
         }
+        TickNvidiaTelemetry();
 
         // Universal Background Game Crash Guard (polls every 4 ticks when no controlled stress test is running)
         if (GameCrashGuardEnabled && _radeonTickCounter % 4 == 0 && !IsRadeonTestRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning)
@@ -1396,5 +1398,6 @@ public sealed partial class MainViewModel
         _radeonTestCts?.Cancel();
         _radeonTestCts?.Dispose();
         _radeonBridge?.Dispose();
+        DisposeNvidiaBridge();
     }
 }

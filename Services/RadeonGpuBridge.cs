@@ -108,6 +108,9 @@ public sealed class RadeonGpuBridge : IDisposable
     private const int SensorAsicPower = 28;       // ADL_PMLOG_ASIC_POWER
     private const int SensorBoardPower = 32;      // ADL_PMLOG_BOARD_POWER (RDNA 2/3/4 TBP)
 
+    private readonly object _adlLock = new();
+    private volatile bool _disposed;
+
     public RadeonGpuInfo DetectedGpu { get; private set; }
 
     public RadeonGpuBridge()
@@ -349,7 +352,7 @@ public sealed class RadeonGpuBridge : IDisposable
 
     public RadeonGpuLiveTelemetry ReadLiveTelemetry()
     {
-        if (!DetectedGpu.Safety.IsSupported)
+        if (_disposed || !DetectedGpu.Safety.IsSupported)
         {
             return new RadeonGpuLiveTelemetry
             {
@@ -360,6 +363,15 @@ public sealed class RadeonGpuBridge : IDisposable
             };
         }
 
+        lock (_adlLock)
+        {
+            if (_disposed) return new RadeonGpuLiveTelemetry { IsLiveData = false, SourceLabel = "Closed" };
+            return ReadLiveTelemetryLocked();
+        }
+    }
+
+    private RadeonGpuLiveTelemetry ReadLiveTelemetryLocked()
+    {
         // PRIMARY TELEMETRY ENGINE (v5.1.5): AMD ADLX GetCurrentGPUMetrics (reads real TBP/GPUPower W, Voltage mV, Fan RPM, VRAM MHz & MB!)
         var adlxTel = _adlx?.ReadLiveGpuMetrics(LastDriverReadback.ZeroRpmEnabled);
         if (adlxTel != null && adlxTel.IsLiveData)
@@ -902,16 +914,19 @@ public sealed class RadeonGpuBridge : IDisposable
 
     public void Dispose()
     {
-        try { _adlx?.Dispose(); } catch { }
-        _adlx = null;
-        if (_adlContext != IntPtr.Zero && _adlDestroy != null)
+        lock (_adlLock)
         {
-            try { _adlDestroy(_adlContext); } catch { }
-            _adlContext = IntPtr.Zero;
-        }
-        if (_adlLib != IntPtr.Zero)
-        {
-            try { NativeLibrary.Free(_adlLib); } catch { }
+            if (_disposed) return;
+            _disposed = true;
+            try { _adlx?.Dispose(); } catch { }
+            _adlx = null;
+            if (_adlContext != IntPtr.Zero && _adlDestroy != null)
+            {
+                try { _adlDestroy(_adlContext); } catch { }
+                _adlContext = IntPtr.Zero;
+            }
+            // Do NOT call NativeLibrary.Free(_adlLib) on atiadlxx.dll during process teardown
+            // (prevents ucrtbase.dll 0xc0000409 if AMD ADL worker threads are still unwinding).
             _adlLib = IntPtr.Zero;
         }
     }

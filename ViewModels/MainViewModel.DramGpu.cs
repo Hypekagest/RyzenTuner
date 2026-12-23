@@ -1527,6 +1527,33 @@ public sealed partial class MainViewModel
         RaiseFanCurvePropsChanged();
     }
 
+    private void ApplyPrePolledGpuAndCrashGuard(
+        RadeonGpuLiveTelemetry? polledRadeon,
+        NvidiaGpuLiveTelemetry? polledNvidia,
+        CrashGuardHealEvent? gpuHeal,
+        int? failingCoreIdx)
+    {
+        _radeonTickCounter++;
+        if (polledRadeon != null) RadeonTelemetry = polledRadeon;
+        if (polledNvidia != null) NvidiaTelemetry = polledNvidia;
+
+        if (gpuHeal?.HealedGpu == true && gpuHeal.HealedGpuProfile != null)
+        {
+            ResetRadeonProfileAfterSystemOrDriverCrash("Crash driver GPU (TDR 4101) in gioco");
+            OnPropertyChanged(nameof(RadeonMlSamples));
+            OnPropertyChanged(nameof(RadeonLearnedLimitsSummary));
+            GameCrashGuardStatus = gpuHeal.Summary + " • Impostazioni GPU salvate resettate a default.";
+            LastSmuActionBanner = GameCrashGuardStatus;
+            AppendLog(GameCrashGuardStatus);
+            _watchdog.RecordIssue("ERROR", "GPU_TDR", "GPU_TDR:4101_RESET_DEFAULT", $"{RadeonGpu.AdapterName}: {GameCrashGuardStatus}", minIntervalSeconds: 30);
+        }
+
+        if (failingCoreIdx.HasValue)
+        {
+            HandleCrashGuardWheaCore(failingCoreIdx.Value);
+        }
+    }
+
     private void TickRadeonTelemetry()
     {
         _radeonTickCounter++;
@@ -1558,57 +1585,64 @@ public sealed partial class MainViewModel
             int? failingCoreIdx = _crashGuard.PollNewCpuWheaCore(_wheaService, Topology);
             if (failingCoreIdx.HasValue)
             {
-                string coreTag = failingCoreIdx.Value >= 0 ? $"CORE_{failingCoreIdx.Value}" : "UNMAPPED_BUS_OR_OC";
-                _watchdog.RecordIssue("ERROR", "CPU_WHEA", $"CPU_WHEA:{coreTag}", $"WHEA detected ({coreTag}, mode={ActiveMode}) on {Safety.Codename}", minIntervalSeconds: 30);
+                HandleCrashGuardWheaCore(failingCoreIdx.Value);
+            }
+        }
+    }
 
-                if (ActiveMode == OperatingMode.ManualAllCoreOc && Safety.SupportsManualAllCoreOc)
+    private void HandleCrashGuardWheaCore(int failingCoreIdx)
+    {
+        string coreTag = failingCoreIdx >= 0 ? $"CORE_{failingCoreIdx}" : "UNMAPPED_BUS_OR_OC";
+        _watchdog.RecordIssue("ERROR", "CPU_WHEA", $"CPU_WHEA:{coreTag}", $"WHEA detected ({coreTag}, mode={ActiveMode}) on {Safety.Codename}", minIntervalSeconds: 30);
+
+        if (ActiveMode == OperatingMode.ManualAllCoreOc && Safety.SupportsManualAllCoreOc)
+        {
+            int oldFreq = ActiveManualFreqMHz;
+            double oldVolt = ActiveManualVoltageV;
+            ActiveManualFreqMHz = Safety.ClampFrequencyMHz(oldFreq - 25);
+            ActiveManualVoltageV = Safety.ClampVoltage(oldVolt + 0.015);
+            SaveCurrentProfile();
+            HealProfilesTableAfterCrash(isManualFreqCrash: true, crashedFreqMHz: oldFreq, isIdleCoCrash: false);
+            if (_smuBridge.LiveSmuWriteReady)
+            {
+                _smuBridge.ApplySafeAllCoreOc(ActiveManualFreqMHz, ActiveManualVoltageV);
+            }
+            string msg = $"🛡 Game Crash Guard: WHEA durante Manual OC! Auto-stabilizzato {oldFreq} → {ActiveManualFreqMHz} MHz ({ActiveManualVoltageV:F3}V).";
+            GameCrashGuardStatus = msg;
+            LastSmuActionBanner = msg;
+            AppendLog(msg);
+        }
+        else if (failingCoreIdx >= 0)
+        {
+            var targetCore = Cores.FirstOrDefault(c => c.CoreIndex == failingCoreIdx);
+            if (targetCore != null && targetCore.CurveOptimizerOffset < 0)
+            {
+                int oldCo = targetCore.CurveOptimizerOffset;
+                int newCo = GameCrashGuardService.HealCpuCoreCoAfterWhea(oldCo, Safety);
+                if (newCo != oldCo)
                 {
-                    int oldFreq = ActiveManualFreqMHz;
-                    double oldVolt = ActiveManualVoltageV;
-                    ActiveManualFreqMHz = Safety.ClampFrequencyMHz(oldFreq - 25);
-                    ActiveManualVoltageV = Safety.ClampVoltage(oldVolt + 0.015);
+                    targetCore.CurveOptimizerOffset = newCo;
+                    targetCore.RecommendedCoOffset = newCo;
+                    if (SelectedProfile != null) SelectedProfile.PerCoreCoOffsets[targetCore.CoreIndex] = newCo;
                     SaveCurrentProfile();
-                    HealProfilesTableAfterCrash(isManualFreqCrash: true, crashedFreqMHz: oldFreq, isIdleCoCrash: false);
+                    _mlEngine.ObserveCoreTest(Topology, targetCore.CoreIndex, oldCo, (int)Math.Round(targetCore.CurrentClockMHz), Safety.DefaultAllCoreVoltageV, false, true);
+                    HealProfilesTableAfterCrash(isManualFreqCrash: false, crashedFreqMHz: 0, isIdleCoCrash: false, specificWheaCoreIndex: targetCore.CoreIndex);
                     if (_smuBridge.LiveSmuWriteReady)
                     {
-                        _smuBridge.ApplySafeAllCoreOc(ActiveManualFreqMHz, ActiveManualVoltageV);
+                        _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [targetCore.CoreIndex] = newCo });
                     }
-                    string msg = $"🛡 Game Crash Guard: WHEA durante Manual OC! Auto-stabilizzato {oldFreq} → {ActiveManualFreqMHz} MHz ({ActiveManualVoltageV:F3}V).";
+                    string msg = $"🛡 Game Crash Guard: WHEA su Core #{targetCore.CoreIndex}! CO auto-stabilizzato {oldCo} → {newCo} (+4) e RyzenPilot AI aggiornata.";
                     GameCrashGuardStatus = msg;
                     LastSmuActionBanner = msg;
                     AppendLog(msg);
                 }
-                else if (failingCoreIdx.Value >= 0)
-                {
-                    var targetCore = Cores.FirstOrDefault(c => c.CoreIndex == failingCoreIdx.Value);
-                    if (targetCore != null && targetCore.CurveOptimizerOffset < 0)
-                    {
-                        int oldCo = targetCore.CurveOptimizerOffset;
-                        int newCo = GameCrashGuardService.HealCpuCoreCoAfterWhea(oldCo, Safety);
-                        if (newCo != oldCo)
-                        {
-                            targetCore.CurveOptimizerOffset = newCo;
-                            targetCore.RecommendedCoOffset = newCo;
-                            _mlEngine.ObserveCoreTest(Topology, targetCore.CoreIndex, oldCo, (int)Math.Round(targetCore.CurrentClockMHz), Safety.DefaultAllCoreVoltageV, false, true);
-                            HealProfilesTableAfterCrash(isManualFreqCrash: false, crashedFreqMHz: 0, isIdleCoCrash: false, specificWheaCoreIndex: targetCore.CoreIndex);
-                            if (_smuBridge.LiveSmuWriteReady)
-                            {
-                                _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [targetCore.CoreIndex] = newCo });
-                            }
-                            string msg = $"🛡 Game Crash Guard: WHEA su Core #{targetCore.CoreIndex}! CO auto-stabilizzato {oldCo} → {newCo} (+4) e RyzenPilot AI aggiornata.";
-                            GameCrashGuardStatus = msg;
-                            LastSmuActionBanner = msg;
-                            AppendLog(msg);
-                        }
-                    }
-                }
-                else
-                {
-                    string msg = "🛡 Game Crash Guard: rilevato errore WHEA di sistema (PCIe/Bus/Memoria, nessun core specifico) — Core #0 preservato.";
-                    GameCrashGuardStatus = msg;
-                    AppendLog(msg);
-                }
             }
+        }
+        else
+        {
+            string msg = "🛡 Game Crash Guard: rilevato errore WHEA di sistema (PCIe/Bus/Memoria, nessun core specifico) — Core #0 preservato.";
+            GameCrashGuardStatus = msg;
+            AppendLog(msg);
         }
     }
 

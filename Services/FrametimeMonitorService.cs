@@ -761,29 +761,38 @@ public sealed class FrametimeMonitorService : IDisposable
             _traceHandle = InvalidProcessTraceHandle;
         }
 
+        bool etwExited = true;
         try
         {
-            _etwThread?.Join(400);
+            if (_etwThread != null && _etwThread.IsAlive)
+            {
+                etwExited = _etwThread.Join(1500);
+            }
         }
-        catch { }
+        catch { etwExited = false; }
         _etwThread = null;
 
-        if (_logfilePtr != IntPtr.Zero)
+        // CRITICAL: Only free unmanaged ETW buffers & unpin _eventCallback if ProcessTrace actually exited!
+        // Freeing _logfilePtr / _eventCallback while advapi32!ProcessTrace is still running causes 0xc0000409 / AV!
+        if (etwExited)
         {
-            Marshal.FreeHGlobal(_logfilePtr);
-            _logfilePtr = IntPtr.Zero;
+            if (_logfilePtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_logfilePtr);
+                _logfilePtr = IntPtr.Zero;
+            }
+            if (_loggerNamePtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_loggerNamePtr);
+                _loggerNamePtr = IntPtr.Zero;
+            }
+            if (_flushPropsPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_flushPropsPtr);
+                _flushPropsPtr = IntPtr.Zero;
+            }
+            _eventCallback = null;
         }
-        if (_loggerNamePtr != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_loggerNamePtr);
-            _loggerNamePtr = IntPtr.Zero;
-        }
-        if (_flushPropsPtr != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_flushPropsPtr);
-            _flushPropsPtr = IntPtr.Zero;
-        }
-        _eventCallback = null;
     }
 
     public void FlushRealtimeBuffers()

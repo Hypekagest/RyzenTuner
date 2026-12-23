@@ -699,10 +699,22 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             SelectedProfile.ManualAllCoreFreqMHz = Safety.DefaultAllCoreFreqMHz;
             SelectedProfile.ManualVoltageV = Safety.DefaultAllCoreVoltageV;
+            if (SelectedProfile.Mode == OperatingMode.HybridOcDynamic || SelectedProfile.Mode == OperatingMode.ManualAllCoreOc)
+            {
+                SelectedProfile.Mode = OperatingMode.Pbo2CurveOptimizer;
+            }
+            if (SelectedProfile.PptWatts > Safety.DefaultPptW) SelectedProfile.PptWatts = Safety.DefaultPptW;
+            if (SelectedProfile.TdcAmps > Safety.DefaultTdcA) SelectedProfile.TdcAmps = Safety.DefaultTdcA;
+            if (SelectedProfile.EdcAmps > Safety.DefaultEdcA) SelectedProfile.EdcAmps = Safety.DefaultEdcA;
             OnPropertyChanged(nameof(ActiveManualFreqMHz));
             OnPropertyChanged(nameof(ActiveManualVoltageV));
+            OnPropertyChanged(nameof(ActivePpt));
+            OnPropertyChanged(nameof(ActiveTdc));
+            OnPropertyChanged(nameof(ActiveEdc));
+            OnPropertyChanged(nameof(ActiveMode));
             OnPropertyChanged(nameof(HybridP2DisplayTitle));
             OnPropertyChanged(nameof(HybridP2DisplaySub));
+            SaveCurrentProfile();
         }
         _hybridP2EnterLoad = 70;
         _hybridP1ReturnLoad = 45;
@@ -858,7 +870,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             bool pollHybridWhea = HybridOcEnabled && (++_hybridWheaPollCounter % 2 == 0);
             DateTime wheaSince = _lastHybridWheaCheckUtc;
+            int nextGpuTick = _radeonTickCounter + 1;
+            bool pollRadeon = _radeonBridge != null && IsRadeonGpuSupported &&
+                              (IsRadeonGpuView || IsEasyMode || IsFpsAdvisorView || GamingOverlayEnabled || nextGpuTick % 5 == 0);
+            bool pollNvidia = _nvidiaBridge != null && IsNvidiaGpuDetected &&
+                              (IsRadeonGpuView || IsFpsAdvisorView || IsEasyMode || GamingOverlayEnabled || nextGpuTick % 3 == 0);
+            bool pollCrashGuard = GameCrashGuardEnabled && nextGpuTick % 4 == 0 &&
+                                  !IsRadeonTestRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+            var radeonProfSnap = RadeonProfile;
+            double lastHotspotSnap = RadeonTelemetry.HotspotTempC;
 
+            // Poll ALL blocking native drivers (CPU perf, SMU pipe, ADLX/ADL2, NVML, Windows EventLog WHEA/TDR)
+            // OFF the WPF UI thread so a driver or EventLog hiccup can NEVER freeze the UI!
             var polled = await Task.Run(() =>
             {
                 var cpu = _telemetryService.SamplePerLogicalProcessor();
@@ -870,11 +893,37 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     var list = _wheaService.QueryRecentWheaEvents(Topology, wheaSince.AddSeconds(-1), 5);
                     newWhea = list.Count;
                 }
-                return (cpu, sensors, mem, newWhea);
+
+                RadeonGpuLiveTelemetry? radeonTel = pollRadeon ? _radeonBridge!.ReadLiveTelemetry() : null;
+                NvidiaGpuLiveTelemetry? nvidiaTel = pollNvidia ? _nvidiaBridge!.ReadLiveTelemetry() : null;
+                CrashGuardHealEvent? gpuHeal = null;
+                int? failingWheaCore = null;
+                if (pollCrashGuard)
+                {
+                    if (_radeonBridge != null && _radeonMlEngine != null && IsRadeonGpuSupported)
+                    {
+                        double hotC = radeonTel?.HotspotTempC ?? lastHotspotSnap;
+                        gpuHeal = _crashGuard.PollGpuTdrAndHeal(_radeonBridge, _radeonMlEngine, radeonProfSnap, hotC);
+                    }
+                    failingWheaCore = _crashGuard.PollNewCpuWheaCore(_wheaService, Topology);
+                }
+
+                return (cpu, sensors, mem, newWhea, radeonTel, nvidiaTel, gpuHeal, failingWheaCore);
             });
 
             if (pollHybridWhea) _lastHybridWheaCheckUtc = DateTime.UtcNow;
-            ApplySampledTelemetry(polled.cpu.CurrentMHz, polled.cpu.MaxMHz, polled.cpu.LoadPercent, polled.sensors, polled.mem, polled.newWhea);
+            ApplySampledTelemetry(
+                polled.cpu.CurrentMHz,
+                polled.cpu.MaxMHz,
+                polled.cpu.LoadPercent,
+                polled.sensors,
+                polled.mem,
+                polled.newWhea,
+                prePolledGpu: true,
+                polledRadeon: polled.radeonTel,
+                polledNvidia: polled.nvidiaTel,
+                polledGpuHeal: polled.gpuHeal,
+                polledWheaCore: polled.failingWheaCore);
         }
         catch { }
         finally
@@ -897,7 +946,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         double[] loads,
         LiveHardwareSensors sensors,
         SystemMemorySnapshot mem,
-        int newHybridWheaCount)
+        int newHybridWheaCount,
+        bool prePolledGpu = false,
+        RadeonGpuLiveTelemetry? polledRadeon = null,
+        NvidiaGpuLiveTelemetry? polledNvidia = null,
+        CrashGuardHealEvent? polledGpuHeal = null,
+        int? polledWheaCore = null)
     {
         var tickSw = Stopwatch.StartNew();
         double sumMhz = 0;
@@ -1032,7 +1086,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         RamUsageText = $"{mem.UsedRamGB:F1} / {mem.TotalRamGB:F1} GB ({mem.MemoryLoadPercent}%)";
         UptimeText = $"Uptime {(int)mem.Uptime.TotalHours}h {mem.Uptime.Minutes:D2}m";
 
-        TickRadeonTelemetry();
+        if (prePolledGpu)
+        {
+            ApplyPrePolledGpuAndCrashGuard(polledRadeon, polledNvidia, polledGpuHeal, polledWheaCore);
+        }
+        else
+        {
+            TickRadeonTelemetry();
+        }
         TickEnthusiastTelemetry(sensors);
 
         tickSw.Stop();

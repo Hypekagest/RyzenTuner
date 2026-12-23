@@ -954,7 +954,9 @@ namespace RyzenTuner.SmuHost
                     if (topoObj != null)
                     {
                         Type tt = topoObj.GetType();
+                        FieldInfo fCores = tt.GetField("cores");
                         FieldInfo fPhys = tt.GetField("physicalCores");
+                        FieldInfo fTpc = tt.GetField("threadsPerCore");
                         FieldInfo fCcds = tt.GetField("ccdsPresent");
                         FieldInfo fCcdEn = tt.GetField("ccdEnableMap");
                         FieldInfo fCcdDis = tt.GetField("ccdDisableMap");
@@ -962,7 +964,20 @@ namespace RyzenTuner.SmuHost
                         FieldInfo fCcxs = tt.GetField("ccxs");
                         FieldInfo fCoreDis = tt.GetField("coreDisableMap");
 
-                        if (fPhys != null && fPhys.GetValue(topoObj) is uint) expectedCores = (int)(uint)fPhys.GetValue(topoObj);
+                        uint threadsPerCore = (fTpc != null && fTpc.GetValue(topoObj) is uint && (uint)fTpc.GetValue(topoObj) > 0u)
+                            ? (uint)fTpc.GetValue(topoObj)
+                            : 2u;
+                        int osEnabledCores = Math.Max(1, Environment.ProcessorCount / (int)threadsPerCore);
+                        int topoEnabledCores = (fCores != null && fCores.GetValue(topoObj) is uint) ? (int)(uint)fCores.GetValue(topoObj) : 0;
+                        int topoDieCores = (fPhys != null && fPhys.GetValue(topoObj) is uint) ? (int)(uint)fPhys.GetValue(topoObj) : 0;
+
+                        // CRITICAL: On 6-core (5600/7600X/9600X) & 12-core (5900X/7900X/9900X) Ryzen CPUs,
+                        // ZenStates topology.physicalCores reports the raw die capacity (8 or 16), NOT the enabled core count (6 or 12)!
+                        // Always prefer topology.cores / OS enabled physical core count!
+                        if (topoEnabledCores > 0 && topoEnabledCores <= osEnabledCores) expectedCores = topoEnabledCores;
+                        else if (osEnabledCores > 0) expectedCores = osEnabledCores;
+                        else expectedCores = topoDieCores;
+
                         if (fCcds != null && fCcds.GetValue(topoObj) is uint && (uint)fCcds.GetValue(topoObj) > 0u) ccdsPresent = (uint)fCcds.GetValue(topoObj);
                         if (fCcdEn != null && fCcdEn.GetValue(topoObj) is uint) ccdEnableMap = (uint)fCcdEn.GetValue(topoObj);
                         if (fCcdDis != null && fCcdDis.GetValue(topoObj) is uint) ccdDisableMap = (uint)fCcdDis.GetValue(topoObj);
@@ -1070,7 +1085,7 @@ namespace RyzenTuner.SmuHost
                         }
                     }
 
-                    if (probedSlots.Count == expectedCores)
+                    if (probedSlots.Count > 0 && (probedSlots.Count == expectedCores || (probedSlots.Count < 8 && expectedCores == 8 && cdisHex != "none")))
                     {
                         _activeCoreSlots = probedSlots;
                         _coreMapDiag = FormatCoreMapDiag("PROBE", _activeCoreSlots, cdisHex);
@@ -1109,7 +1124,7 @@ namespace RyzenTuner.SmuHost
                         if (fuseSlots.Count >= expectedCores) break;
                     }
 
-                    if (fuseSlots.Count == expectedCores)
+                    if (fuseSlots.Count > 0 && (fuseSlots.Count == expectedCores || cdisHex != "none"))
                     {
                         _activeCoreSlots = fuseSlots;
                         _coreMapDiag = FormatCoreMapDiag("FUSE", _activeCoreSlots, cdisHex);

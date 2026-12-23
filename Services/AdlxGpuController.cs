@@ -674,11 +674,11 @@ public sealed class AdlxGpuController : IDisposable
             try { _terminate(); } catch { }
             _terminate = null;
         }
-        if (_dll != IntPtr.Zero)
-        {
-            try { NativeLibrary.Free(_dll); } catch { }
-            _dll = IntPtr.Zero;
-        }
+        // NOTE: Intentionally do NOT call NativeLibrary.Free(_dll) on amdadlx64.dll!
+        // AMD ADLX spawns internal C++ runtime threads/callbacks; unloading the DLL during
+        // process teardown can trigger ucrtbase.dll 0xc0000409 (__fastfail). Letting Windows
+        // release the loaded module cleanly at process exit prevents native shutdown crashes.
+        _dll = IntPtr.Zero;
     }
 
     public void Dispose()

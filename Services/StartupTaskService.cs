@@ -57,6 +57,33 @@ public sealed class StartupTaskService
         return (false, $"Impossibile registrare l'avvio automatico: {detail}");
     }
 
+    /// <summary>
+    /// Checks if an existing RyzenTuner_AutoApply scheduled task still points to an outdated executable path
+    /// (e.g. an old Release_v5.1.10 folder) and automatically updates it to the currently running executable.
+    /// </summary>
+    public bool RefreshTaskPathIfStale(string currentExePath)
+    {
+        if (string.IsNullOrWhiteSpace(currentExePath) || !File.Exists(currentExePath)) return false;
+        try
+        {
+            string canonical = Path.GetFullPath(currentExePath.Trim());
+            var (exitCode, output) = RunSchtasks($"/Query /TN \"{TaskName}\" /FO LIST /V");
+            if (exitCode != 0 || string.IsNullOrWhiteSpace(output)) return false;
+
+            if (output.Contains(canonical, StringComparison.OrdinalIgnoreCase))
+            {
+                return false; // Already pointing to current executable
+            }
+
+            var res = EnableStartupTask(canonical);
+            return res.Success;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public (bool Success, string Message) DisableStartupTask()
     {
         var (exitCode, output) = RunSchtasks($"/Delete /TN \"{TaskName}\" /F");

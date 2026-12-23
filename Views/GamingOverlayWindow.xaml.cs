@@ -29,6 +29,29 @@ public partial class GamingOverlayWindow : Window
 
     private HudOverlaySettings _settings = new();
     private readonly DispatcherTimer _topmostWatchdog;
+    private double _lastOverlayWidth;
+    private double _lastOverlayHeight;
+    private static readonly Dictionary<string, SolidColorBrush> FrozenBrushCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static SolidColorBrush GetFrozenBrush(string? hex, Color fallback)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) hex = $"#{fallback.R:X2}{fallback.G:X2}{fallback.B:X2}";
+        if (FrozenBrushCache.TryGetValue(hex, out var cached)) return cached;
+        try
+        {
+            var c = (Color)ColorConverter.ConvertFromString(hex);
+            var br = new SolidColorBrush(c);
+            br.Freeze();
+            if (FrozenBrushCache.Count < 64) FrozenBrushCache[hex] = br;
+            return br;
+        }
+        catch
+        {
+            var br = new SolidColorBrush(fallback);
+            br.Freeze();
+            return br;
+        }
+    }
 
     [DllImport("user32.dll")]
     private static extern int GetWindowLong(IntPtr hwnd, int index);
@@ -45,11 +68,20 @@ public partial class GamingOverlayWindow : Window
         Owner = null; // Independent top-level z-order (never buried behind other apps when MainWindow is minimized!)
         SourceInitialized += (_, _) => { ApplyClickThroughAndTopmost(); RepositionOverlay(); };
         Loaded += (_, _) => { ApplyClickThroughAndTopmost(); RepositionOverlay(); };
-        SizeChanged += (_, _) => RepositionOverlay();
-        Deactivated += (_, _) => EnforceTopMost();
+        SizeChanged += (_, _) =>
+        {
+            if (Math.Abs(ActualWidth - _lastOverlayWidth) >= 8.0 || Math.Abs(ActualHeight - _lastOverlayHeight) >= 6.0)
+            {
+                _lastOverlayWidth = ActualWidth;
+                _lastOverlayHeight = ActualHeight;
+                RepositionOverlay();
+            }
+        };
+        Deactivated += (_, _) => EnforceTopMost(force: true);
 
-        _topmostWatchdog = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
-        _topmostWatchdog.Tick += (_, _) => EnforceTopMost();
+        // Gentle 3s topmost check (no SWP_SHOWWINDOW spam!) to avoid hammering Windows 11 DWM layered composition
+        _topmostWatchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _topmostWatchdog.Tick += (_, _) => EnforceTopMost(force: false);
         _topmostWatchdog.Start();
         Closed += (_, _) => _topmostWatchdog.Stop();
     }
@@ -67,15 +99,15 @@ public partial class GamingOverlayWindow : Window
         catch { }
     }
 
-    public void EnforceTopMost()
+    public void EnforceTopMost(bool force = false)
     {
         try
         {
             if (!IsVisible) return;
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero) return;
-            Topmost = true;
-            SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+            if (!force && (GetWindowLong(hwnd, GwlExStyle) & WsExTopMost) != 0) return;
+            SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
         }
         catch { }
     }
@@ -84,9 +116,11 @@ public partial class GamingOverlayWindow : Window
     {
         _settings = settings ?? new HudOverlaySettings();
 
-        // Background opacity (40..95%)
+        // Background opacity (40..95%) — frozen brush to avoid MIL churn
         byte alpha = (byte)Math.Clamp((int)Math.Round(_settings.OpacityPercent * 2.55), 100, 245);
-        RootHudBorder.Background = new SolidColorBrush(Color.FromArgb(alpha, 18, 20, 27));
+        var bgBrush = new SolidColorBrush(Color.FromArgb(alpha, 18, 20, 27));
+        bgBrush.Freeze();
+        RootHudBorder.Background = bgBrush;
 
         // Layout orientation (Horizontal strip vs Vertical Radeon Metrics card)
         MetricsHost.Orientation = _settings.IsVerticalLayout ? Orientation.Vertical : Orientation.Horizontal;
@@ -185,15 +219,9 @@ public partial class GamingOverlayWindow : Window
         PillGpuPower.Visibility = (_settings.ShowGpuPowerFan && snap.HasGpuData) ? Visibility.Visible : Visibility.Collapsed;
         PillFrametime.Visibility = (_settings.ShowFrametime && !string.IsNullOrEmpty(snap.FrametimeText) && snap.FrametimeText != "-") ? Visibility.Visible : Visibility.Collapsed;
 
-        try
-        {
-            TxtVdroop.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(snap.VdroopHex));
-            TxtLimiter.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(snap.LimiterHex));
-            TxtFrametime.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(snap.FrametimeHex));
-        }
-        catch { }
-
-        EnforceTopMost();
+        TxtVdroop.Foreground = GetFrozenBrush(snap.VdroopHex, Color.FromRgb(0x43, 0xC4, 0x81));
+        TxtLimiter.Foreground = GetFrozenBrush(snap.LimiterHex, Color.FromRgb(0x43, 0xC4, 0x81));
+        TxtFrametime.Foreground = GetFrozenBrush(snap.FrametimeHex, Color.FromRgb(0x56, 0xC2, 0xD6));
     }
 
     public void UpdateFps(string text, string hex)
@@ -202,10 +230,6 @@ public partial class GamingOverlayWindow : Window
         PillFrametime.Visibility = (_settings.ShowFrametime && !string.IsNullOrEmpty(text) && text != "-")
             ? Visibility.Visible
             : Visibility.Collapsed;
-        try
-        {
-            TxtFrametime.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        }
-        catch { }
+        TxtFrametime.Foreground = GetFrozenBrush(hex, Color.FromRgb(0x56, 0xC2, 0xD6));
     }
 }

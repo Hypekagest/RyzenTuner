@@ -23,9 +23,33 @@ public partial class MainWindow : Window
     private int _draggedFanPointIndex = -1;
     private double _savedAdvancedWidth = 1340;
     private double _savedAdvancedHeight = 880;
+    private HwndSource? _hwndSource;
+    private DateTime _lastSurfaceRefreshUtc = DateTime.MinValue;
+
+    private const int WmActivateApp = 0x001C;
+    private const int WmDisplayChange = 0x007E;
+    private const int WmPowerBroadcast = 0x0218;
+    private const int WmExitSizeMove = 0x0232;
+    private const int WmDwmCompositionChanged = 0x031E;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpFrameChanged = 0x0020;
+    private const uint RdwInvalidate = 0x0001;
+    private const uint RdwErase = 0x0004;
+    private const uint RdwAllChildren = 0x0080;
+    private const uint RdwUpdateNow = 0x0100;
+    private const uint RdwFrame = 0x0400;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 
     public MainWindow()
     {
@@ -33,6 +57,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             ApplyDarkWindowFrame();
+            AttachDwmRecoveryHooks();
             InitializeTrayAndHotkeys();
         };
         StateChanged += (_, _) => UpdateWindowChromeState();
@@ -153,6 +178,7 @@ public partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            DetachDwmRecoveryHooks();
             try { _hotkeyService.Dispose(); } catch { }
             try { _trayService.Dispose(); } catch { }
             try { _gamingOverlay?.Close(); } catch { }
@@ -211,6 +237,85 @@ public partial class MainWindow : Window
         {
             int captionColor = 0x00191412; // BGR for #121419
             _ = DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
+        }
+        catch { }
+    }
+
+    private void AttachDwmRecoveryHooks()
+    {
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                _hwndSource = HwndSource.FromHwnd(hwnd);
+                _hwndSource?.AddHook(WindowRecoveryWndProc);
+            }
+            SystemEvents.DisplaySettingsChanged += OnDisplayOrSessionChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+        }
+        catch { }
+    }
+
+    private void DetachDwmRecoveryHooks()
+    {
+        try
+        {
+            SystemEvents.DisplaySettingsChanged -= OnDisplayOrSessionChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            _hwndSource?.RemoveHook(WindowRecoveryWndProc);
+            _hwndSource = null;
+        }
+        catch { }
+    }
+
+    private void OnDisplayOrSessionChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.BeginInvoke(ForceDwmSurfaceRefresh, System.Windows.Threading.DispatcherPriority.Render);
+    }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect)
+        {
+            Dispatcher.BeginInvoke(ForceDwmSurfaceRefresh, System.Windows.Threading.DispatcherPriority.Render);
+        }
+    }
+
+    private IntPtr WindowRecoveryWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WmDisplayChange ||
+            msg == WmDwmCompositionChanged ||
+            msg == WmPowerBroadcast ||
+            msg == WmExitSizeMove ||
+            (msg == WmActivateApp && wParam != IntPtr.Zero))
+        {
+            Dispatcher.BeginInvoke(ForceDwmSurfaceRefresh, System.Windows.Threading.DispatcherPriority.Render);
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// Forces Windows 11 DWM &amp; WPF HwndTarget to resynchronize the non-client/client surface
+    /// after multi-monitor DPI/mode switches, fullscreen 3D alt-tabs, or DWM resets (prevents solid-gray stuck window!).
+    /// </summary>
+    private void ForceDwmSurfaceRefresh()
+    {
+        try
+        {
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
+            var now = DateTime.UtcNow;
+            if ((now - _lastSurfaceRefreshUtc).TotalMilliseconds < 350) return;
+            _lastSurfaceRefreshUtc = now;
+
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+                RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, RdwInvalidate | RdwErase | RdwFrame | RdwAllChildren | RdwUpdateNow);
+            }
+            InvalidateVisual();
+            RootWindowBorder?.InvalidateVisual();
         }
         catch { }
     }

@@ -867,8 +867,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _perCoreOcAutoTuner.LogMessage += (_, msg) => AppendLog(msg);
 
         LastSmuActionBanner = _smuBridge.StatusSummary;
-        AppendLog($"RyzenTuner v5.1.32 © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
+        AppendLog($"RyzenTuner v{AutoUpdateService.GetCurrentAppVersion()} © Hypekagest avviato su {Topology.ProcessorName} ({Safety.Codename}).");
         AppendLog(_smuBridge.StatusSummary);
+
+        // Keep Windows Task Scheduler entry synchronized with the currently running installed exe
+        // (prevents stale ancient versions like Release_v5.1.10 from firing on Windows logon!)
+        if (_appSettings.AutoApplyOnStartup && SecurityHelper.IsRunningAsAdministrator())
+        {
+            string? currentExe = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(currentExe))
+            {
+                _ = Task.Run(() => _startupTaskService.RefreshTaskPathIfStale(currentExe));
+            }
+        }
 
         InitializeProfilesTable();
         RefreshWheaEvents();
@@ -1715,7 +1726,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         if (Safety.SupportsManualAllCoreOc)
         {
-            int predictedFreq = _mlEngine.PredictOptimalAllCoreFreqMHz(Topology);
+            int predictedFreq = Math.Min(_mlEngine.PredictOptimalAllCoreFreqMHz(Topology), Safety.DefaultAllCoreFreqMHz + 150);
             ActiveManualFreqMHz = predictedFreq;
             double safePairedV = ComputeSafePairedVoltageV(predictedFreq, Safety);
             if (ActiveManualVoltageV < safePairedV)
@@ -1732,13 +1743,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     /// <summary>
     /// Ensures any automatically assigned All-Core / Hybrid P2 frequency is always paired with a safe,
-    /// realistic daily voltage (never leaving e.g. 4650 MHz starved at 1.185V!).
+    /// realistic daily voltage (never leaving e.g. 4650 MHz starved at 1.215V on Vermeer!).
     /// </summary>
     public static double ComputeSafePairedVoltageV(int targetFreqMHz, RyzenSafetyEnvelope env)
     {
         int mhzAboveDefault = Math.Max(0, targetFreqMHz - env.DefaultAllCoreFreqMHz);
-        double scaled = env.DefaultAllCoreVoltageV + (mhzAboveDefault / 100.0) * 0.020;
-        return Math.Round(Math.Clamp(scaled, env.DefaultAllCoreVoltageV, env.RecommendedMaxDailyVoltageV), 3);
+        double scaled = env.DefaultAllCoreVoltageV + (mhzAboveDefault / 100.0) * 0.032;
+        double safeCeiling = Math.Min(env.HardMaxVoltageV - 0.025, env.RecommendedMaxDailyVoltageV + 0.035);
+        safeCeiling = Math.Max(env.DefaultAllCoreVoltageV, safeCeiling);
+        return Math.Round(Math.Clamp(scaled, env.DefaultAllCoreVoltageV, safeCeiling), 3);
     }
 
     public async Task<(bool Success, string Message)> SyncCloudFleetAsync()

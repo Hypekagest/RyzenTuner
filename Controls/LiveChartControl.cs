@@ -63,15 +63,38 @@ public sealed class LiveChartControl : FrameworkElement
         InvalidateVisual();
     }
 
+    private static readonly SolidColorBrush BgBrush = FreezeRgb(0x1D, 0x20, 0x27);
+    private static readonly Pen BorderPen = FreezePen(Color.FromRgb(0x2E, 0x33, 0x40), 1.0);
+    private static readonly Pen GridPen = FreezePen(Color.FromArgb(48, 0x98, 0xA2, 0xB3), 1.0);
+    private static readonly SolidColorBrush LabelBrush = FreezeRgb(0x8C, 0x96, 0xA8);
+    private static readonly SolidColorBrush TitleBrush = FreezeRgb(0xE4, 0xE7, 0xEC);
+    private static readonly FontFamily UiFontFamily = new("Segoe UI Variable Text, Segoe UI");
+    private static readonly Typeface NormalTypeface = new(UiFontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+    private static readonly Typeface SemiBoldTypeface = new(UiFontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+
+    private static SolidColorBrush FreezeRgb(byte r, byte g, byte b)
+    {
+        var br = new SolidColorBrush(Color.FromRgb(r, g, b));
+        br.Freeze();
+        return br;
+    }
+
+    private static Pen FreezePen(Color c, double thickness)
+    {
+        var br = new SolidColorBrush(c);
+        br.Freeze();
+        var pen = new Pen(br, thickness);
+        pen.Freeze();
+        return pen;
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth;
         double h = ActualHeight;
         if (w < 40 || h < 40) return;
 
-        var bgBrush = new SolidColorBrush(Color.FromRgb(0x1D, 0x20, 0x27));
-        var borderPen = new Pen(new SolidColorBrush(Color.FromRgb(0x2E, 0x33, 0x40)), 1);
-        dc.DrawRoundedRectangle(bgBrush, borderPen, new Rect(0, 0, w, h), 8, 8);
+        dc.DrawRoundedRectangle(BgBrush, BorderPen, new Rect(0, 0, w, h), 8, 8);
 
         double padLeft = 46;
         double padRight = 12;
@@ -80,7 +103,6 @@ public sealed class LiveChartControl : FrameworkElement
         double plotW = Math.Max(10, w - padLeft - padRight);
         double plotH = Math.Max(10, h - padTop - padBottom);
 
-        // Determine Y scale
         double maxY = FixedMaxY > 0
             ? FixedMaxY
             : Math.Max(100, Math.Max(
@@ -88,36 +110,30 @@ public sealed class LiveChartControl : FrameworkElement
                 _secondarySamples.Count > 0 ? _secondarySamples.Max() : 100) * 1.15);
 
         double minY = 0;
-
-        // Horizontal grid lines & labels
-        var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(48, 0x98, 0xA2, 0xB3)), 1);
-        var labelBrush = new SolidColorBrush(Color.FromRgb(0x8C, 0x96, 0xA8));
-        var uiFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
-        var typeface = new Typeface(uiFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
         for (int i = 0; i <= 3; i++)
         {
             double frac = i / 3.0;
             double y = padTop + plotH * (1.0 - frac);
-            dc.DrawLine(gridPen, new Point(padLeft, y), new Point(padLeft + plotW, y));
+            dc.DrawLine(GridPen, new Point(padLeft, y), new Point(padLeft + plotW, y));
 
             double val = minY + (maxY - minY) * frac;
-            var txt = new FormattedText($"{val:F0}", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10, labelBrush, dpi);
+            var txt = new FormattedText($"{val:F0}", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, NormalTypeface, 10, LabelBrush, dpi);
             dc.DrawText(txt, new Point(6, y - txt.Height / 2));
         }
 
-        // Title & legend
-        var titleTxt = new FormattedText(Title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            new Typeface(uiFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal),
-            11.5, new SolidColorBrush(Color.FromRgb(0xE4, 0xE7, 0xEC)), dpi);
+        var titleTxt = new FormattedText(Title ?? string.Empty, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            SemiBoldTypeface, 11.5, TitleBrush, dpi);
         dc.DrawText(titleTxt, new Point(10, 6));
 
         double legendX = w - 10;
         if (!string.IsNullOrEmpty(SecondaryLabel) && _secondarySamples.Count > 0)
         {
             string sText = $"{SecondaryLabel}: {_secondarySamples[^1]:F0} {Unit}";
-            var ft = new FormattedText(sText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, new SolidColorBrush(SecondaryColor), dpi);
+            var sBrush = new SolidColorBrush(SecondaryColor);
+            sBrush.Freeze();
+            var ft = new FormattedText(sText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, NormalTypeface, 10.5, sBrush, dpi);
             legendX -= ft.Width;
             dc.DrawText(ft, new Point(legendX, 7));
             legendX -= 14;
@@ -126,18 +142,18 @@ public sealed class LiveChartControl : FrameworkElement
         if (_primarySamples.Count > 0)
         {
             string pText = $"{PrimaryLabel}: {_primarySamples[^1]:F0} {Unit}";
-            var ft = new FormattedText(pText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 10.5, new SolidColorBrush(PrimaryColor), dpi);
+            var pBrush = new SolidColorBrush(PrimaryColor);
+            pBrush.Freeze();
+            var ft = new FormattedText(pText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, NormalTypeface, 10.5, pBrush, dpi);
             legendX -= ft.Width;
             dc.DrawText(ft, new Point(legendX, 7));
         }
 
-        // Draw Secondary Series (behind)
         if (_secondarySamples.Count >= 2)
         {
             DrawSeries(dc, _secondarySamples, padLeft, padTop, plotW, plotH, minY, maxY, SecondaryColor, fillArea: false);
         }
 
-        // Draw Primary Series (front with subtle area fill)
         if (_primarySamples.Count >= 2)
         {
             DrawSeries(dc, _primarySamples, padLeft, padTop, plotW, plotH, minY, maxY, PrimaryColor, fillArea: true);

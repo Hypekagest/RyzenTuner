@@ -20,6 +20,6 @@ ElevationRequirement: elevationRequired
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Hypekagest/RyzenTuner/releases/download/v5.1.34/RyzenTuner-Setup-v5.1.34.exe
-    InstallerSha256: 8808E6CACEEF24A45C966D96A141BDBA58F2D5651FDCF1700B79CA6C10236390
+    InstallerSha256: E0E53ACEE12478E58D510089C11EEA25C64BBE44D8FD97E1E637E410A83928B7
 ManifestType: installer
 ManifestVersion: 1.6.0

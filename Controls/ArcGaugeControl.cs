@@ -40,66 +40,81 @@ public sealed class ArcGaugeControl : FrameworkElement
     public string SubText { get => (string)GetValue(SubTextProperty); set => SetValue(SubTextProperty, value); }
     public Color AccentColor { get => (Color)GetValue(AccentColorProperty); set => SetValue(AccentColorProperty, value); }
 
+    private static readonly SolidColorBrush CardBgBrush = FreezeBrush(0x1D, 0x20, 0x27);
+    private static readonly Pen CardBorderPen = FreezePen(0x2E, 0x33, 0x40, 1.0, false);
+    private static readonly Pen TrackArcPen = FreezePen(0x2B, 0x30, 0x3D, 5.5, true);
+    private static readonly SolidColorBrush TitleBrush = FreezeBrush(0x98, 0xA2, 0xB3);
+    private static readonly SolidColorBrush ValueBrush = FreezeBrush(0xE4, 0xE7, 0xEC);
+    private static readonly FontFamily UiFontFamily = new("Segoe UI Variable Text, Segoe UI");
+    private static readonly Typeface FontTitle = new(UiFontFamily, FontStyles.Normal, FontWeights.Medium, FontStretches.Normal);
+    private static readonly Typeface FontValue = new(UiFontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+    private static readonly Typeface FontSub = new(UiFontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+
+    private static SolidColorBrush FreezeBrush(byte r, byte g, byte b)
+    {
+        var br = new SolidColorBrush(Color.FromRgb(r, g, b));
+        br.Freeze();
+        return br;
+    }
+
+    private static Pen FreezePen(byte r, byte g, byte b, double thickness, bool roundCaps)
+    {
+        var pen = new Pen(FreezeBrush(r, g, b), thickness);
+        if (roundCaps)
+        {
+            pen.StartLineCap = PenLineCap.Round;
+            pen.EndLineCap = PenLineCap.Round;
+        }
+        pen.Freeze();
+        return pen;
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth;
         double h = ActualHeight;
         if (w < 60 || h < 60) return;
 
-        // Card container
-        var cardBg = new SolidColorBrush(Color.FromRgb(0x1D, 0x20, 0x27));
-        var cardBorder = new Pen(new SolidColorBrush(Color.FromRgb(0x2E, 0x33, 0x40)), 1);
-        dc.DrawRoundedRectangle(cardBg, cardBorder, new Rect(0, 0, w, h), 8, 8);
+        dc.DrawRoundedRectangle(CardBgBrush, CardBorderPen, new Rect(0, 0, w, h), 8, 8);
 
         double cx = w / 2.0;
         double cy = h * 0.56;
         double radius = Math.Min(w, h) * 0.36;
 
-        // 240-degree sweep arc (from 150° to 390°)
         const double startDeg = 150.0;
         const double sweepDeg = 240.0;
 
-        // Track arc
-        var trackPen = new Pen(new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x3D)), 5.5)
-        {
-            StartLineCap = PenLineCap.Round,
-            EndLineCap = PenLineCap.Round
-        };
-        DrawArc(dc, cx, cy, radius, startDeg, sweepDeg, trackPen);
+        DrawArc(dc, cx, cy, radius, startDeg, sweepDeg, TrackArcPen);
 
-        // Active value arc
+        var accentBrush = new SolidColorBrush(AccentColor);
+        accentBrush.Freeze();
+
         double frac = Maximum > 0 ? Math.Clamp(Value / Maximum, 0.0, 1.0) : 0.0;
         if (frac > 0.005)
         {
-            var accentPen = new Pen(new SolidColorBrush(AccentColor), 5.5)
+            var accentPen = new Pen(accentBrush, 5.5)
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round
             };
+            accentPen.Freeze();
             DrawArc(dc, cx, cy, radius, startDeg, sweepDeg * frac, accentPen);
         }
 
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        var uiFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
-        var fontTitle = new Typeface(uiFamily, FontStyles.Normal, FontWeights.Medium, FontStretches.Normal);
-        var fontValue = new Typeface(uiFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
-        var fontSub = new Typeface(uiFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
 
-        // Top Title
-        var titleFt = new FormattedText(Title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            fontTitle, 10.0, new SolidColorBrush(Color.FromRgb(0x98, 0xA2, 0xB3)), dpi);
+        var titleFt = new FormattedText(Title ?? string.Empty, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            FontTitle, 10.0, TitleBrush, dpi);
         dc.DrawText(titleFt, new Point(cx - titleFt.Width / 2.0, 5));
 
-        // Center Value
         var valFt = new FormattedText(DisplayText ?? "0", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            fontValue, 17.0, new SolidColorBrush(Color.FromRgb(0xE4, 0xE7, 0xEC)), dpi);
+            FontValue, 17.0, ValueBrush, dpi);
         dc.DrawText(valFt, new Point(cx - valFt.Width / 2.0, cy - valFt.Height / 2.0 - 2));
 
-        // Bottom SubText
         if (!string.IsNullOrEmpty(SubText))
         {
             var subFt = new FormattedText(SubText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                fontSub, 10.5, new SolidColorBrush(AccentColor), dpi);
+                FontSub, 10.5, accentBrush, dpi);
             dc.DrawText(subFt, new Point(cx - subFt.Width / 2.0, h - subFt.Height - 4));
         }
     }

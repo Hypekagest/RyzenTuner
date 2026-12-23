@@ -1,6 +1,8 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using RyzenTuner.Services;
 
@@ -28,6 +30,9 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Prevent legacy WPF Direct3D 9 (d3d9.dll / wpfgfx) surface-loss solid-gray/blank window
+        // on AMD Radeon DXNavi & multi-monitor setups during ADLX live tuning and 3D gaming!
+        RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
         IsStartupLaunch = e.Args.Any(a => a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
         base.OnStartup(e);
     }

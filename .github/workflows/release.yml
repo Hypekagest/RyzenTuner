@@ -1,4 +1,4 @@
-name: Build and Release RyzenTuner
+name: Build and Verify RyzenTuner
 
 on:
   push:
@@ -6,42 +6,44 @@ on:
       - 'v*'
   workflow_dispatch:
 
-permissions:
-  contents: write
+# Principle of least privilege: zero permissions by default at workflow level
+permissions: {}
 
 jobs:
-  build-release:
+  build-verify:
     runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (immutable SHA, no persisted credentials)
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
 
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
+      - name: Setup .NET 10 SDK (immutable SHA)
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build Release
+      - name: Build Release (Zero Third-Party NuGet Supply Chain)
         run: dotnet build RyzenTuner.csproj -c Release -o publish
 
-      - name: Prepare Release Archive
+      - name: Prepare Release Archive & SHA-256 Checksums
         shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
+          $ErrorActionPreference = 'Stop'
           Remove-Item 'publish\*.pdb' -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force 'publish\Modules' | Out-Null
           Copy-Item 'README.md' 'publish\README.md' -Force
           Copy-Item 'LICENSE' 'publish\LICENSE' -Force
-          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'dev' }
+          $tag = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME -replace '[^a-zA-Z0-9._-]', '' } else { 'dev' }
           $zipName = "RyzenTuner-$tag-win-x64.zip"
           Compress-Archive -Path 'publish\*' -DestinationPath $zipName -Force
           $hash = (Get-FileHash -Algorithm SHA256 $zipName).Hash.ToLowerInvariant()
           "$hash  $zipName" | Out-File -FilePath 'checksums.txt' -Encoding ascii
-          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Create GitHub Release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "${{ github.ref_name }}" "$env:ZIP_NAME" "checksums.txt" --title "RyzenTuner ${{ github.ref_name }}" --generate-notes
+          Write-Host "Verified build artifact: $zipName ($hash)"

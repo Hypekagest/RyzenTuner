@@ -9,31 +9,42 @@
  *   GET  /watchdog/feed       — ONE SINGLE PERMANENT LINK summarizing ALL bugs, crashes, slow ticks & hardware health!
  *                               Default: clean Markdown ready to paste/feed into AI (?format=json for raw JSON, ?version=5.1.14, ?severity=ERROR)
  *   POST /diag & GET /diag    — Legacy per-ticket diagnostic route (kept for backwards compatibility)
- * Optional Security Secret (recommended):
+ * Mandatory Security Secret (required before making repo public):
  *   Set Cloudflare Worker Secret `ADMIN_READ_TOKEN` (Settings -> Variables & Secrets -> Secret).
- *   When set, `GET /watchdog/feed` and `GET /diag` require either:
+ *   `GET /watchdog/feed` and `GET /diag` FAIL CLOSED (HTTP 503 if unset, 401 if wrong) unless:
  *     - Header: `Authorization: Bearer <YOUR_SECRET>`
  *     - Query : `?token=<YOUR_SECRET>`
- *   Anonymous client POST routes (`/submit`, `/watchdog/ingest`, `/priors`) stay open with rate limiting.
+ *   Anonymous client POST routes (`/submit`, `/watchdog/ingest`, `/priors`) stay open with strict per-route rate limiting
+ *   and anti-poisoning / anti-prompt-injection validation.
  */
 
-// Per-isolate sliding-window rate limiter (anti-spam guard on POST endpoints)
+// Per-isolate per-route sliding-window rate limiter (anti-spam & anti-poisoning guard on POST endpoints)
 const _ipBuckets = new Map();
-function isRateLimited(request, limitPerMin = 60) {
+function isRateLimited(request, routeKey = "global", limitPerMin = 30) {
   const ip = request.headers.get("CF-Connecting-IP") || "anon";
+  const bucketKey = `${routeKey}:${ip}`;
   const now = Date.now();
-  let bucket = _ipBuckets.get(ip);
+  let bucket = _ipBuckets.get(bucketKey);
   if (!bucket || now - bucket.winStart > 60_000) {
     bucket = { winStart: now, count: 0 };
   }
   bucket.count++;
-  _ipBuckets.set(ip, bucket);
-  if (_ipBuckets.size > 2000) {
+  _ipBuckets.set(bucketKey, bucket);
+  if (_ipBuckets.size > 4000) {
     for (const [k, v] of _ipBuckets) {
       if (now - v.winStart > 60_000) _ipBuckets.delete(k);
     }
   }
   return bucket.count > limitPerMin;
+}
+
+// Strips hidden Unicode bidi/Trojan-Source/zero-width/tag characters and neutralizes markdown code-fence breakouts
+function sanitizeCleanText(val, maxLen = 200) {
+  return String(val ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/```/g, "'''")
+    .trim()
+    .slice(0, maxLen);
 }
 
 function timingSafeEqualStr(a, b) {
@@ -48,7 +59,13 @@ function timingSafeEqualStr(a, b) {
 
 function checkAdminReadAuth(request, url, env, cors) {
   const expected = env?.ADMIN_READ_TOKEN;
-  if (!expected) return null; // Backwards-compatible until user sets Cloudflare Secret ADMIN_READ_TOKEN
+  if (!expected) {
+    if (String(env?.ALLOW_PUBLIC_READ || "").toLowerCase() === "true") return null;
+    // Fail closed by default so a public repo can never accidentally leak private watchdog feeds
+    return new Response(JSON.stringify({
+      error: "Service locked: configure Cloudflare Worker Secret ADMIN_READ_TOKEN before reading diagnostic feeds."
+    }), { status: 503, headers: cors });
+  }
   const authHeader = request.headers.get("Authorization") || "";
   const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
   const queryTok = (url.searchParams.get("token") || "").trim();
@@ -77,12 +94,15 @@ export default {
       });
     }
 
-    if (request.method === "POST" && isRateLimited(request, 60)) {
-      return new Response(JSON.stringify({ error: "Rate limit exceeded, retry later" }), { status: 429, headers: cors });
+    if (request.method === "POST") {
+      const routeLimit = url.pathname === "/submit" ? 10 : (url.pathname === "/diag" ? 5 : 20);
+      if (isRateLimited(request, url.pathname, routeLimit)) {
+        return new Response(JSON.stringify({ error: "Rate limit exceeded, retry later" }), { status: 429, headers: cors });
+      }
     }
 
     // -------------------------------------------------------------------------
-    // 1. CLOUD FLEET ML PRIORS (POST /submit, GET /priors)
+    // 1. CLOUD FLEET ML PRIORS (POST /submit, GET /priors) — Anti-Poisoning Hardened
     // -------------------------------------------------------------------------
     if (request.method === "POST" && url.pathname === "/submit") {
       const rawSubmit = await request.text();
@@ -92,51 +112,74 @@ export default {
       let data;
       try { data = JSON.parse(rawSubmit); }
       catch { return new Response(JSON.stringify({ error: "Invalid JSON" }), { status: 400, headers: cors }); }
-      if (!data?.CpuModel || typeof data.PhysicalCores !== "number") {
+      if (!data?.CpuModel || typeof data.PhysicalCores !== "number" || data.PhysicalCores < 2 || data.PhysicalCores > 128) {
         return new Response(JSON.stringify({ error: "Invalid anonymous payload" }), { status: 400, headers: cors });
       }
 
+      const cleanCpu = sanitizeCleanText(data.CpuModel, 64).toUpperCase();
+      if (!/(RYZEN|THREADRIPPER|EPYC)/.test(cleanCpu)) {
+        return new Response(JSON.stringify({ error: "Unsupported CPU model" }), { status: 400, headers: cors });
+      }
+      // Reject unstable WHEA-error runs so crashed/unstable profiles never poison fleet ML priors
+      if (typeof data.WheaCount === "number" && data.WheaCount > 0) {
+        return new Response(JSON.stringify({ ok: true, ignored: "whea_nonzero" }), { headers: cors });
+      }
+
       const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
-      const key = `prior:${data.CpuModel.toUpperCase()}`;
-      const existing = await env.RYZEN_FLEET.get(key, "json") || {
-        CpuKey: data.CpuModel.toUpperCase(),
+      const key = `prior:${cleanCpu}`;
+      const existingRaw = await env.RYZEN_FLEET.get(key, "json");
+      if (!existingRaw) {
+        const currentKeys = await env.RYZEN_FLEET.list({ prefix: "prior:" });
+        if (currentKeys.keys.length >= 150) {
+          return new Response(JSON.stringify({ error: "Model catalog cap reached" }), { status: 429, headers: cors });
+        }
+      }
+
+      const existing = existingRaw || {
+        CpuKey: cleanCpu,
         SampleCount: 0,
-        MeanStableCo: -20,
+        MeanStableCo: -15,
         StdDevCo: 6.0,
-        MeanAllCoreMHz: data.StableAllCoreMHz >= 1000 && data.StableAllCoreMHz <= 7500 ? Math.round(data.StableAllCoreMHz) : 4450,
+        MeanAllCoreMHz: data.StableAllCoreMHz >= 2500 && data.StableAllCoreMHz <= 6200 ? Math.round(data.StableAllCoreMHz) : 4450,
         MeanGamingPeakMHz: 4650,
-        MeanVoltageV: data.StableVoltageV >= 0.70 && data.StableVoltageV <= 1.55 ? Number(data.StableVoltageV.toFixed(3)) : 1.18,
+        MeanVoltageV: data.StableVoltageV >= 0.85 && data.StableVoltageV <= 1.35 ? Number(data.StableVoltageV.toFixed(3)) : 1.18,
         MeanBenchSc: 0,
         MeanBenchMc: 0
       };
 
       const coVals = Object.values(data.StablePerCoreCo || {})
-        .filter(v => typeof v === "number" && Number.isFinite(v))
-        .map(v => clamp(v, -50, 30));
+        .filter(v => typeof v === "number" && Number.isFinite(v) && v >= -40 && v <= 15);
       const avgCo = coVals.length ? coVals.reduce((a, b) => a + b, 0) / coVals.length : existing.MeanStableCo;
 
       const peakVals = Object.values(data.MeasuredPerCorePeakMHz || {})
-        .filter(v => typeof v === "number" && Number.isFinite(v) && v >= 1000 && v <= 7500)
-        .map(v => clamp(v, 1000, 7500));
+        .filter(v => typeof v === "number" && Number.isFinite(v) && v >= 2500 && v <= 6500);
       const avgPeak = peakVals.length ? peakVals.reduce((a, b) => a + b, 0) / peakVals.length : existing.MeanGamingPeakMHz;
 
+      // Bounded EWMA update + per-sample corridor clamp prevents bot bursts from yanking fleet averages
       const n = existing.SampleCount;
-      existing.MeanStableCo = Number(((existing.MeanStableCo * n + avgCo) / (n + 1)).toFixed(2));
-      existing.MeanGamingPeakMHz = Math.round((existing.MeanGamingPeakMHz * n + avgPeak) / (n + 1));
+      const alpha = n < 5 ? (1 / (n + 1)) : Math.min(0.10, 1 / (n + 1));
 
-      if (typeof data.StableAllCoreMHz === "number" && Number.isFinite(data.StableAllCoreMHz) && data.StableAllCoreMHz >= 1000) {
-        existing.MeanAllCoreMHz = Math.round((existing.MeanAllCoreMHz * n + clamp(data.StableAllCoreMHz, 1000, 7500)) / (n + 1));
+      const boundedCo = n > 0 ? clamp(avgCo, existing.MeanStableCo - 12, existing.MeanStableCo + 12) : clamp(avgCo, -35, 5);
+      existing.MeanStableCo = Number(clamp(existing.MeanStableCo + alpha * (boundedCo - existing.MeanStableCo), -35, 5).toFixed(2));
+
+      const boundedPeak = n > 0 ? clamp(avgPeak, existing.MeanGamingPeakMHz - 500, existing.MeanGamingPeakMHz + 500) : clamp(avgPeak, 3000, 6500);
+      existing.MeanGamingPeakMHz = Math.round(clamp(existing.MeanGamingPeakMHz + alpha * (boundedPeak - existing.MeanGamingPeakMHz), 3000, 6500));
+
+      if (typeof data.StableAllCoreMHz === "number" && Number.isFinite(data.StableAllCoreMHz) && data.StableAllCoreMHz >= 2500 && data.StableAllCoreMHz <= 6200) {
+        const boundedAc = n > 0 ? clamp(data.StableAllCoreMHz, existing.MeanAllCoreMHz - 500, existing.MeanAllCoreMHz + 500) : data.StableAllCoreMHz;
+        existing.MeanAllCoreMHz = Math.round(clamp(existing.MeanAllCoreMHz + alpha * (boundedAc - existing.MeanAllCoreMHz), 2500, 6200));
       }
-      if (typeof data.StableVoltageV === "number" && Number.isFinite(data.StableVoltageV) && data.StableVoltageV >= 0.70 && data.StableVoltageV <= 1.55) {
-        existing.MeanVoltageV = Number(((existing.MeanVoltageV * n + clamp(data.StableVoltageV, 0.70, 1.55)) / (n + 1)).toFixed(3));
+      if (typeof data.StableVoltageV === "number" && Number.isFinite(data.StableVoltageV) && data.StableVoltageV >= 0.85 && data.StableVoltageV <= 1.35) {
+        const boundedV = n > 0 ? clamp(data.StableVoltageV, existing.MeanVoltageV - 0.10, existing.MeanVoltageV + 0.10) : data.StableVoltageV;
+        existing.MeanVoltageV = Number(clamp(existing.MeanVoltageV + alpha * (boundedV - existing.MeanVoltageV), 0.85, 1.35).toFixed(3));
       }
-      if (typeof data.BenchmarkSc === "number" && Number.isFinite(data.BenchmarkSc) && data.BenchmarkSc > 0) {
-        existing.MeanBenchSc = Math.round((existing.MeanBenchSc * n + data.BenchmarkSc) / (n + 1));
+      if (typeof data.BenchmarkSc === "number" && Number.isFinite(data.BenchmarkSc) && data.BenchmarkSc > 0 && data.BenchmarkSc <= 100000) {
+        existing.MeanBenchSc = Math.round(existing.MeanBenchSc + alpha * (data.BenchmarkSc - existing.MeanBenchSc));
       }
-      if (typeof data.BenchmarkMc === "number" && Number.isFinite(data.BenchmarkMc) && data.BenchmarkMc > 0) {
-        existing.MeanBenchMc = Math.round((existing.MeanBenchMc * n + data.BenchmarkMc) / (n + 1));
+      if (typeof data.BenchmarkMc === "number" && Number.isFinite(data.BenchmarkMc) && data.BenchmarkMc > 0 && data.BenchmarkMc <= 1000000) {
+        existing.MeanBenchMc = Math.round(existing.MeanBenchMc + alpha * (data.BenchmarkMc - existing.MeanBenchMc));
       }
-      existing.SampleCount = n + 1;
+      existing.SampleCount = Math.min(1_000_000, n + 1);
 
       await env.RYZEN_FLEET.put(key, JSON.stringify(existing));
       return new Response(JSON.stringify({ ok: true, model: existing.CpuKey, samples: existing.SampleCount }), { headers: cors });
@@ -171,11 +214,11 @@ export default {
         recentIncidents: []
       };
 
-      const clientId = String(report.AnonymousClientId || report.TicketId || "ANON").slice(0, 16);
-      const version = String(report.AppVersion || "unknown").slice(0, 20);
-      const cpu = String(report.CpuModel || "Unknown CPU").trim().slice(0, 64);
-      const codename = String(report.CpuCodename || "").trim().slice(0, 40);
-      const gpu = String(report.GpuModel || "Unknown GPU").trim().slice(0, 64);
+      const clientId = sanitizeCleanText(report.AnonymousClientId || report.TicketId || "ANON", 16);
+      const version = sanitizeCleanText(report.AppVersion || "unknown", 20);
+      const cpu = sanitizeCleanText(report.CpuModel || "Unknown CPU", 64);
+      const codename = sanitizeCleanText(report.CpuCodename || "", 40);
+      const gpu = sanitizeCleanText(report.GpuModel || "Unknown GPU", 64);
       const hwKey = `${cpu} (${codename || "Ryzen"}) | ${gpu}`;
       const perf = report.Perf || {};
       const avgTick = Number.isFinite(perf.AvgTickMs) ? Number(perf.AvgTickMs) : 0;
@@ -220,16 +263,16 @@ export default {
 
       const sevRank = s => s === "CRITICAL" ? 3 : (s === "ERROR" ? 2 : (s === "WARN" ? 1 : 0));
       for (const iss of incomingIssues.slice(0, 30)) {
-        const sig = String(iss.Signature || `${iss.Category || "GEN"}:${iss.Message || ""}`).slice(0, 120);
+        const sig = sanitizeCleanText(iss.Signature || `${iss.Category || "GEN"}:${iss.Message || ""}`, 120);
         if (!sig) continue;
-        const sev = String(iss.Severity || "WARN").toUpperCase();
-        const count = Math.max(1, Number(iss.Count) || 1);
+        const sev = sanitizeCleanText(iss.Severity || "WARN", 12).toUpperCase();
+        const count = Math.max(1, Math.min(10000, Number(iss.Count) || 1));
         const cur = index.issues[sig] || {
           severity: sev,
-          category: String(iss.Category || "GENERAL"),
+          category: sanitizeCleanText(iss.Category || "GENERAL", 32),
           signature: sig,
-          sampleMessage: String(iss.Message || "").slice(0, 320),
-          stackPreview: String(iss.StackPreview || "").slice(0, 600),
+          sampleMessage: sanitizeCleanText(iss.Message || "", 320),
+          stackPreview: sanitizeCleanText(iss.StackPreview || "", 600),
           totalOccurrences: 0,
           affectedClients: [],
           affectedHardware: [],
@@ -241,13 +284,13 @@ export default {
         if (sevRank(sev) > sevRank(cur.severity)) cur.severity = sev;
         cur.totalOccurrences += count;
         cur.lastSeenUtc = nowIso;
-        if (iss.Message) cur.sampleMessage = String(iss.Message).slice(0, 320);
-        if (iss.StackPreview) cur.stackPreview = String(iss.StackPreview).slice(0, 600);
+        if (iss.Message) cur.sampleMessage = sanitizeCleanText(iss.Message, 320);
+        if (iss.StackPreview) cur.stackPreview = sanitizeCleanText(iss.StackPreview, 600);
         if (!cur.affectedClients.includes(clientId) && cur.affectedClients.length < 100) cur.affectedClients.push(clientId);
         if (!cur.affectedHardware.includes(hwKey) && cur.affectedHardware.length < 15) cur.affectedHardware.push(hwKey);
         if (!cur.appVersions.includes(version) && cur.appVersions.length < 15) cur.appVersions.push(version);
         if (report.SmuRawDump && (cur.category.startsWith("SMU") || cur.category.startsWith("VOLT") || !cur.sampleRawDump)) {
-          cur.sampleRawDump = String(report.SmuRawDump).slice(0, 360);
+          cur.sampleRawDump = sanitizeCleanText(report.SmuRawDump, 360);
         }
         index.issues[sig] = cur;
       }

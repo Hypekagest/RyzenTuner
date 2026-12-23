@@ -1,0 +1,7 @@
+# Require maintainer review on every file, workflow, installer, and privileged SMU bridge
+* @Hypekagest
+/.github/ @Hypekagest
+/SmuHost/ @Hypekagest
+/Installer/ @Hypekagest
+/Services/ @Hypekagest
+/cloud/ @Hypekagest

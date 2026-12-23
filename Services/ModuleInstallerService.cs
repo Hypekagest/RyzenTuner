@@ -109,18 +109,52 @@ public sealed class ModuleInstallerService
                 byte[] bytes = await Http.GetByteArrayAsync(zipUrl);
                 await File.WriteAllBytesAsync(tempZip, bytes);
 
-                progress?.Report("Estrazione ZenStates-Core.dll nella cartella Modules\\...");
+                progress?.Report("Estrazione e verifica integrità ZenStates-Core.dll...");
                 int extracted = 0;
-                using var archive = ZipFile.OpenRead(tempZip);
-                foreach (var entry in archive.Entries)
+                var stagedFiles = new List<(string StagedPath, string TargetName)>();
+                using (var archive = ZipFile.OpenRead(tempZip))
                 {
-                    if (entry.Name.Equals("ZenStates-Core.dll", StringComparison.OrdinalIgnoreCase) ||
-                        entry.Name.Equals("PawnIOLib.dll", StringComparison.OrdinalIgnoreCase))
+                    foreach (var entry in archive.Entries)
                     {
-                        string dest = Path.Combine(modulesDir, entry.Name);
-                        entry.ExtractToFile(dest, overwrite: true);
-                        extracted++;
+                        if (entry.Length > 15 * 1024 * 1024) continue; // Reject oversized/zip-bomb entries
+                        if (entry.Name.Equals("ZenStates-Core.dll", StringComparison.OrdinalIgnoreCase) ||
+                            entry.Name.Equals("PawnIOLib.dll", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string safeName = Path.GetFileName(entry.Name);
+                            string stagedDest = Path.Combine(stageDir, $"staged_{Guid.NewGuid():N}_{safeName}");
+                            entry.ExtractToFile(stagedDest, overwrite: true);
+                            stagedFiles.Add((stagedDest, safeName));
+                        }
                     }
+                }
+
+                var zenStaged = stagedFiles.FirstOrDefault(f => f.TargetName.Equals("ZenStates-Core.dll", StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrEmpty(zenStaged.StagedPath))
+                {
+                    foreach (var f in stagedFiles) { try { File.Delete(f.StagedPath); } catch { } }
+                    return new ModuleInstallResult
+                    {
+                        Success = false,
+                        Message = "ZenStates-Core.dll non trovato nell'archivio scaricato. Puoi scaricarlo manualmente da github.com/irusanov/ZenStates-Core."
+                    };
+                }
+
+                if (!SecurityHelper.VerifyTrustedZenStatesCoreDll(zenStaged.StagedPath, out string computedZenHash))
+                {
+                    foreach (var f in stagedFiles) { try { File.Delete(f.StagedPath); } catch { } }
+                    return new ModuleInstallResult
+                    {
+                        Success = false,
+                        Message = $"Sicurezza: ZenStates-Core.dll scaricato non è firmato né corrisponde a un hash SHA-256 verificato ({computedZenHash}). Installazione bloccata."
+                    };
+                }
+
+                foreach (var f in stagedFiles)
+                {
+                    string dest = Path.Combine(modulesDir, f.TargetName);
+                    File.Copy(f.StagedPath, dest, overwrite: true);
+                    try { File.Delete(f.StagedPath); } catch { }
+                    extracted++;
                 }
 
                 if (extracted == 0)

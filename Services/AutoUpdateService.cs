@@ -23,6 +23,7 @@ public sealed class UpdateCheckResult
     public string AssetFileName { get; init; } = string.Empty;
     public long AssetSizeBytes { get; init; }
     public string ChecksumsUrl { get; init; } = string.Empty;
+    public string SignatureUrl { get; init; } = string.Empty;
     public string StatusMessage { get; init; } = string.Empty;
 }
 
@@ -37,6 +38,13 @@ public sealed class AutoUpdateService
     public const string RepoOwner = "Hypekagest";
     public const string RepoName = "RyzenTuner";
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
+
+    /// <summary>
+    /// Maintainer's offline ECDSA P-256 public key (uncompressed SEC1 65-byte point 0x04 || X || Y, Base64).
+    /// Used to verify checksums.txt.sig before installing any auto-update (protects users even against GitHub account compromise).
+    /// </summary>
+    public const string ReleaseSigningPublicKeyBase64 =
+        "BEinc/vOv0InqikhCk+0H+Y3u/1j1slYrLHq0hUaHPpRsq3vcnQ9RjrAOuaSmeQmjDOjlpfQsJqJ9uM2A2iZEE8=";
 
     private static readonly HttpClient Http = CreateHttpClient();
 
@@ -53,7 +61,7 @@ public sealed class AutoUpdateService
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         if (ver != null && ver.Major > 0)
             return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
-        return "5.1.34";
+        return "5.1.35";
     }
 
     public static Version ParseVersion(string raw)
@@ -82,12 +90,15 @@ public sealed class AutoUpdateService
             string name = root.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? tag) : tag;
             string body = root.TryGetProperty("body", out var bEl) ? (bEl.GetString() ?? string.Empty) : string.Empty;
             string rawHtmlUrl = root.TryGetProperty("html_url", out var hEl) ? (hEl.GetString() ?? string.Empty) : string.Empty;
-            string htmlUrl = SecurityHelper.IsTrustedGitHubHttpsUrl(rawHtmlUrl) ? rawHtmlUrl : $"https://github.com/{RepoOwner}/{RepoName}/releases";
+            string htmlUrl = SecurityHelper.IsTrustedRyzenTunerReleaseUrl(rawHtmlUrl, RepoOwner, RepoName)
+                ? rawHtmlUrl
+                : $"https://github.com/{RepoOwner}/{RepoName}/releases";
 
             string dlUrl = string.Empty;
             string assetName = string.Empty;
             long assetSize = 0;
             string checksumsUrl = string.Empty;
+            string signatureUrl = string.Empty;
 
             if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
             {
@@ -97,11 +108,15 @@ public sealed class AutoUpdateService
                     string aUrl = a.TryGetProperty("browser_download_url", out var au) ? (au.GetString() ?? string.Empty) : string.Empty;
                     long aSize = a.TryGetProperty("size", out var asz) && asz.TryGetInt64(out long sz) ? sz : 0;
 
-                    if (!SecurityHelper.IsTrustedGitHubHttpsUrl(aUrl)) continue;
+                    if (!SecurityHelper.IsTrustedRyzenTunerReleaseUrl(aUrl, RepoOwner, RepoName)) continue;
 
                     if (aName.Equals("checksums.txt", StringComparison.OrdinalIgnoreCase))
                     {
                         checksumsUrl = aUrl;
+                    }
+                    else if (aName.Equals("checksums.txt.sig", StringComparison.OrdinalIgnoreCase))
+                    {
+                        signatureUrl = aUrl;
                     }
                     else if (aName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                     {
@@ -137,6 +152,7 @@ public sealed class AutoUpdateService
                 AssetFileName = assetName,
                 AssetSizeBytes = assetSize,
                 ChecksumsUrl = checksumsUrl,
+                SignatureUrl = signatureUrl,
                 StatusMessage = newer
                     ? (!string.IsNullOrWhiteSpace(dlUrl)
                         ? $"🚀 Nuovo aggiornamento disponibile: v{latestClean} (installata: v{currentVersion})!"
@@ -210,6 +226,46 @@ public sealed class AutoUpdateService
         using var fs = File.OpenRead(filePath);
         byte[] hash = SHA256.HashData(fs);
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Verifies an offline ECDSA P-256 SHA-256 signature (Base64 IEEE P1363 64-byte or ASN.1 DER)
+    /// over the exact bytes of checksums.txt against the embedded maintainer public key.
+    /// </summary>
+    public static bool VerifyManifestSignature(byte[] manifestBytes, string signatureBase64, string? publicKeyBase64Override = null)
+    {
+        if (manifestBytes == null || manifestBytes.Length == 0 || string.IsNullOrWhiteSpace(signatureBase64))
+            return false;
+        try
+        {
+            byte[] pubRaw = Convert.FromBase64String((publicKeyBase64Override ?? ReleaseSigningPublicKeyBase64).Trim());
+            if (pubRaw.Length != 65 || pubRaw[0] != 0x04) return false;
+
+            byte[] sigBytes = Convert.FromBase64String(signatureBase64.Trim());
+            if (sigBytes.Length < 64 || sigBytes.Length > 80) return false;
+
+            var ecParams = new ECParameters
+            {
+                Curve = ECCurve.NamedCurves.nistP256,
+                Q = new ECPoint
+                {
+                    X = pubRaw[1..33],
+                    Y = pubRaw[33..65]
+                }
+            };
+
+            using var ecdsa = ECDsa.Create(ecParams);
+            if (sigBytes.Length == 64 &&
+                ecdsa.VerifyData(manifestBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+            {
+                return true;
+            }
+            return ecdsa.VerifyData(manifestBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static bool VerifySha256AgainstManifest(string filePath, string assetFileName, string checksumsManifestContent, out string computedHash, out string? expectedHash)
@@ -310,14 +366,19 @@ public sealed class AutoUpdateService
         Action<string>? onStatus = null,
         CancellationToken ct = default)
     {
-        if (!update.IsUpdateAvailable || !SecurityHelper.IsTrustedGitHubHttpsUrl(update.DownloadUrl))
+        if (!update.IsUpdateAvailable || !SecurityHelper.IsTrustedRyzenTunerReleaseUrl(update.DownloadUrl, RepoOwner, RepoName))
         {
-            return (false, "Nessun aggiornamento verificato da GitHub disponibile.");
+            return (false, "Nessun aggiornamento verificato dal repository ufficiale Hypekagest/RyzenTuner disponibile.");
         }
 
-        if (!SecurityHelper.IsTrustedGitHubHttpsUrl(update.ChecksumsUrl))
+        if (!SecurityHelper.IsTrustedRyzenTunerReleaseUrl(update.ChecksumsUrl, RepoOwner, RepoName))
         {
-            return (false, "Aggiornamento bloccato per sicurezza: checksums.txt SHA-256 non presente nella release GitHub.");
+            return (false, "Aggiornamento bloccato per sicurezza: checksums.txt SHA-256 non presente nella release ufficiale GitHub.");
+        }
+
+        if (!SecurityHelper.IsTrustedRyzenTunerReleaseUrl(update.SignatureUrl, RepoOwner, RepoName))
+        {
+            return (false, "Aggiornamento bloccato per sicurezza: firma crittografica offline checksums.txt.sig mancante nella release.");
         }
 
         // Stage inside an Admin-only ACL directory (%ProgramData%\RyzenTuner\Updates) to eliminate TOCTOU tampering!
@@ -361,11 +422,19 @@ public sealed class AutoUpdateService
                 return (false, "Pacchetto aggiornamento non valido o danneggiato (manca RyzenTuner.exe/dll).");
             }
 
-            // Mandatory SHA-256 verification (fail-closed: never installs unsigned/unhashed packages!)
+            // Mandatory offline ECDSA P-256 signature + SHA-256 verification (fail-closed: protects even against GitHub account compromise!)
             using (var sumClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) })
             {
                 sumClient.DefaultRequestHeaders.UserAgent.ParseAdd($"RyzenTuner-AutoUpdater/{GetCurrentAppVersion()}");
-                string manifest = await sumClient.GetStringAsync(update.ChecksumsUrl, ct).ConfigureAwait(false);
+                byte[] manifestBytes = await sumClient.GetByteArrayAsync(update.ChecksumsUrl, ct).ConfigureAwait(false);
+                string sigBase64 = await sumClient.GetStringAsync(update.SignatureUrl, ct).ConfigureAwait(false);
+                if (!VerifyManifestSignature(manifestBytes, sigBase64))
+                {
+                    try { File.Delete(zipPath); } catch { }
+                    return (false, "Verifica firma crittografica ECDSA P-256 fallita! La release potrebbe essere stata manomessa. Aggiornamento bloccato per sicurezza.");
+                }
+
+                string manifest = Encoding.UTF8.GetString(manifestBytes);
                 if (!VerifySha256AgainstManifest(zipPath, update.AssetFileName, manifest, out string got, out string? exp))
                 {
                     try { File.Delete(zipPath); } catch { }

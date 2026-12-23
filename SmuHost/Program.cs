@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
@@ -55,6 +56,15 @@ namespace RyzenTuner.SmuHost
                 {
                     WriteLine("READY|ERR|Blocked untrusted assembly path outside RyzenTuner directory.");
                     return 6;
+                }
+
+                // Supply-chain binary integrity check: require pinned known-good SHA-256 or valid Authenticode signature
+                // before loading any executable assembly inside elevated SmuHost.
+                string dllSha256;
+                if (!VerifyTrustedZenStatesCoreDll(dllPath, out dllSha256))
+                {
+                    WriteLine("READY|ERR|Blocked untrusted or tampered ZenStates-Core.dll (SHA-256=" + dllSha256 + ", Authenticode invalid).");
+                    return 7;
                 }
 
                 // Parse optional authoritative safety flags from RyzenSmuBridge (args[1..n]: SVI3=1, X3D_LOCKED=1, MAX_MV=1195)
@@ -2120,6 +2130,106 @@ namespace RyzenTuner.SmuHost
         {
             Console.WriteLine(line);
             Console.Out.Flush();
+        }
+
+        private static readonly string[] TrustedZenStatesCoreSha256 = new string[]
+        {
+            "f918def302a1375afcc47ef6a780f136ad28c96621893c60f1adb9b671668e7e"
+        };
+
+        private static readonly Guid WintrustActionGenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WINTRUST_FILE_INFO
+        {
+            public uint cbStruct;
+            public string pcwszFilePath;
+            public IntPtr hFile;
+            public IntPtr pgKnownSubject;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WINTRUST_DATA
+        {
+            public uint cbStruct;
+            public IntPtr pPolicyCallbackData;
+            public IntPtr pSIPClientData;
+            public uint dwUIChoice;
+            public uint fdwRevocationChecks;
+            public uint dwUnionChoice;
+            public IntPtr pFile;
+            public uint dwStateAction;
+            public IntPtr hWVTStateData;
+            public IntPtr pwszURLReference;
+            public uint dwProvFlags;
+            public uint dwUIContext;
+            public IntPtr pSignatureSettings;
+        }
+
+        [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+        private static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID, ref WINTRUST_DATA pWVTData);
+
+        private static bool VerifyTrustedZenStatesCoreDll(string dllPath, out string computedHash)
+        {
+            computedHash = string.Empty;
+            try
+            {
+                using (FileStream fs = File.OpenRead(dllPath))
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] hashBytes = sha.ComputeHash(fs);
+                    computedHash = BitConverter.ToString(hashBytes).Replace("-", string.Empty).ToLowerInvariant();
+                }
+
+                for (int i = 0; i < TrustedZenStatesCoreSha256.Length; i++)
+                {
+                    if (string.Equals(computedHash, TrustedZenStatesCoreSha256[i], StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+
+                return VerifyAuthenticodeSignature(dllPath);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool VerifyAuthenticodeSignature(string filePath)
+        {
+            IntPtr fileInfoPtr = IntPtr.Zero;
+            try
+            {
+                WINTRUST_FILE_INFO fileInfo = new WINTRUST_FILE_INFO();
+                fileInfo.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_FILE_INFO));
+                fileInfo.pcwszFilePath = Path.GetFullPath(filePath);
+                fileInfo.hFile = IntPtr.Zero;
+                fileInfo.pgKnownSubject = IntPtr.Zero;
+
+                fileInfoPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)));
+                Marshal.StructureToPtr(fileInfo, fileInfoPtr, false);
+
+                WINTRUST_DATA data = new WINTRUST_DATA();
+                data.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_DATA));
+                data.dwUIChoice = 2u; // WTD_UI_NONE
+                data.fdwRevocationChecks = 0u; // WTD_REVOKE_NONE
+                data.dwUnionChoice = 1u; // WTD_CHOICE_FILE
+                data.pFile = fileInfoPtr;
+                data.dwStateAction = 1u; // WTD_STATEACTION_VERIFY
+
+                int result = WinVerifyTrust(IntPtr.Zero, WintrustActionGenericVerifyV2, ref data);
+                data.dwStateAction = 2u; // WTD_STATEACTION_CLOSE
+                WinVerifyTrust(IntPtr.Zero, WintrustActionGenericVerifyV2, ref data);
+                return result == 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (fileInfoPtr != IntPtr.Zero) Marshal.FreeHGlobal(fileInfoPtr);
+            }
         }
 
         private static void DisposeCpu()

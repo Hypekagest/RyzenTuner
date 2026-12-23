@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 
 namespace RyzenTuner.Services;
@@ -49,6 +50,92 @@ public static class SecurityHelper
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
         if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
         return TrustedGitHubHosts.Contains(uri.Host);
+    }
+
+    /// <summary>
+    /// Verifies that a URL points specifically to the official Hypekagest/RyzenTuner GitHub repository
+    /// or GitHub's official release-asset download CDN hosts (prevents redirect/cross-repo supply-chain swaps).
+    /// </summary>
+    public static bool IsTrustedRyzenTunerReleaseUrl(string? url, string repoOwner = "Hypekagest", string repoName = "RyzenTuner")
+    {
+        if (!IsTrustedGitHubHttpsUrl(url)) return false;
+        if (!Uri.TryCreate(url!.Trim(), UriKind.Absolute, out var uri)) return false;
+
+        if (uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+            uri.Host.Equals("raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+            uri.Host.Equals("codeload.github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            string expectedPrefix = $"/{repoOwner}/{repoName}/";
+            return uri.AbsolutePath.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (uri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            string expectedApiPrefix = $"/repos/{repoOwner}/{repoName}/";
+            return uri.AbsolutePath.StartsWith(expectedApiPrefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // GitHub release asset CDN hosts (signed short-lived asset URLs served by GitHub Releases)
+        return uri.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+               uri.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static readonly IReadOnlySet<string> TrustedZenStatesCoreSha256 = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        // Official SignPath-signed ZenStates-Core.dll bundled with RyzenTuner
+        "f918def302a1375afcc47ef6a780f136ad28c96621893c60f1adb9b671668e7e"
+    };
+
+    public static readonly IReadOnlySet<string> TrustedPawnIoSetupSha256 = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        // Official namazso/Microsoft-signed PawnIO_setup.exe bundled with RyzenTuner
+        "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
+    };
+
+    public static string ComputeFileSha256(string filePath)
+    {
+        using var fs = File.OpenRead(filePath);
+        byte[] hash = SHA256.HashData(fs);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Verifies that ZenStates-Core.dll either matches a known-good pinned SHA-256 hash
+    /// OR carries a valid Windows Authenticode digital signature (blocks unsigned tampered/trojanized DLLs).
+    /// </summary>
+    public static bool VerifyTrustedZenStatesCoreDll(string dllPath, out string computedHash)
+    {
+        computedHash = string.Empty;
+        if (string.IsNullOrWhiteSpace(dllPath) || !File.Exists(dllPath)) return false;
+        try
+        {
+            computedHash = ComputeFileSha256(dllPath);
+            if (TrustedZenStatesCoreSha256.Contains(computedHash)) return true;
+            return VerifyAuthenticodeSignature(dllPath);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Verifies PawnIO_setup.exe via pinned SHA-256 or valid Windows Authenticode digital signature.
+    /// </summary>
+    public static bool VerifyTrustedPawnIoSetupExe(string exePath, out string computedHash)
+    {
+        computedHash = string.Empty;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) return false;
+        try
+        {
+            computedHash = ComputeFileSha256(exePath);
+            if (TrustedPawnIoSetupSha256.Contains(computedHash)) return true;
+            return VerifyAuthenticodeSignature(exePath);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static bool IsSafeExternalHttpsUrl(string? url)

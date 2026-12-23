@@ -25,7 +25,7 @@ public sealed class AnonymousFleetSubmission
     public int WheaCount { get; set; }
     public int BenchmarkSc { get; set; }
     public int BenchmarkMc { get; set; }
-    public string AppVersion { get; set; } = "5.1.34";
+    public string AppVersion { get; set; } = "5.1.35";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -88,60 +88,7 @@ public sealed class CloudFleetService
         var workerDoc = workerTask.Result;
         var baselineDoc = baselineTask.Result;
 
-        var combined = new Dictionary<string, CpuFleetPrior>(StringComparer.OrdinalIgnoreCase);
-
-        if (baselineDoc != null)
-        {
-            foreach (var m in baselineDoc.Models)
-            {
-                if (string.IsNullOrWhiteSpace(m.CpuKey) || m.SampleCount <= 0) continue;
-                combined[m.CpuKey] = new CpuFleetPrior
-                {
-                    CpuKey = m.CpuKey,
-                    SampleCount = m.SampleCount,
-                    MeanStableCo = m.MeanStableCo,
-                    StdDevCo = m.StdDevCo,
-                    MeanAllCoreMHz = m.MeanAllCoreMHz,
-                    MeanGamingPeakMHz = m.MeanGamingPeakMHz,
-                    MeanVoltageV = m.MeanVoltageV,
-                    MeanBenchSc = m.MeanBenchSc,
-                    MeanBenchMc = m.MeanBenchMc
-                };
-            }
-        }
-
-        int liveCommunitySamples = 0;
-        if (workerDoc != null)
-        {
-            foreach (var live in workerDoc.Models)
-            {
-                if (string.IsNullOrWhiteSpace(live.CpuKey) || live.SampleCount <= 0) continue;
-                liveCommunitySamples += live.SampleCount;
-
-                if (combined.TryGetValue(live.CpuKey, out var basePrior))
-                {
-                    // Blend live community observations on top of baseline priors and sum sample counts
-                    double baseW = Math.Min(basePrior.SampleCount, 100);
-                    double liveW = live.SampleCount * 5.0;
-                    double sumW = Math.Max(1.0, baseW + liveW);
-
-                    basePrior.MeanStableCo = Math.Round((basePrior.MeanStableCo * baseW + live.MeanStableCo * liveW) / sumW, 2);
-                    if (live.MeanAllCoreMHz > 1000)
-                        basePrior.MeanAllCoreMHz = (int)Math.Round((basePrior.MeanAllCoreMHz * baseW + live.MeanAllCoreMHz * liveW) / sumW);
-                    if (live.MeanGamingPeakMHz > 1000)
-                        basePrior.MeanGamingPeakMHz = (int)Math.Round((basePrior.MeanGamingPeakMHz * baseW + live.MeanGamingPeakMHz * liveW) / sumW);
-                    if (live.MeanVoltageV >= 0.70 && live.MeanVoltageV <= 1.55)
-                        basePrior.MeanVoltageV = Math.Round((basePrior.MeanVoltageV * baseW + live.MeanVoltageV * liveW) / sumW, 3);
-                    if (live.MeanBenchSc > 0) basePrior.MeanBenchSc = live.MeanBenchSc;
-                    if (live.MeanBenchMc > 0) basePrior.MeanBenchMc = live.MeanBenchMc;
-                    basePrior.SampleCount += live.SampleCount;
-                }
-                else
-                {
-                    combined[live.CpuKey] = live;
-                }
-            }
-        }
+        var combined = MergeSanitizedPriors(baselineDoc?.Models, workerDoc?.Models, out int liveCommunitySamples);
 
         if (combined.Count == 0)
         {
@@ -156,6 +103,143 @@ public sealed class CloudFleetService
         string liveText = liveCommunitySamples > 0 ? $" (di cui {liveCommunitySamples:N0} live community)" : "";
         return (true, mergedList.Count, totalSamples,
             $"Cloud Fleet sincronizzato! Uniti {mergedList.Count} modelli Ryzen ({totalSamples:N0} campioni totali{liveText}).");
+    }
+
+    /// <summary>
+    /// Anti-poisoning sanitizer for remote Cloud Fleet ML priors.
+    /// Rejects non-Ryzen keys, control/invisible characters, extreme outlier CO/voltage/clock values,
+    /// and clamps every numeric metric into physically safe daily Ryzen bounds.
+    /// </summary>
+    public static CpuFleetPrior? SanitizeRemotePrior(CpuFleetPrior? raw, bool isLiveCommunity)
+    {
+        if (raw == null || string.IsNullOrWhiteSpace(raw.CpuKey) || raw.SampleCount <= 0) return null;
+
+        string cleanKey = raw.CpuKey.Trim();
+        if (cleanKey.Length > 80) return null;
+        foreach (char c in cleanKey)
+        {
+            if (char.IsControl(c) || c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\u202E' || c == '\uFEFF')
+                return null;
+        }
+        if (!cleanKey.Contains("RYZEN", StringComparison.OrdinalIgnoreCase) &&
+            !cleanKey.Contains("THREADRIPPER", StringComparison.OrdinalIgnoreCase) &&
+            !cleanKey.Contains("EPYC", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        // Reject poisoned/malicious outliers completely rather than letting them bias averages
+        if (double.IsNaN(raw.MeanStableCo) || double.IsInfinity(raw.MeanStableCo) || raw.MeanStableCo < -50.0 || raw.MeanStableCo > 30.0)
+            return null;
+        if (double.IsNaN(raw.MeanVoltageV) || double.IsInfinity(raw.MeanVoltageV) || (raw.MeanVoltageV > 0 && (raw.MeanVoltageV < 0.70 || raw.MeanVoltageV > 1.45)))
+            return null;
+        if (raw.MeanAllCoreMHz > 0 && (raw.MeanAllCoreMHz < 2000 || raw.MeanAllCoreMHz > 6800))
+            return null;
+        if (raw.MeanGamingPeakMHz > 0 && (raw.MeanGamingPeakMHz < 2200 || raw.MeanGamingPeakMHz > 7000))
+            return null;
+
+        // Require at least 3 corroborated community samples before accepting an unverified brand-new model key
+        if (isLiveCommunity && raw.SampleCount < 3)
+            return null;
+
+        return new CpuFleetPrior
+        {
+            CpuKey = cleanKey,
+            SampleCount = Math.Clamp(raw.SampleCount, 1, 100_000),
+            MeanStableCo = Math.Round(Math.Clamp(raw.MeanStableCo, -35.0, 5.0), 2),
+            StdDevCo = Math.Round(double.IsFinite(raw.StdDevCo) ? Math.Clamp(raw.StdDevCo, 1.0, 15.0) : 6.0, 2),
+            MeanAllCoreMHz = raw.MeanAllCoreMHz > 0 ? Math.Clamp(raw.MeanAllCoreMHz, 2500, 6200) : 0,
+            MeanGamingPeakMHz = raw.MeanGamingPeakMHz > 0 ? Math.Clamp(raw.MeanGamingPeakMHz, 3000, 6500) : 0,
+            MeanVoltageV = raw.MeanVoltageV > 0 ? Math.Round(Math.Clamp(raw.MeanVoltageV, 0.85, 1.35), 3) : 0.0,
+            MeanBenchSc = Math.Clamp(raw.MeanBenchSc, 0, 100_000),
+            MeanBenchMc = Math.Clamp(raw.MeanBenchMc, 0, 1_000_000)
+        };
+    }
+
+    /// <summary>
+    /// Merges curated baseline priors with live community priors using anti-Sybil bounded influence:
+    /// even if bots flood SampleCount=999999, live community data can shift curated baselines by at most 35%
+    /// and never outside tight physical drift corridors around curated silicon priors.
+    /// </summary>
+    public static Dictionary<string, CpuFleetPrior> MergeSanitizedPriors(
+        IEnumerable<CpuFleetPrior>? baselineModels,
+        IEnumerable<CpuFleetPrior>? liveModels,
+        out int liveCommunitySamples)
+    {
+        var combined = new Dictionary<string, CpuFleetPrior>(StringComparer.OrdinalIgnoreCase);
+        liveCommunitySamples = 0;
+
+        if (baselineModels != null)
+        {
+            foreach (var rawBase in baselineModels)
+            {
+                var cleanBase = SanitizeRemotePrior(rawBase, isLiveCommunity: false);
+                if (cleanBase != null)
+                {
+                    combined[cleanBase.CpuKey] = cleanBase;
+                }
+            }
+        }
+
+        const int MaxNewCommunityModels = 64;
+        int addedCommunityModels = 0;
+
+        if (liveModels != null)
+        {
+            foreach (var rawLive in liveModels)
+            {
+                var live = SanitizeRemotePrior(rawLive, isLiveCommunity: true);
+                if (live == null) continue;
+
+                if (combined.TryGetValue(live.CpuKey, out var basePrior))
+                {
+                    liveCommunitySamples += live.SampleCount;
+
+                    // Anti-Sybil bounded weight: live community influence is capped at <= 35% of curated baseline!
+                    double baseW = Math.Clamp(basePrior.SampleCount, 20.0, 200.0);
+                    double rawLiveW = Math.Min(live.SampleCount, 200) * 0.5;
+                    double liveW = Math.Min(rawLiveW, baseW * 0.538); // 0.538 / 1.538 == 35.0% max pull
+                    double sumW = Math.Max(1.0, baseW + liveW);
+
+                    // Corridor-clamp live drift relative to curated baseline before blending
+                    double safeLiveCo = Math.Clamp(live.MeanStableCo, basePrior.MeanStableCo - 12.0, basePrior.MeanStableCo + 12.0);
+                    basePrior.MeanStableCo = Math.Round((basePrior.MeanStableCo * baseW + safeLiveCo * liveW) / sumW, 2);
+
+                    if (live.MeanAllCoreMHz > 0)
+                    {
+                        double safeLiveAllCore = basePrior.MeanAllCoreMHz > 0
+                            ? Math.Clamp(live.MeanAllCoreMHz, basePrior.MeanAllCoreMHz - 500, basePrior.MeanAllCoreMHz + 500)
+                            : live.MeanAllCoreMHz;
+                        basePrior.MeanAllCoreMHz = (int)Math.Round((basePrior.MeanAllCoreMHz * baseW + safeLiveAllCore * liveW) / sumW);
+                    }
+                    if (live.MeanGamingPeakMHz > 0)
+                    {
+                        double safeLivePeak = basePrior.MeanGamingPeakMHz > 0
+                            ? Math.Clamp(live.MeanGamingPeakMHz, basePrior.MeanGamingPeakMHz - 500, basePrior.MeanGamingPeakMHz + 500)
+                            : live.MeanGamingPeakMHz;
+                        basePrior.MeanGamingPeakMHz = (int)Math.Round((basePrior.MeanGamingPeakMHz * baseW + safeLivePeak * liveW) / sumW);
+                    }
+                    if (live.MeanVoltageV >= 0.85 && live.MeanVoltageV <= 1.35)
+                    {
+                        double safeLiveV = basePrior.MeanVoltageV > 0
+                            ? Math.Clamp(live.MeanVoltageV, basePrior.MeanVoltageV - 0.10, basePrior.MeanVoltageV + 0.10)
+                            : live.MeanVoltageV;
+                        basePrior.MeanVoltageV = Math.Round((basePrior.MeanVoltageV * baseW + safeLiveV * liveW) / sumW, 3);
+                    }
+                    if (live.MeanBenchSc > 0) basePrior.MeanBenchSc = live.MeanBenchSc;
+                    if (live.MeanBenchMc > 0) basePrior.MeanBenchMc = live.MeanBenchMc;
+                    basePrior.SampleCount = Math.Min(1_000_000, basePrior.SampleCount + live.SampleCount);
+                }
+                else if (addedCommunityModels < MaxNewCommunityModels)
+                {
+                    liveCommunitySamples += live.SampleCount;
+                    combined[live.CpuKey] = live;
+                    addedCommunityModels++;
+                }
+            }
+        }
+
+        return combined;
     }
 
     private static async Task<FleetPriorsDocument?> TryFetchPriorsAsync(string url)

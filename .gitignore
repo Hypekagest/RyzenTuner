@@ -12,3 +12,9 @@ crash.log
 *.suo
 *.zip
 .vs/
+*.pem
+*.key
+*.pfx
+*.p12
+*signing*private*
+secrets/

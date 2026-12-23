@@ -1715,13 +1715,30 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         if (Safety.SupportsManualAllCoreOc)
         {
-            ActiveManualFreqMHz = _mlEngine.PredictOptimalAllCoreFreqMHz(Topology);
+            int predictedFreq = _mlEngine.PredictOptimalAllCoreFreqMHz(Topology);
+            ActiveManualFreqMHz = predictedFreq;
+            double safePairedV = ComputeSafePairedVoltageV(predictedFreq, Safety);
+            if (ActiveManualVoltageV < safePairedV)
+            {
+                ActiveManualVoltageV = safePairedV;
+            }
         }
 
         SaveCurrentProfile();
         RefreshAiPredictions();
         LastSmuActionBanner = $"Predizioni RyzenPilot AI applicate e salvate in '{SelectedProfile.Name}'.";
         AppendLog($"[RyzenPilot AI] {LastSmuActionBanner}");
+    }
+
+    /// <summary>
+    /// Ensures any automatically assigned All-Core / Hybrid P2 frequency is always paired with a safe,
+    /// realistic daily voltage (never leaving e.g. 4650 MHz starved at 1.185V!).
+    /// </summary>
+    public static double ComputeSafePairedVoltageV(int targetFreqMHz, RyzenSafetyEnvelope env)
+    {
+        int mhzAboveDefault = Math.Max(0, targetFreqMHz - env.DefaultAllCoreFreqMHz);
+        double scaled = env.DefaultAllCoreVoltageV + (mhzAboveDefault / 100.0) * 0.020;
+        return Math.Round(Math.Clamp(scaled, env.DefaultAllCoreVoltageV, env.RecommendedMaxDailyVoltageV), 3);
     }
 
     public async Task<(bool Success, string Message)> SyncCloudFleetAsync()

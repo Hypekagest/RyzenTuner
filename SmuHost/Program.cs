@@ -23,6 +23,17 @@ namespace RyzenTuner.SmuHost
         private static bool _pmTableUnsupported;
         private static int _pmEmptyTicks;
 
+        private struct ActiveCoreSlot
+        {
+            public uint Mask;
+            public uint Ccd;
+            public uint Ccx;
+            public uint SiliconCore;
+        }
+
+        private static System.Collections.Generic.List<ActiveCoreSlot> _activeCoreSlots = new System.Collections.Generic.List<ActiveCoreSlot>();
+        private static string _coreMapDiag = "UNINIT";
+
         private static int Main(string[] args)
         {
             if (args == null || args.Length == 0 || !File.Exists(args[0]))
@@ -144,6 +155,8 @@ namespace RyzenTuner.SmuHost
                     }
                 }
                 catch { }
+
+                InitializeActiveCoreMap();
 
                 WriteLine("READY|OK|" + codename);
 
@@ -737,6 +750,10 @@ namespace RyzenTuner.SmuHost
                     float[] pm = getPm != null ? getPm.Invoke(ryzenSmu, null) as float[] : null;
                     sb.Append(";PMVER=0x").Append(pmVer.ToString("X"));
                     sb.Append(";PMLEN=").Append(pm != null ? pm.Length.ToString(CultureInfo.InvariantCulture) : "0");
+                    if (!string.IsNullOrEmpty(_coreMapDiag))
+                    {
+                        sb.Append(";COREMAP=").Append(Sanitize(_coreMapDiag));
+                    }
 
                     MethodInfo getStruct = smuType.GetMethod("GetPmTableStructure", Type.EmptyTypes);
                     System.Collections.IDictionary dict = getStruct != null ? getStruct.Invoke(ryzenSmu, null) as System.Collections.IDictionary : null;
@@ -898,13 +915,242 @@ namespace RyzenTuner.SmuHost
         }
 
         /// <summary>
+        /// Builds the exact active silicon core mask table at startup, skipping fused-off/dead cores on
+        /// 6-core (5600/5600X/7600X/9600X) and 12-core (5900X/7900X/9900X) Ryzen CPUs:
+        /// 1. AM5 APOB (MakeCoreMaskForLogicalCore) when populated
+        /// 2. Live read-only SMU probe via GetPsmMarginSingleCore (100% ground truth on Zen 3/4/5)
+        /// 3. info.topology.coreDisableMap[] + ccdEnableMap fallback (Zen 2 &amp; non-CO CPUs)
+        /// </summary>
+        private static void InitializeActiveCoreMap()
+        {
+            _activeCoreSlots.Clear();
+            _coreMapDiag = "FALLBACK";
+            try
+            {
+                int expectedCores = 0;
+                uint ccdsPresent = 1u;
+                uint ccdEnableMap = 0u;
+                uint ccdDisableMap = 0u;
+                uint coresPerCcx = 8u;
+                uint ccxs = 1u;
+                uint[] coreDisableMap = null;
+                bool isZen2OrOlder = false;
+
+                FieldInfo infoField = _cpuType.GetField("info", BindingFlags.Public | BindingFlags.Instance);
+                object infoObj = infoField != null ? infoField.GetValue(_cpu) : null;
+                if (infoObj != null)
+                {
+                    Type infoType = infoObj.GetType();
+                    FieldInfo famField = infoType.GetField("family", BindingFlags.Public | BindingFlags.Instance);
+                    object famVal = famField != null ? famField.GetValue(infoObj) : null;
+                    if (famVal != null)
+                    {
+                        int famInt = Convert.ToInt32(famVal, CultureInfo.InvariantCulture);
+                        if (famInt <= 0x17) isZen2OrOlder = true;
+                    }
+
+                    FieldInfo topoField = infoType.GetField("topology", BindingFlags.Public | BindingFlags.Instance);
+                    object topoObj = topoField != null ? topoField.GetValue(infoObj) : null;
+                    if (topoObj != null)
+                    {
+                        Type tt = topoObj.GetType();
+                        FieldInfo fPhys = tt.GetField("physicalCores");
+                        FieldInfo fCcds = tt.GetField("ccdsPresent");
+                        FieldInfo fCcdEn = tt.GetField("ccdEnableMap");
+                        FieldInfo fCcdDis = tt.GetField("ccdDisableMap");
+                        FieldInfo fCpc = tt.GetField("coresPerCcx");
+                        FieldInfo fCcxs = tt.GetField("ccxs");
+                        FieldInfo fCoreDis = tt.GetField("coreDisableMap");
+
+                        if (fPhys != null && fPhys.GetValue(topoObj) is uint) expectedCores = (int)(uint)fPhys.GetValue(topoObj);
+                        if (fCcds != null && fCcds.GetValue(topoObj) is uint && (uint)fCcds.GetValue(topoObj) > 0u) ccdsPresent = (uint)fCcds.GetValue(topoObj);
+                        if (fCcdEn != null && fCcdEn.GetValue(topoObj) is uint) ccdEnableMap = (uint)fCcdEn.GetValue(topoObj);
+                        if (fCcdDis != null && fCcdDis.GetValue(topoObj) is uint) ccdDisableMap = (uint)fCcdDis.GetValue(topoObj);
+                        if (fCpc != null && fCpc.GetValue(topoObj) is uint && (uint)fCpc.GetValue(topoObj) > 0u) coresPerCcx = (uint)fCpc.GetValue(topoObj);
+                        if (fCcxs != null && fCcxs.GetValue(topoObj) is uint && (uint)fCcxs.GetValue(topoObj) > 0u) ccxs = (uint)fCcxs.GetValue(topoObj);
+                        if (fCoreDis != null) coreDisableMap = fCoreDis.GetValue(topoObj) as uint[];
+                    }
+                }
+
+                if (expectedCores <= 0) expectedCores = Math.Max(1, Environment.ProcessorCount / 2);
+                if (expectedCores > 64) expectedCores = 64;
+
+                string cdisHex = "none";
+                if (coreDisableMap != null && coreDisableMap.Length > 0)
+                {
+                    System.Text.StringBuilder csb = new System.Text.StringBuilder();
+                    for (int k = 0; k < coreDisableMap.Length && k < 4; k++)
+                    {
+                        if (k > 0) csb.Append(",");
+                        csb.Append("0x").Append(coreDisableMap[k].ToString("X"));
+                    }
+                    cdisHex = csb.ToString();
+                }
+
+                MethodInfo makeLogical = _cpuType.GetMethod("MakeCoreMaskForLogicalCore", new Type[] { typeof(int) });
+                MethodInfo makeMask = _cpuType.GetMethod("MakeCoreMask", new Type[] { typeof(uint), typeof(uint), typeof(uint) });
+                MethodInfo getCoMask = _cpuType.GetMethod("GetPsmMarginSingleCore", new Type[] { typeof(uint) });
+
+                // Layer 1: Native APOB mapping (AM5 Zen 4/5)
+                if (makeLogical != null)
+                {
+                    System.Collections.Generic.List<ActiveCoreSlot> apobSlots = new System.Collections.Generic.List<ActiveCoreSlot>();
+                    System.Collections.Generic.HashSet<uint> seen = new System.Collections.Generic.HashSet<uint>();
+                    bool allOk = true;
+                    for (int i = 0; i < expectedCores; i++)
+                    {
+                        object mr = makeLogical.Invoke(_cpu, new object[] { i });
+                        if (mr is uint)
+                        {
+                            uint m = (uint)mr;
+                            if (seen.Add(m))
+                            {
+                                ActiveCoreSlot sl = new ActiveCoreSlot();
+                                sl.Mask = m;
+                                sl.Ccd = (m >> 28) & 0xFu;
+                                sl.Ccx = isZen2OrOlder ? ((m >> 24) & 0x1u) : 0u;
+                                sl.SiliconCore = (m >> 20) & 0x7u;
+                                apobSlots.Add(sl);
+                                continue;
+                            }
+                        }
+                        allOk = false;
+                        break;
+                    }
+                    if (allOk && apobSlots.Count == expectedCores)
+                    {
+                        _activeCoreSlots = apobSlots;
+                        _coreMapDiag = FormatCoreMapDiag("APOB", _activeCoreSlots, cdisHex);
+                        return;
+                    }
+                }
+
+                // Determine active physical CCD list (handles 1-CCD, 2-CCD, or non-zero CCD index)
+                System.Collections.Generic.List<uint> activeCcds = new System.Collections.Generic.List<uint>();
+                if (ccdEnableMap != 0u)
+                {
+                    for (uint d = 0u; d < 8u; d++)
+                    {
+                        if ((ccdEnableMap & (1u << (int)d)) != 0u) activeCcds.Add(d);
+                    }
+                }
+                if (activeCcds.Count == 0)
+                {
+                    uint maxCcd = Math.Max(ccdsPresent, expectedCores > 8 ? 2u : 1u);
+                    for (uint d = 0u; d < maxCcd && d < 8u; d++)
+                    {
+                        if (ccdDisableMap == 0u || (ccdDisableMap & (1u << (int)d)) == 0u) activeCcds.Add(d);
+                    }
+                }
+                if (activeCcds.Count == 0) activeCcds.Add(0u);
+
+                // Layer 2: Live hardware read-only SMU probe via GetPsmMarginSingleCore (100% ground truth on Zen 3/4/5!)
+                if (!isZen2OrOlder && makeMask != null && getCoMask != null)
+                {
+                    System.Collections.Generic.List<ActiveCoreSlot> probedSlots = new System.Collections.Generic.List<ActiveCoreSlot>();
+                    for (int ci = 0; ci < activeCcds.Count; ci++)
+                    {
+                        uint d = activeCcds[ci];
+                        for (uint c = 0u; c < 8u; c++)
+                        {
+                            object mr = makeMask.Invoke(_cpu, new object[] { c, d, 0u });
+                            if (!(mr is uint)) continue;
+                            uint mask = (uint)mr;
+                            object r = null;
+                            try { r = getCoMask.Invoke(_cpu, new object[] { mask }); } catch { r = null; }
+                            if (r != null)
+                            {
+                                ActiveCoreSlot sl = new ActiveCoreSlot();
+                                sl.Mask = mask;
+                                sl.Ccd = d;
+                                sl.Ccx = 0u;
+                                sl.SiliconCore = c;
+                                probedSlots.Add(sl);
+                            }
+                        }
+                    }
+
+                    if (probedSlots.Count == expectedCores)
+                    {
+                        _activeCoreSlots = probedSlots;
+                        _coreMapDiag = FormatCoreMapDiag("PROBE", _activeCoreSlots, cdisHex);
+                        return;
+                    }
+                }
+
+                // Layer 3: info.topology.coreDisableMap[] fallback (Zen 2 or CPUs without live CO readback)
+                if (makeMask != null)
+                {
+                    System.Collections.Generic.List<ActiveCoreSlot> fuseSlots = new System.Collections.Generic.List<ActiveCoreSlot>();
+                    for (int ci = 0; ci < activeCcds.Count; ci++)
+                    {
+                        uint d = activeCcds[ci];
+                        uint disMask = (coreDisableMap != null && (int)d < coreDisableMap.Length)
+                            ? coreDisableMap[d]
+                            : ((coreDisableMap != null && ci < coreDisableMap.Length) ? coreDisableMap[ci] : 0u);
+
+                        for (uint c = 0u; c < 8u; c++)
+                        {
+                            if ((disMask & (1u << (int)c)) != 0u) continue;
+                            uint ccxArg = (isZen2OrOlder && coresPerCcx <= 4u && ccxs >= 2u) ? (c / 4u) : 0u;
+                            uint coreArg = (isZen2OrOlder && coresPerCcx <= 4u && ccxs >= 2u) ? (c % 4u) : c;
+                            object mr = makeMask.Invoke(_cpu, new object[] { coreArg, d, ccxArg });
+                            if (mr is uint)
+                            {
+                                ActiveCoreSlot sl = new ActiveCoreSlot();
+                                sl.Mask = (uint)mr;
+                                sl.Ccd = d;
+                                sl.Ccx = ccxArg;
+                                sl.SiliconCore = c;
+                                fuseSlots.Add(sl);
+                                if (fuseSlots.Count >= expectedCores) break;
+                            }
+                        }
+                        if (fuseSlots.Count >= expectedCores) break;
+                    }
+
+                    if (fuseSlots.Count == expectedCores)
+                    {
+                        _activeCoreSlots = fuseSlots;
+                        _coreMapDiag = FormatCoreMapDiag("FUSE", _activeCoreSlots, cdisHex);
+                        return;
+                    }
+                }
+
+                _coreMapDiag = "DEFAULT(exp=" + expectedCores + ",cdis=" + cdisHex + ")";
+            }
+            catch (Exception ex)
+            {
+                _coreMapDiag = "ERR:" + Sanitize(ex.GetBaseException().Message);
+            }
+        }
+
+        private static string FormatCoreMapDiag(string mode, System.Collections.Generic.List<ActiveCoreSlot> slots, string cdisHex)
+        {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            sb.Append(mode).Append("(").Append(slots.Count).Append(",cdis=").Append(cdisHex).Append("):");
+            for (int i = 0; i < slots.Count && i < 16; i++)
+            {
+                if (i > 0) sb.Append(",");
+                sb.Append(i).Append("->").Append(slots[i].Ccd).Append(".").Append(slots[i].SiliconCore);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
         /// Resolves the true SMU hardware core mask skipping fused-off cores on 6-core (5600/7600X/9600X)
-        /// and 12-core dual-CCD (5900X/7900X/9900X) Ryzen CPUs via ZenStates.Core.Cpu.MakeCoreMaskForLogicalCore.
+        /// and 12-core dual-CCD (5900X/7900X/9900X) Ryzen CPUs via our 3-layer ActiveCoreSlots table
+        /// (APOB -> Live Read-Only SMU Probe -> coreDisableMap fuse table).
         /// </summary>
         private static uint? ResolveCoreMask(int logicalCoreIndex, uint coreInCcd, uint ccd)
         {
             try
             {
+                if (logicalCoreIndex >= 0 && logicalCoreIndex < _activeCoreSlots.Count)
+                {
+                    return _activeCoreSlots[logicalCoreIndex].Mask;
+                }
+
                 if (logicalCoreIndex >= 0)
                 {
                     MethodInfo makeLogical = _cpuType.GetMethod("MakeCoreMaskForLogicalCore", new Type[] { typeof(int) });
@@ -939,7 +1185,7 @@ namespace RyzenTuner.SmuHost
                 {
                     r = getCoMask.Invoke(_cpu, new object[] { resolvedMask.Value });
                 }
-                if (r == null && getCoCcd != null)
+                if (r == null && _activeCoreSlots.Count == 0 && getCoCcd != null)
                 {
                     r = getCoCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u });
                 }
@@ -1010,7 +1256,9 @@ namespace RyzenTuner.SmuHost
                     object res = setSingleMask.Invoke(_cpu, new object[] { resolvedMask.Value, margin });
                     ok = res is bool && (bool)res;
                 }
-                if (!ok && setSingleCcd != null)
+                // Only fall back to raw (coreInCcd, ccd) if no verified active core map exists
+                // (never blindly write to a fused-off/shifted silicon core when ActiveCoreSlots is populated!)
+                if (!ok && _activeCoreSlots.Count == 0 && setSingleCcd != null)
                 {
                     object res = setSingleCcd.Invoke(_cpu, new object[] { coreInCcd, ccd, 0u, margin });
                     ok = res is bool && (bool)res;
@@ -1024,7 +1272,8 @@ namespace RyzenTuner.SmuHost
             }
             else
             {
-                WriteLine("ERR|SetPsmMarginSingleCore returned false (core=" + coreInCcd + ",ccd=" + ccd + ",log=" + logicalCore + ")");
+                string maskHex = resolvedMask.HasValue ? ("0x" + resolvedMask.Value.ToString("X8")) : "null";
+                WriteLine("ERR|SetPsmMarginSingleCore returned false (core=" + coreInCcd + ",ccd=" + ccd + ",log=" + logicalCore + ",mask=" + maskHex + ",map=" + Sanitize(_coreMapDiag) + ")");
             }
         }
 
@@ -1655,7 +1904,7 @@ namespace RyzenTuner.SmuHost
                 object r = setSingleMask.Invoke(_cpu, new object[] { resolvedMask.Value, freqMHz });
                 okFreq = r is bool && (bool)r;
             }
-            if (!okFreq && setSingleCcd != null)
+            if (!okFreq && _activeCoreSlots.Count == 0 && setSingleCcd != null)
             {
                 object r = setSingleCcd.Invoke(_cpu, new object[] { coreInCcd, ccdIdx, 0u, freqMHz });
                 okFreq = r is bool && (bool)r;

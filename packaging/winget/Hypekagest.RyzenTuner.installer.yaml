@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: Hypekagest.RyzenTuner
-PackageVersion: 5.1.32
+PackageVersion: 5.1.33
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.19041.0
@@ -19,7 +19,7 @@ UpgradeBehavior: install
 ElevationRequirement: elevationRequired
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Hypekagest/RyzenTuner/releases/download/v5.1.32/RyzenTuner-Setup-v5.1.32.exe
-    InstallerSha256: 2E50578E2C2CD4A46D314CE27108BE819C8DD8630EE0AB2DC78E7D34D58F8477
+    InstallerUrl: https://github.com/Hypekagest/RyzenTuner/releases/download/v5.1.33/RyzenTuner-Setup-v5.1.33.exe
+    InstallerSha256: 1CC004F787BD8F5C83349DDF107E86F57DB56F0CFDD8E55A0DA0CFA2DF032672
 ManifestType: installer
 ManifestVersion: 1.6.0

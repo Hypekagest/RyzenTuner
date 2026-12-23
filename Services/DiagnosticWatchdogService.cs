@@ -55,6 +55,7 @@ public sealed class DiagnosticSnapshotReport
 {
     public string TicketId { get; set; } = string.Empty;
     public string AnonymousClientId { get; set; } = string.Empty;
+    public string BuildChannel { get; set; } = "STABLE";
     public string AppVersion { get; set; } = "5.1.32";
     public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
     public string OsVersion { get; set; } = Environment.OSVersion.VersionString;
@@ -121,7 +122,26 @@ public sealed class DiagnosticWatchdogService
     public string LogFilePath { get; }
     public string PendingCrashPath { get; }
     public string AnonymousClientId { get; }
+    public string BuildChannel { get; }
+    public bool IsTestChannel => string.Equals(BuildChannel, "TEST", StringComparison.OrdinalIgnoreCase);
     public bool HasRecoveredPendingCrash { get; private set; }
+
+    public static string DetectBuildChannel(string? appBaseDir = null)
+    {
+        try
+        {
+            string baseDir = string.IsNullOrWhiteSpace(appBaseDir) ? AppContext.BaseDirectory : appBaseDir;
+            string markerPath = Path.Combine(baseDir, "build_channel.txt");
+            if (File.Exists(markerPath))
+            {
+                string raw = File.ReadAllText(markerPath).Trim();
+                if (raw.Equals("TEST", StringComparison.OrdinalIgnoreCase))
+                    return "TEST";
+            }
+        }
+        catch { }
+        return "STABLE";
+    }
 
     private static HttpClient CreateHttpClient()
     {
@@ -130,8 +150,11 @@ public sealed class DiagnosticWatchdogService
         return c;
     }
 
-    public DiagnosticWatchdogService(string? customLogsDirectory = null)
+    public DiagnosticWatchdogService(string? customLogsDirectory = null, string? buildChannelOverride = null)
     {
+        BuildChannel = string.IsNullOrWhiteSpace(buildChannelOverride)
+            ? DetectBuildChannel()
+            : (buildChannelOverride.Trim().Equals("TEST", StringComparison.OrdinalIgnoreCase) ? "TEST" : "STABLE");
         LogsDirectory = string.IsNullOrWhiteSpace(customLogsDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RyzenTuner", "Logs")
             : customLogsDirectory;
@@ -397,20 +420,24 @@ public sealed class DiagnosticWatchdogService
     {
         lock (_lock)
         {
-            if (_autoUploadsThisSession >= 6) return false;
-            double minsSinceLast = (DateTime.UtcNow - _lastUploadUtc).TotalMinutes;
+            int maxUploads = IsTestChannel ? 16 : 6;
+            if (_autoUploadsThisSession >= maxUploads) return false;
+            double secsSinceLast = (DateTime.UtcNow - _lastUploadUtc).TotalSeconds;
             double sessionSecs = (DateTime.UtcNow - _sessionStartUtc).TotalSeconds;
 
             // 1. Immediate flush for a recovered crash breadcrumb (once app has booted ~5s)
-            if (HasRecoveredPendingCrash && _unflushedIssueEvents > 0 && sessionSecs >= 5.0 && minsSinceLast >= 1.0)
+            if (HasRecoveredPendingCrash && _unflushedIssueEvents > 0 && sessionSecs >= 5.0 && secsSinceLast >= 30.0)
                 return true;
 
-            // 2. Auto-flush when new issues/errors occurred (debounced every 3 min)
-            if (_unflushedIssueEvents > 0 && minsSinceLast >= 3.0)
+            // 2. Auto-flush when new issues/errors occurred (TEST build: 20s debounce; STABLE: 180s debounce)
+            double issueDebounceSec = IsTestChannel ? 20.0 : 180.0;
+            if (_unflushedIssueEvents > 0 && secsSinceLast >= issueDebounceSec)
                 return true;
 
-            // 3. One clean healthy heartbeat after 45s so we also track working hardware & tick latency!
-            if (!_sentHealthyHeartbeat && sessionSecs >= 45.0 && _tickCount >= 10)
+            // 3. One clean healthy heartbeat so we also track working hardware & tick latency (TEST: 15s, STABLE: 45s)
+            double heartbeatSec = IsTestChannel ? 15.0 : 45.0;
+            int minTicks = IsTestChannel ? 4 : 10;
+            if (!_sentHealthyHeartbeat && sessionSecs >= heartbeatSec && _tickCount >= minTicks)
                 return true;
 
             return false;
@@ -480,24 +507,33 @@ public sealed class DiagnosticWatchdogService
         string liveVcoreDisplay,
         string liveTempDisplay,
         string radeonLearnedSummary,
-        string? ticketId = null)
+        string? ticketId = null,
+        NvidiaGpuInfo? nvidiaGpu = null)
     {
         string rawDump = string.Empty;
         try { rawDump = smuBridge.ReadRawSmuDiagnostics(); } catch (Exception ex) { rawDump = "ERR:" + ex.Message; }
+
+        bool useNvidia = !gpu.Safety.IsSupported && nvidiaGpu is { IsNvmlAvailable: true };
+        string gpuModel = useNvidia ? nvidiaGpu!.AdapterName : gpu.AdapterName;
+        string gpuVendor = useNvidia ? "NVIDIA" : gpu.VendorName;
+        bool gpuSupported = useNvidia ? nvidiaGpu!.Safety.IsSupported : gpu.Safety.IsSupported;
+        string ver = AutoUpdateService.GetCurrentAppVersion();
+        string taggedVer = IsTestChannel ? $"{ver}-TEST" : ver;
 
         return new DiagnosticSnapshotReport
         {
             TicketId = string.IsNullOrWhiteSpace(ticketId) ? GenerateTicketId() : ticketId,
             AnonymousClientId = AnonymousClientId,
-            AppVersion = AutoUpdateService.GetCurrentAppVersion(),
+            BuildChannel = BuildChannel,
+            AppVersion = taggedVer,
             GeneratedAtUtc = DateTime.UtcNow,
             CpuModel = topology.ProcessorName,
             CpuCodename = topology.SafetyEnvelope.Codename,
             PhysicalCores = topology.PhysicalCores,
             LogicalThreads = topology.LogicalProcessors,
-            GpuModel = gpu.AdapterName,
-            GpuVendor = gpu.VendorName,
-            GpuSupported = gpu.Safety.IsSupported,
+            GpuModel = gpuModel,
+            GpuVendor = gpuVendor,
+            GpuSupported = gpuSupported,
             IsAdmin = smuBridge.IsRunningAsAdmin,
             PawnIoInstalled = smuBridge.PawnIoDriverInstalled,
             ZenStatesLoaded = smuBridge.ZenStatesCoreLoaded,

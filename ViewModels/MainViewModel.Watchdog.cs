@@ -18,11 +18,20 @@ public sealed partial class MainViewModel
     private string _watchdogStatusText = "Watchdog & Scatola Nera attivi: rileva anche riavvii improvvisi senza WHEA e aggiorna automaticamente il feed centrale.";
     private string _watchdogHealthSummary = "✓ 0 errori rilevati  •  Avvio in corso...";
 
+    public bool IsTestBuildChannel => _watchdog.IsTestChannel;
+    public string BuildChannelLabel => _watchdog.BuildChannel;
+
     public bool AutoWatchdogTelemetryEnabled
     {
-        get => _appSettings.AutoWatchdogTelemetryEnabled;
+        get => _watchdog.IsTestChannel || _appSettings.AutoWatchdogTelemetryEnabled;
         set
         {
+            if (_watchdog.IsTestChannel && !value)
+            {
+                // TEST diagnostic build requires anonymous technical telemetry per installer consent.
+                OnPropertyChanged();
+                return;
+            }
             if (_appSettings.AutoWatchdogTelemetryEnabled != value)
             {
                 _appSettings.AutoWatchdogTelemetryEnabled = value;
@@ -58,8 +67,11 @@ public sealed partial class MainViewModel
     private void InitializeDiagnosticWatchdog()
     {
         _smuBridge.DiagnosticLogged += (cat, msg) => _watchdog.Record(cat, msg, 15);
-        _watchdog.Record("BOOT", $"RyzenTuner v{AutoUpdateService.GetCurrentAppVersion()} | CPU={Topology.ProcessorName} ({Safety.Codename}, {Topology.PhysicalCores}C/{Topology.LogicalProcessors}T)");
-        _watchdog.Record("BOOT", $"GPU={RadeonGpu.AdapterName} ({RadeonGpu.VendorName}, Supported={RadeonGpu.Safety.IsSupported}) | Admin={_smuBridge.IsRunningAsAdmin} | PawnIO={_smuBridge.PawnIoDriverInstalled} | ZenStates={_smuBridge.ZenStatesCoreLoaded} | SmuLive={_smuBridge.LiveSmuWriteReady}");
+        _watchdog.Record("BOOT", $"RyzenTuner v{AutoUpdateService.GetCurrentAppVersion()} [{_watchdog.BuildChannel}] | CPU={Topology.ProcessorName} ({Safety.Codename}, {Topology.PhysicalCores}C/{Topology.LogicalProcessors}T)");
+        string gpuBootInfo = IsNvidiaGpuDetected && !IsRadeonGpuSupported
+            ? $"GPU={NvidiaGpu.AdapterName} (NVIDIA NVML={NvidiaGpu.IsNvmlAvailable}, Supported={NvidiaGpu.Safety.IsSupported})"
+            : $"GPU={RadeonGpu.AdapterName} ({RadeonGpu.VendorName}, Supported={RadeonGpu.Safety.IsSupported})";
+        _watchdog.Record("BOOT", $"{gpuBootInfo} | Admin={_smuBridge.IsRunningAsAdmin} | PawnIO={_smuBridge.PawnIoDriverInstalled} | ZenStates={_smuBridge.ZenStatesCoreLoaded} | SmuLive={_smuBridge.LiveSmuWriteReady}");
 
         if (_watchdog.ConsumePendingCrash())
         {
@@ -177,7 +189,8 @@ public sealed partial class MainViewModel
             gpu: RadeonGpu,
             liveVcoreDisplay: $"{LiveVcoreDisplay} [{LiveVcoreSub}]",
             liveTempDisplay: $"{LiveTempDisplay} [{LiveTempSub}]",
-            radeonLearnedSummary: RadeonLearnedLimitsSummary);
+            radeonLearnedSummary: RadeonLearnedLimitsSummary,
+            nvidiaGpu: NvidiaGpu);
     }
 
     public (string TicketId, string ZipPath) ExportDiagnosticBundleZip(string outputZipPath)

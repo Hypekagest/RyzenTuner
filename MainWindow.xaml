@@ -42,6 +42,11 @@
                         <Border Background="#1B212D" BorderBrush="#353D4F" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="10,0,0,0" VerticalAlignment="Center">
                             <TextBlock Text="{Binding UiModeBadgeText}" FontSize="9.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" />
                         </Border>
+                        <Border Visibility="{Binding IsTestBuildChannel, Converter={StaticResource BoolToVis}}"
+                                Background="#2E2212" BorderBrush="#E5A93C" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                ToolTip="Versione TEST: telemetria diagnostica tecnica anonima attiva come accettato in fase di installazione (zero dati personali).">
+                            <TextBlock Text="TEST" FontSize="9.5" FontWeight="Bold" Foreground="#F5C97B" />
+                        </Border>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <!-- Dynamic IT / EN Language Toggle -->

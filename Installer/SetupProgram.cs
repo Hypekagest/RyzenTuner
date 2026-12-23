@@ -24,6 +24,8 @@ namespace RyzenTunerSetup
     internal static class Program
     {
         public const string AppVersion = "5.1.32";
+        public const string BuildChannel = "STABLE";
+        public static bool IsTestChannel { get { return string.Equals(BuildChannel, "TEST", StringComparison.OrdinalIgnoreCase); } }
         public const string AppDisplayName = "RyzenTuner";
         public const string Publisher = "Hypekagest";
         public const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RyzenTuner_Hypekagest";
@@ -39,6 +41,7 @@ namespace RyzenTunerSetup
             bool uninstallMode = false;
             bool silentMode = false;
             bool skipShortcuts = false;
+            bool acceptTestTelemetry = false;
             string customDir = null;
 
             for (int i = 0; i < args.Length; i++)
@@ -50,6 +53,8 @@ namespace RyzenTunerSetup
                     silentMode = true;
                 else if (a.Equals("--no-shortcuts", StringComparison.OrdinalIgnoreCase))
                     skipShortcuts = true;
+                else if (a.Equals("--accept-test-telemetry", StringComparison.OrdinalIgnoreCase))
+                    acceptTestTelemetry = true;
                 else if (a.Equals("--dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     customDir = args[++i];
             }
@@ -61,6 +66,11 @@ namespace RyzenTunerSetup
 
             if (silentMode)
             {
+                if (IsTestChannel && !acceptTestTelemetry)
+                {
+                    Console.Error.WriteLine("Installazione silente TEST bloccata: specifica --accept-test-telemetry per confermare il consenso obbligatorio alla telemetria diagnostica anonima.");
+                    return 2;
+                }
                 string target = string.IsNullOrEmpty(customDir) ? GetDefaultInstallDir() : customDir;
                 string err;
                 bool ok = InstallCore(target, !skipShortcuts, !skipShortcuts, !skipShortcuts, null, out err);
@@ -215,6 +225,17 @@ namespace RyzenTunerSetup
                             if (onProgress != null) onProgress(pct, "Installazione: " + entry.Name);
                         }
                     }
+                }
+
+                // Write or clean channel marker file so RyzenTuner knows whether it is running as TEST or STABLE
+                string channelMarker = Path.Combine(installDir, "build_channel.txt");
+                if (IsTestChannel)
+                {
+                    File.WriteAllText(channelMarker, "TEST" + Environment.NewLine);
+                }
+                else if (File.Exists(channelMarker))
+                {
+                    try { File.Delete(channelMarker); } catch { }
                 }
 
                 // Copy self as Uninstall.exe inside install folder
@@ -416,6 +437,7 @@ namespace RyzenTunerSetup
         private CheckBox _chkPawnIo;
         private CheckBox _chkLaunchAfter;
         private CheckBox _chkAcceptLicense;
+        private CheckBox _chkAcceptTestTelemetry;
         private Button _btnInstall;
         private Button _btnCancel;
         private Button _btnBrowse;
@@ -430,8 +452,10 @@ namespace RyzenTunerSetup
 
         public SetupWizardForm(string customDir)
         {
-            Text = "Installazione RyzenTuner v" + Program.AppVersion + " — by Hypekagest";
-            ClientSize = new Size(640, 520);
+            Text = Program.IsTestChannel
+                ? ("Installazione RyzenTuner TEST v" + Program.AppVersion + " (Build Diagnostica) — by Hypekagest")
+                : ("Installazione RyzenTuner v" + Program.AppVersion + " — by Hypekagest");
+            ClientSize = new Size(640, Program.IsTestChannel ? 656 : 520);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -471,16 +495,20 @@ namespace RyzenTunerSetup
 
             Label lblTitle = new Label
             {
-                Text = "RYZENTUNER v" + Program.AppVersion + " — INSTALLAZIONE GUIDATA",
+                Text = Program.IsTestChannel
+                    ? ("RYZENTUNER TEST v" + Program.AppVersion + " — BUILD DIAGNOSTICA")
+                    : ("RYZENTUNER v" + Program.AppVersion + " — INSTALLAZIONE GUIDATA"),
                 Font = new Font("Segoe UI", 13.5f, FontStyle.Bold),
-                ForeColor = _accentOrange,
+                ForeColor = Program.IsTestChannel ? Color.FromArgb(245, 201, 123) : _accentOrange,
                 Location = new Point(84, 16),
                 AutoSize = true
             };
             Label lblSub = new Label
             {
-                Text = "AMD Ryzen CPU, DRAM & Radeon RX 6000–9000 Tuning Suite (Zero-WinRing0) • by Hypekagest © 2026",
-                Font = new Font("Segoe UI", 9f),
+                Text = Program.IsTestChannel
+                    ? "Versione TEST per beta tester • Telemetria diagnostica tecnica anonima obbligatoria • by Hypekagest © 2026"
+                    : "AMD Ryzen CPU, DRAM & GPU Tuning Suite (Zero-WinRing0) • by Hypekagest © 2026",
+                Font = new Font("Segoe UI", 8.8f),
                 ForeColor = _accentCyan,
                 Location = new Point(85, 45),
                 AutoSize = true
@@ -614,6 +642,53 @@ namespace RyzenTunerSetup
             Controls.Add(optCard);
             y += optCard.Height + 10;
 
+            // Mandatory Transparent Telemetry Disclosure Card (TEST build ONLY!)
+            if (Program.IsTestChannel)
+            {
+                Panel testCard = new Panel
+                {
+                    Location = new Point(22, y),
+                    Size = new Size(596, 126),
+                    BackColor = Color.FromArgb(40, 31, 18)
+                };
+                testCard.Paint += delegate(object sender, PaintEventArgs e)
+                {
+                    using (Pen pen = new Pen(Color.FromArgb(229, 169, 60), 1))
+                    {
+                        e.Graphics.DrawRectangle(pen, 0, 0, testCard.Width - 1, testCard.Height - 1);
+                    }
+                };
+                testCard.Controls.Add(new Label
+                {
+                    Text = "TELEMETRIA DIAGNOSTICA OBBLIGATORIA — VERSIONE TEST",
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(245, 201, 123),
+                    Location = new Point(12, 8),
+                    AutoSize = true
+                });
+                testCard.Controls.Add(new Label
+                {
+                    Text = "Questa versione TEST invia automaticamente in background solo dati tecnici anonimizzati (crash app, errori SMU/ADLX/NVML, sensori, micro-freeze UI, eventi stabilità WHEA-18/19, TDR 4101 e Kernel-Power 41, modello CPU/GPU) per migliorare RyzenTuner senza interrompere il normale utilizzo. ZERO file personali, ZERO nomi utente, ZERO dati privati.",
+                    Font = new Font("Segoe UI", 8.3f),
+                    ForeColor = _textPrimary,
+                    Location = new Point(12, 28),
+                    Size = new Size(572, 54)
+                });
+                _chkAcceptTestTelemetry = new CheckBox
+                {
+                    Text = "Accetto obbligatoriamente la raccolta di telemetria diagnostica anonima per la versione TEST (per rifiutare, annulla e usa la versione Stable).",
+                    Checked = false,
+                    Location = new Point(12, 84),
+                    Size = new Size(572, 36),
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(255, 214, 130)
+                };
+                _chkAcceptTestTelemetry.CheckedChanged += delegate { UpdateInstallButtonEnabled(); };
+                testCard.Controls.Add(_chkAcceptTestTelemetry);
+                Controls.Add(testCard);
+                y += testCard.Height + 10;
+            }
+
             // License Checkbox
             _chkAcceptLicense = new CheckBox
             {
@@ -623,7 +698,7 @@ namespace RyzenTunerSetup
                 AutoSize = true,
                 ForeColor = _textMuted
             };
-            _chkAcceptLicense.CheckedChanged += delegate { if (!_installing && !_finished) _btnInstall.Enabled = _chkAcceptLicense.Checked; };
+            _chkAcceptLicense.CheckedChanged += delegate { UpdateInstallButtonEnabled(); };
             Controls.Add(_chkAcceptLicense);
             y += 28;
 
@@ -679,6 +754,15 @@ namespace RyzenTunerSetup
 
             Controls.Add(_btnCancel);
             Controls.Add(_btnInstall);
+            UpdateInstallButtonEnabled();
+        }
+
+        private void UpdateInstallButtonEnabled()
+        {
+            if (_installing || _finished || _btnInstall == null) return;
+            bool licenseOk = _chkAcceptLicense != null && _chkAcceptLicense.Checked;
+            bool testTelemetryOk = !Program.IsTestChannel || (_chkAcceptTestTelemetry != null && _chkAcceptTestTelemetry.Checked);
+            _btnInstall.Enabled = licenseOk && testTelemetryOk;
         }
 
         private Panel CreateCard(int x, int y, int w, int h)

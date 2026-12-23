@@ -598,8 +598,8 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
 public sealed class HybridOcConfig
 {
     public bool Enabled { get; set; }
-    public int P2EnterLoadPercent { get; set; } = 70;
-    public int P1ReturnLoadPercent { get; set; } = 45;
+    public int P2EnterLoadPercent { get; set; } = 50;
+    public int P1ReturnLoadPercent { get; set; } = 30;
     public int HysteresisSeconds { get; set; } = 2;
 
     // P2 Heavy All-Core target (0 = resolved dynamically from RyzenSafetyEnvelope)

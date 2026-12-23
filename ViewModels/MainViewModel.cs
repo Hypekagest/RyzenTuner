@@ -125,8 +125,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     // Hybrid OC State
     private bool _hybridOcEnabled;
     private string _hybridOcStateBadge = "Inattivo";
-    private int _hybridP2EnterLoad = 70;
-    private int _hybridP1ReturnLoad = 45;
+    private int _hybridP2EnterLoad = 50;
+    private int _hybridP1ReturnLoad = 30;
     private int _hybridHysteresisSec = 2;
     private int _hybridThermalAbortC = 88;
     private bool _hybridRevertOnWhea = true;
@@ -595,8 +595,31 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public string HybridOcStateBadge { get => _hybridOcStateBadge; set { _hybridOcStateBadge = value; OnPropertyChanged(); } }
-    public int HybridP2EnterLoad { get => _hybridP2EnterLoad; set { _hybridP2EnterLoad = Math.Clamp(value, 40, 95); OnPropertyChanged(); PersistHybridTargetSettings(); } }
-    public int HybridP1ReturnLoad { get => _hybridP1ReturnLoad; set { _hybridP1ReturnLoad = Math.Clamp(value, 15, 75); OnPropertyChanged(); PersistHybridTargetSettings(); } }
+    public int HybridP2EnterLoad
+    {
+        get => _hybridP2EnterLoad;
+        set
+        {
+            _hybridP2EnterLoad = Math.Clamp(value, 25, 95);
+            OnPropertyChanged();
+            if (_hybridP1ReturnLoad > _hybridP2EnterLoad - 10)
+            {
+                _hybridP1ReturnLoad = Math.Max(10, _hybridP2EnterLoad - 10);
+                OnPropertyChanged(nameof(HybridP1ReturnLoad));
+            }
+            PersistHybridTargetSettings();
+        }
+    }
+    public int HybridP1ReturnLoad
+    {
+        get => _hybridP1ReturnLoad;
+        set
+        {
+            _hybridP1ReturnLoad = Math.Clamp(value, 10, Math.Max(10, _hybridP2EnterLoad - 10));
+            OnPropertyChanged();
+            PersistHybridTargetSettings();
+        }
+    }
     public int HybridHysteresisSec { get => _hybridHysteresisSec; set { _hybridHysteresisSec = Math.Clamp(value, 1, 15); OnPropertyChanged(); PersistHybridTargetSettings(); } }
     public int HybridThermalAbortC { get => _hybridThermalAbortC; set { _hybridThermalAbortC = Math.Clamp(value, 70, Safety.HardMaxThermalC); OnPropertyChanged(); PersistHybridTargetSettings(); } }
     public bool HybridRevertOnWhea { get => _hybridRevertOnWhea; set { _hybridRevertOnWhea = value; OnPropertyChanged(); PersistHybridTargetSettings(); } }
@@ -716,8 +739,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(HybridP2DisplaySub));
             SaveCurrentProfile();
         }
-        _hybridP2EnterLoad = 70;
-        _hybridP1ReturnLoad = 45;
+        _hybridP2EnterLoad = 50;
+        _hybridP1ReturnLoad = 30;
         _hybridHysteresisSec = 2;
         _hybridThermalAbortC = Safety.DefaultThermalAbortC;
         _hybridRevertOnWhea = true;
@@ -806,8 +829,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             }
         }
         // Restore saved Hybrid OC target clock, voltage & thresholds (Hybrid OC switch itself stays OFF until manually activated!)
-        if (_appSettings.SavedHybridP2EnterLoad.HasValue) _hybridP2EnterLoad = Math.Clamp(_appSettings.SavedHybridP2EnterLoad.Value, 40, 95);
-        if (_appSettings.SavedHybridP1ReturnLoad.HasValue) _hybridP1ReturnLoad = Math.Clamp(_appSettings.SavedHybridP1ReturnLoad.Value, 15, 75);
+        if (_appSettings.SavedHybridP2EnterLoad.HasValue) _hybridP2EnterLoad = Math.Clamp(_appSettings.SavedHybridP2EnterLoad.Value, 25, 95);
+        if (_appSettings.SavedHybridP1ReturnLoad.HasValue) _hybridP1ReturnLoad = Math.Clamp(_appSettings.SavedHybridP1ReturnLoad.Value, 10, Math.Max(10, _hybridP2EnterLoad - 10));
         if (_appSettings.SavedHybridHysteresisSec.HasValue) _hybridHysteresisSec = Math.Clamp(_appSettings.SavedHybridHysteresisSec.Value, 1, 15);
         if (_appSettings.SavedHybridThermalAbortC.HasValue) _hybridThermalAbortC = Math.Clamp(_appSettings.SavedHybridThermalAbortC.Value, 70, Safety.HardMaxThermalC);
         if (_appSettings.SavedHybridRevertOnWhea.HasValue) _hybridRevertOnWhea = _appSettings.SavedHybridRevertOnWhea.Value;

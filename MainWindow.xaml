@@ -902,13 +902,13 @@
                                         <TextBlock Text="Soglia ingresso P2 All-Core (Carico %)" FontSize="12.5" />
                                         <TextBlock Text="{Binding HybridP2EnterLoad, StringFormat={}{0}%}" HorizontalAlignment="Right" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" />
                                     </DockPanel>
-                                    <Slider Minimum="40" Maximum="95" Value="{Binding HybridP2EnterLoad}" TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,0,0,10" />
+                                    <Slider Minimum="25" Maximum="95" Value="{Binding HybridP2EnterLoad}" TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,0,0,10" />
 
                                     <DockPanel Margin="0,0,0,2">
                                         <TextBlock Text="Soglia ritorno P1 Gaming (Carico %)" FontSize="12.5" />
                                         <TextBlock Text="{Binding HybridP1ReturnLoad, StringFormat={}{0}%}" HorizontalAlignment="Right" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" />
                                     </DockPanel>
-                                    <Slider Minimum="15" Maximum="75" Value="{Binding HybridP1ReturnLoad}" TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,0,0,10" />
+                                    <Slider Minimum="10" Maximum="80" Value="{Binding HybridP1ReturnLoad}" TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,0,0,10" />
 
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>

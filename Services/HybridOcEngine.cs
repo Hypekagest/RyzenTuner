@@ -101,7 +101,7 @@ public sealed class HybridOcEngine
         }
 
         int hysteresisSec = Math.Clamp(config.HysteresisSeconds, 1, 15);
-        int safeP2Enter = Math.Clamp(config.P2EnterLoadPercent, 50, 98);
+        int safeP2Enter = Math.Clamp(config.P2EnterLoadPercent, 25, 95);
         int safeP1Return = Math.Clamp(config.P1ReturnLoadPercent, 10, Math.Max(10, safeP2Enter - 10));
         DateTime now = DateTime.UtcNow;
 

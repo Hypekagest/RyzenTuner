@@ -1488,22 +1488,24 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             var createdProfile = SaveAutoTunerCoAsNewProfile();
             if (AutoCalibrateProfilesTableAndEnableHybrid && !_diagnosticCts.IsCancellationRequested)
             {
-                DiagnosticProgress = 85;
-                DiagnosticStatus = "Fase 3/3: calibrazione automatica Profiles Table (Single-Core 1T-4T + ALL AVX2) & attivazione Hybrid OC...";
-                AppendLog("[Auto-Tuner -> Profiles Table] Avvio calibrazione automatica Single-Core 1T-4T & ALL (AVX2) per lo switch dinamico Hybrid OC...");
+                DiagnosticProgress = 80;
+                DiagnosticStatus = "Sequenza Completa: Fase A (Max Clock 1T ogni singolo core) -> Fase B (Scalata All-Core) -> Fase C (ALL AVX2) -> Hybrid OC...";
+                AppendLog("[Auto-Tuner -> Sequenza Completa] Avvio test clock massimo singolo core uno per uno + scalata All-Core/ALL (GAME) + verifica ALL (AVX2)...");
                 var scRes = await _perCoreOcAutoTuner.RunLightThreadSingleCoreOcAsync(
                     Topology, Cores, ActiveManualFreqMHz, ActiveManualVoltageV,
                     secondsPerStep: Math.Clamp(SecondsPerCore / 2, 6, 15),
                     thermalAbortC: HybridThermalAbortC,
                     cancellationToken: _diagnosticCts.Token,
-                    stepMHz: 25);
+                    stepMHz: 25,
+                    testEveryCoreIndividually: true,
+                    escalateAllCoreFromScratch: true);
                 if (scRes.Success)
                 {
                     UpdateProfilesTableFromSingleCoreOc(scRes);
                     SingleCoreOcProgress = 100;
                     SingleCoreOcStatus = scRes.Summary;
                     HybridOcEnabled = true;
-                    AppendLog($"[Auto-Tuner -> Hybrid OC] Profiles Table calibrata e Hybrid OC Dinamico attivato automaticamente! ({scRes.Summary})");
+                    AppendLog($"[Auto-Tuner -> Hybrid OC] Sequenza completa terminata! Profiles Table calibrata e Hybrid OC Dinamico attivato automaticamente! ({scRes.Summary})");
                 }
             }
 
@@ -1791,7 +1793,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 secondsPerStep: Math.Clamp(PerCoreGamingSeconds / 2, 8, 25),
                 thermalAbortC: HybridThermalAbortC,
                 cancellationToken: _singleCoreOcCts.Token,
-                stepMHz: GamingOcStepMHz);
+                stepMHz: GamingOcStepMHz,
+                testEveryCoreIndividually: true,
+                escalateAllCoreFromScratch: true);
 
             if (res.Success)
             {
@@ -1841,6 +1845,24 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         int vid9T = (int)Math.Round(Safety.ClampVoltage(res.Certified9T16TVoltageV) * 1000.0);
         int vidGame = (int)Math.Round(Safety.ClampVoltage(res.CertifiedAllGameVoltageV) * 1000.0);
         int vidAvx = (int)Math.Round(Safety.ClampVoltage(res.CertifiedAvx2VoltageV) * 1000.0);
+
+        // Persist per-core certified max 1T frequencies into CoreTelemetry & active TuningProfile!
+        if (res.CertifiedMaxMHzByCore != null && res.CertifiedMaxMHzByCore.Count > 0)
+        {
+            foreach (var kv in res.CertifiedMaxMHzByCore)
+            {
+                var core = Cores.FirstOrDefault(c => c.CoreIndex == kv.Key);
+                if (core != null) core.MeasuredMaxBoostMHz = kv.Value;
+                if (SelectedProfile != null) SelectedProfile.PerCoreMaxFreqMHz[kv.Key] = kv.Value;
+            }
+        }
+
+        if (res.UsedActiveSingleCoreOc && res.CertifiedAllGameFreqMHz >= Safety.MinManualFreqMHz)
+        {
+            ActiveManualFreqMHz = res.CertifiedAllGameFreqMHz;
+            ActiveManualVoltageV = res.CertifiedAllGameVoltageV;
+            SaveCurrentProfile();
+        }
 
         void SetTier(string name, int freq, int vidMv, bool dynamicMode)
         {

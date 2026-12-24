@@ -15,6 +15,9 @@ public sealed class PerCoreOcProgressEventArgs : EventArgs
 public sealed class SingleCoreTierOcResult
 {
     public bool Success { get; init; }
+    public Dictionary<int, int> CertifiedMaxMHzByCore { get; init; } = new();
+    public bool TestedEveryCoreIndividually { get; init; }
+    public bool EscalatedAllCoreFromScratch { get; init; }
     public int Certified1T4TFreqMHz { get; init; }
     public double Certified1T4TVoltageV { get; init; }
     public int Certified5T8TFreqMHz { get; init; }
@@ -836,10 +839,12 @@ public sealed class PerCoreOcAutoTuner
     }
 
     /// <summary>
-    /// Dedicated Single-Core / Light-Thread (1T-4T) OC Escalation + Heavy AVX2 Tier Certification.
-    /// Tests 1-2 best/preferred cores at higher clocks (using equal or slightly higher safe light-load voltage within
-    /// VoltageWarningThresholdV), then verifies a cooler heavy ALL (AVX2) all-core tier so every row of the
-    /// Profiles Table (1T-4T, 5T-8T, 9T-16T, ALL (GAME), ALL (AVX2)) has real hardware-tested clocks & voltages!
+    /// Complete 3-Phase Silicon Frequency Calibration (called after Per-Core CO):
+    ///   Phase A (0..50%): Per-Core Max Stable Clock Discovery ONE BY ONE on EVERY physical core (Core 0..N-1)!
+    ///                     Certifies each core's real 1T ceiling (higher clock at equal or slightly higher safe light-load voltage)
+    ///                     and derives 1T-4T and 5T-8T directly from real measured per-core silicon limits.
+    ///   Phase B (50..80%): Full Upward All-Core / ALL (GAME) Escalation from safe stock baseline (+25 MHz steps -> backoff -25 MHz -> confirm).
+    ///   Phase C (80..98%): Heavy ALL (AVX2) All-Core Verification (real AVX2 stress -> cooler safe AVX2 freq & undervolt VID).
     /// </summary>
     public async Task<SingleCoreTierOcResult> RunLightThreadSingleCoreOcAsync(
         CpuTopologyInfo topology,
@@ -849,117 +854,197 @@ public sealed class PerCoreOcAutoTuner
         int secondsPerStep,
         int thermalAbortC,
         CancellationToken cancellationToken,
-        int stepMHz = 25)
+        int stepMHz = 25,
+        bool testEveryCoreIndividually = true,
+        bool escalateAllCoreFromScratch = true)
     {
         var env = topology.SafetyEnvelope;
         int step = AllCoreOcAutoTuner.NormalizeStepMHz(stepMHz);
-        int sec = Math.Clamp(secondsPerStep, 6, 45);
+        int perCoreSec = Math.Clamp(secondsPerStep / 2, 4, 15);
+        int multiSec = Math.Clamp(secondsPerStep, 6, 30);
         int safeThermalAbort = Math.Min(thermalAbortC, env.HardMaxThermalC);
 
-        int baseFreq = baseAllCoreFreqMHz >= env.MinManualFreqMHz
-            ? env.ClampFrequencyMHz(baseAllCoreFreqMHz)
-            : env.DefaultAllCoreFreqMHz;
-        double baseVolt = baseAllCoreVoltageV >= env.MinSafeVoltageV
-            ? env.ClampVoltage(baseAllCoreVoltageV)
-            : env.DefaultAllCoreVoltageV;
+        int startBaseFreq = env.DefaultAllCoreFreqMHz;
+        double startBaseVolt = env.DefaultAllCoreVoltageV;
+        if (!escalateAllCoreFromScratch && baseAllCoreFreqMHz >= env.MinManualFreqMHz)
+        {
+            startBaseFreq = env.ClampFrequencyMHz(baseAllCoreFreqMHz);
+            startBaseVolt = baseAllCoreVoltageV >= env.MinSafeVoltageV ? env.ClampVoltage(baseAllCoreVoltageV) : env.DefaultAllCoreVoltageV;
+        }
 
-        // Pick top 2 preferred CPPC / lowest-CO physical cores for 1T-2T / 1T-4T light-thread stress
-        var bestCores = cores
-            .OrderBy(c => c.CppcRank > 0 ? c.CppcRank : 99)
-            .ThenBy(c => c.CurveOptimizerOffset)
-            .Take(Math.Min(2, Math.Max(1, cores.Count)))
-            .ToList();
-
-        // Safe light-load voltage ceiling: allows up to +60 mV over All-Core for Single-Core higher frequency stability,
+        // Safe light-load voltage ceiling: allows up to +60 mV over base All-Core for Single-Core higher frequency stability,
         // strictly capped at env.VoltageWarningThresholdV (e.g. <= 1.275V on Vermeer, never entering red danger zone!)
-        double lightMaxSafeVolt = Math.Round(Math.Min(env.VoltageWarningThresholdV, env.ClampVoltage(baseVolt + 0.060)), 3);
-        int best1T4TFreq = env.ClampFrequencyMHz(baseFreq + 100);
-        double best1T4TVolt = lightMaxSafeVolt;
+        double lightMaxSafeVolt = Math.Round(Math.Min(env.VoltageWarningThresholdV, env.ClampVoltage(startBaseVolt + 0.060)), 3);
+        var certifiedByCore = new Dictionary<int, int>();
         bool usedActive1T = false;
+        var coresToTest = testEveryCoreIndividually
+            ? cores.OrderBy(c => c.CoreIndex).ToList()
+            : cores.OrderBy(c => c.CppcRank > 0 ? c.CppcRank : 99).ThenBy(c => c.CurveOptimizerOffset).Take(Math.Min(2, Math.Max(1, cores.Count))).ToList();
 
-        Log($"[Single-Core 1T-4T OC] Avvio test OC carichi leggeri (1T-4T) sui core preferiti [{string.Join(", ", bestCores.Select(c => "#" + c.CoreIndex))}] + verifica ALL (AVX2)...");
+        // ============================================================
+        // PHASE A (0..50%): PER-CORE MAX STABLE CLOCK — CORE BY CORE!
+        // ============================================================
+        Log($"[Sequenza Completa • Fase A] Test clock massimo singolo core uno per uno su {coresToTest.Count} core ({perCoreSec}s/step, step +{step} MHz)...");
 
         if (env.SupportsManualAllCoreOc && _smuBridge.LiveSmuWriteReady)
         {
             usedActive1T = true;
-            int start1TFreq = env.ClampFrequencyMHz(baseFreq + step);
-            int max1TFreq = env.ClampFrequencyMHz(Math.Min(env.HardMaxManualFreqMHz, baseFreq + 225));
-            int lastStableFreq = baseFreq;
-            double lastStableVolt = Math.Round(Math.Min(lightMaxSafeVolt, baseVolt + 0.035), 3);
+            int max1TFreqCeiling = env.ClampFrequencyMHz(Math.Min(env.HardMaxManualFreqMHz, startBaseFreq + 250));
 
-            int totalSteps = Math.Max(1, ((max1TFreq - start1TFreq) / step) + 1);
-            int stepIdx = 0;
-
-            for (int tryFreq = start1TFreq; tryFreq <= max1TFreq; tryFreq += step)
+            for (int cIdx = 0; cIdx < coresToTest.Count; cIdx++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                stepIdx++;
-                double tryVolt = Math.Round(Math.Min(lightMaxSafeVolt, baseVolt + 0.025 + Math.Min(0.035, (tryFreq - baseFreq) / 200.0 * 0.035)), 3);
-                double pct = Math.Min(60.0, (stepIdx * 60.0) / totalSteps);
+                var core = coresToTest[cIdx];
+                int lastStableCoreFreq = startBaseFreq;
+                double lastStableCoreVolt = Math.Round(Math.Min(lightMaxSafeVolt, startBaseVolt + 0.025), 3);
 
-                var apply = _smuBridge.ApplySafeAllCoreOc(tryFreq, tryVolt);
-                if (!apply.Success)
+                Log($"[Core #{core.CoreIndex}] Ricerca clock massimo Single-Core (partenza {startBaseFreq + step} MHz -> tetto {max1TFreqCeiling} MHz)...");
+
+                for (int tryFreq = env.ClampFrequencyMHz(startBaseFreq + step); tryFreq <= max1TFreqCeiling; tryFreq += step)
                 {
-                    Log($"[Single-Core 1T-4T OC] SMU rifiuta {tryFreq} MHz @ {tryVolt:F3}V ({apply.Message}) -> stop escalation.");
-                    break;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    double tryVolt = Math.Round(Math.Min(lightMaxSafeVolt, startBaseVolt + 0.025 + Math.Min(0.035, (tryFreq - startBaseFreq) / 225.0 * 0.035)), 3);
+                    double pct = ((cIdx + 0.5) / Math.Max(1, coresToTest.Count)) * 50.0;
+
+                    var apply = _smuBridge.ApplySafeAllCoreOc(tryFreq, tryVolt);
+                    if (!apply.Success)
+                    {
+                        Log($"[Core #{core.CoreIndex}] SMU rifiuta {tryFreq} MHz @ {tryVolt:F3}V ({apply.Message}) -> stop core.");
+                        break;
+                    }
+
+                    var (passed, avgClk, reason) = await RunLightThreadBurstAsync(
+                        topology, new[] { core }, perCoreSec, safeThermalAbort, tryFreq, lastStableCoreFreq, tryVolt, pct,
+                        $"Fase A • Core #{core.CoreIndex} Max 1T: {tryFreq} MHz @ {tryVolt:F3}V", cancellationToken);
+
+                    if (passed)
+                    {
+                        lastStableCoreFreq = tryFreq;
+                        lastStableCoreVolt = tryVolt;
+                    }
+                    else
+                    {
+                        Log($"[Core #{core.CoreIndex}] Limite 1T raggiunto a {tryFreq} MHz ({reason}) -> backoff sicuro -25 MHz.");
+                        lastStableCoreFreq = env.ClampFrequencyMHz(Math.Max(startBaseFreq, lastStableCoreFreq - 25));
+                        break;
+                    }
                 }
 
-                // Light-thread burst (2 threads pinned to best cores — high boost, low package current!)
-                var (passed, avgClk, reason) = await RunLightThreadBurstAsync(
-                    topology, bestCores, sec, safeThermalAbort, tryFreq, lastStableFreq, tryVolt, pct,
-                    $"Single-Core 1T-4T: test {tryFreq} MHz @ {tryVolt:F3}V", cancellationToken);
-
-                if (passed)
-                {
-                    lastStableFreq = tryFreq;
-                    lastStableVolt = tryVolt;
-                    Log($"[Single-Core 1T-4T OC] ✓ {tryFreq} MHz @ {tryVolt:F3}V STABILE (avg {avgClk:F0} MHz)!");
-                }
-                else
-                {
-                    Log($"[Single-Core 1T-4T OC] ⚠ Limite raggiunto a {tryFreq} MHz ({reason}) -> backoff sicuro -25 MHz.");
-                    lastStableFreq = env.ClampFrequencyMHz(Math.Max(baseFreq, lastStableFreq - 25));
-                    break;
-                }
-            }
-
-            // Confirm certified 1T-4T frequency
-            best1T4TFreq = lastStableFreq;
-            best1T4TVolt = lastStableVolt;
-            _smuBridge.ApplySafeAllCoreOc(best1T4TFreq, best1T4TVolt);
-            var (confOk, _, confReason) = await RunLightThreadBurstAsync(
-                topology, bestCores, Math.Clamp(sec, 6, 12), safeThermalAbort, best1T4TFreq, baseFreq, best1T4TVolt, 70.0,
-                $"Conferma 1T-4T {best1T4TFreq} MHz @ {best1T4TVolt:F3}V", cancellationToken);
-            if (!confOk)
-            {
-                best1T4TFreq = env.ClampFrequencyMHz(Math.Max(baseFreq, best1T4TFreq - 25));
-                Log($"[Single-Core 1T-4T OC] Conferma rilevata al limite ({confReason}) -> margine aggiuntivo -25 MHz ({best1T4TFreq} MHz).");
+                certifiedByCore[core.CoreIndex] = lastStableCoreFreq;
+                core.MeasuredMaxBoostMHz = lastStableCoreFreq;
+                core.StatusNote = $"CO {core.CurveOptimizerOffset} • Max 1T: {lastStableCoreFreq} MHz @ {lastStableCoreVolt:F3}V";
+                Log($"[Core #{core.CoreIndex}] ✓ Certificato Max 1T = {lastStableCoreFreq} MHz @ {lastStableCoreVolt:F3}V (CO {core.CurveOptimizerOffset}).");
             }
         }
         else
         {
-            // X3D or read-only SMU: measure real PBO2+CO 1T-2T boost peak on preferred cores
-            double measuredPeak = bestCores.Max(c => c.MeasuredMaxBoostMHz > 500 ? c.MeasuredMaxBoostMHz : baseFreq + 150);
-            best1T4TFreq = env.ClampFrequencyMHz((int)Math.Round(measuredPeak));
-            best1T4TVolt = env.ClampVoltage(baseVolt);
-            Log($"[Single-Core 1T-4T OC] Modalità PBO2+CO certificata per 1T-4T: target {best1T4TFreq} MHz.");
+            // X3D or read-only SMU: measure real PBO2+CO 1T boost peak on EVERY core one by one
+            for (int cIdx = 0; cIdx < coresToTest.Count; cIdx++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var core = coresToTest[cIdx];
+                double pct = ((cIdx + 1.0) / Math.Max(1, coresToTest.Count)) * 50.0;
+                var (_, avgClk, _) = await RunLightThreadBurstAsync(
+                    topology, new[] { core }, Math.Clamp(perCoreSec, 3, 8), safeThermalAbort, 0, startBaseFreq, startBaseVolt, pct,
+                    $"Fase A • Core #{core.CoreIndex} misura boost PBO2+CO", cancellationToken);
+                int measured = env.ClampFrequencyMHz((int)Math.Round(avgClk > 500 ? avgClk : (core.MeasuredMaxBoostMHz > 500 ? core.MeasuredMaxBoostMHz : startBaseFreq + 150)));
+                certifiedByCore[core.CoreIndex] = measured;
+                core.MeasuredMaxBoostMHz = measured;
+                core.StatusNote = $"CO {core.CurveOptimizerOffset} • Boost 1T: {measured} MHz (PBO2)";
+                Log($"[Core #{core.CoreIndex}] ✓ Boost PBO2+CO misurato = {measured} MHz.");
+            }
         }
 
-        // Stage B (70..95%): Verify cooler ALL (AVX2) Heavy All-Core tier
-        int avx2Freq = env.ClampFrequencyMHz(Math.Max(env.MinManualFreqMHz, baseFreq - 75));
-        double avx2Volt = Math.Round(env.ClampVoltage(Math.Max(env.MinSafeVoltageV, baseVolt - 0.035)), 3);
+        // Derive 1T-4T and 5T-8T directly from the full per-core silicon ranking!
+        var sortedCoreFreqs = certifiedByCore.Values.OrderByDescending(f => f).ToList();
+        int best1T4TFreq = sortedCoreFreqs.Count >= 2
+            ? sortedCoreFreqs[1] // 2nd-best core ensures rock-solid 1T-4T scheduling across preferred cores
+            : (sortedCoreFreqs.Count == 1 ? sortedCoreFreqs[0] : env.ClampFrequencyMHz(startBaseFreq + 100));
+        best1T4TFreq = env.ClampFrequencyMHz((int)Math.Round(best1T4TFreq / 25.0) * 25);
+        double best1T4TVolt = lightMaxSafeVolt;
+
+        int medianCoreFreq = sortedCoreFreqs.Count > 0
+            ? sortedCoreFreqs[sortedCoreFreqs.Count / 2]
+            : startBaseFreq;
+
+        // ============================================================
+        // PHASE B (50..80%): FULL UPWARD ALL-CORE / ALL (GAME) ESCALATION!
+        // ============================================================
+        int certifiedGameFreq = startBaseFreq;
+        double certifiedGameVolt = startBaseVolt;
+
+        if (escalateAllCoreFromScratch && env.SupportsManualAllCoreOc && _smuBridge.LiveSmuWriteReady)
+        {
+            Log($"[Sequenza Completa • Fase B] Avvio scalata All-Core / ALL (GAME) da {startBaseFreq} MHz (+{step} MHz/step)...");
+            int maxGameCeiling = env.ClampFrequencyMHz(Math.Min(best1T4TFreq, Math.Min(env.HardMaxManualFreqMHz, startBaseFreq + 225)));
+            int activeThreads = Math.Clamp(topology.LogicalProcessors, 4, 32);
+            int lastStableGameFreq = startBaseFreq;
+            double lastStableGameVolt = startBaseVolt;
+
+            for (int tryFreq = startBaseFreq; tryFreq <= maxGameCeiling; tryFreq += step)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                double tryVolt = Math.Round(Math.Min(env.VoltageWarningThresholdV, Math.Max(startBaseVolt, ViewModels.MainViewModel.ComputeSafePairedVoltageV(tryFreq, env))), 3);
+                double pct = 50.0 + ((tryFreq - startBaseFreq) / Math.Max(25.0, maxGameCeiling - startBaseFreq)) * 25.0;
+
+                var apply = _smuBridge.ApplySafeAllCoreOc(tryFreq, tryVolt);
+                if (!apply.Success)
+                {
+                    Log($"[ALL (GAME)] SMU rifiuta {tryFreq} MHz @ {tryVolt:F3}V -> stop scalata.");
+                    break;
+                }
+
+                var (passed, avgClk, reason) = await RunMultiCoreGameBurstAsync(
+                    topology, activeThreads, multiSec, safeThermalAbort, tryFreq, lastStableGameFreq, tryVolt, pct,
+                    $"Fase B • Scalata ALL (GAME): {tryFreq} MHz @ {tryVolt:F3}V", cancellationToken);
+
+                if (passed)
+                {
+                    lastStableGameFreq = tryFreq;
+                    lastStableGameVolt = tryVolt;
+                    Log($"[ALL (GAME)] ✓ {tryFreq} MHz @ {tryVolt:F3}V STABILE (avg {avgClk:F0} MHz)!");
+                }
+                else
+                {
+                    Log($"[ALL (GAME)] ⚠ Limite All-Core a {tryFreq} MHz ({reason}) -> backoff sicuro -25 MHz.");
+                    lastStableGameFreq = env.ClampFrequencyMHz(Math.Max(env.MinManualFreqMHz, lastStableGameFreq - 25));
+                    break;
+                }
+            }
+
+            // Confirm certified ALL (GAME) frequency
+            certifiedGameFreq = lastStableGameFreq;
+            certifiedGameVolt = lastStableGameVolt;
+            _smuBridge.ApplySafeAllCoreOc(certifiedGameFreq, certifiedGameVolt);
+            var (confGameOk, _, confGameReason) = await RunMultiCoreGameBurstAsync(
+                topology, activeThreads, Math.Clamp(multiSec, 6, 12), safeThermalAbort, certifiedGameFreq, startBaseFreq, certifiedGameVolt, 78.0,
+                $"Fase B • Conferma ALL (GAME): {certifiedGameFreq} MHz @ {certifiedGameVolt:F3}V", cancellationToken);
+            if (!confGameOk)
+            {
+                certifiedGameFreq = env.ClampFrequencyMHz(Math.Max(env.MinManualFreqMHz, certifiedGameFreq - 25));
+                Log($"[ALL (GAME)] Conferma al limite ({confGameReason}) -> margine extra -25 MHz ({certifiedGameFreq} MHz).");
+            }
+            Log($"[ALL (GAME)] ✓ Certificato All-Core Gaming = {certifiedGameFreq} MHz @ {certifiedGameVolt:F3}V.");
+        }
+
+        // ============================================================
+        // PHASE C (80..98%): HEAVY ALL (AVX2) CERTIFICATION!
+        // ============================================================
+        int avx2Freq = env.ClampFrequencyMHz(Math.Max(env.MinManualFreqMHz, certifiedGameFreq - 50));
+        double avx2Volt = Math.Round(env.ClampVoltage(Math.Max(env.MinSafeVoltageV, certifiedGameVolt - 0.030)), 3);
 
         if (env.SupportsManualAllCoreOc && _smuBridge.LiveSmuWriteReady)
         {
-            for (int attempt = 0; attempt < 3; attempt++)
+            Log($"[Sequenza Completa • Fase C] Verifica ALL (AVX2) pesante a partire da {avx2Freq} MHz @ {avx2Volt:F3}V...");
+            for (int attempt = 0; attempt < 4; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var applyAvx = _smuBridge.ApplySafeAllCoreOc(avx2Freq, avx2Volt);
                 if (!applyAvx.Success) break;
 
                 var (avxOk, _, avxReason) = await RunAvx2AllCoreBurstAsync(
-                    topology, Math.Clamp(sec, 6, 12), safeThermalAbort, avx2Freq, avx2Volt, 78.0 + attempt * 6.0,
-                    $"Verifica ALL (AVX2): {avx2Freq} MHz @ {avx2Volt:F3}V", cancellationToken);
+                    topology, Math.Clamp(multiSec, 6, 12), safeThermalAbort, avx2Freq, avx2Volt, 82.0 + attempt * 4.0,
+                    $"Fase C • Verifica ALL (AVX2): {avx2Freq} MHz @ {avx2Volt:F3}V", cancellationToken);
 
                 if (avxOk)
                 {
@@ -971,16 +1056,21 @@ public sealed class PerCoreOcAutoTuner
             }
         }
 
-        // Derive coherent monotonic tiers between certified 1T-4T (top) and certified ALL (AVX2) (bottom)
-        int gameFreq = env.ClampFrequencyMHz(Math.Clamp(baseFreq, avx2Freq + 25, best1T4TFreq));
-        int mid5T8TFreq = env.ClampFrequencyMHz((int)Math.Round((best1T4TFreq + gameFreq) / 2.0 / 25.0) * 25);
+        // Guarantee monotonic ordering: 1T-4T >= 5T-8T >= ALL (GAME) >= 9T-16T >= ALL (AVX2)
+        best1T4TFreq = env.ClampFrequencyMHz(Math.Max(best1T4TFreq, certifiedGameFreq));
+        int gameFreq = env.ClampFrequencyMHz(Math.Clamp(certifiedGameFreq, avx2Freq, best1T4TFreq));
+        int mid5T8TFreq = env.ClampFrequencyMHz(Math.Clamp((int)Math.Round(medianCoreFreq / 25.0) * 25, gameFreq, best1T4TFreq));
+        if (mid5T8TFreq == gameFreq && best1T4TFreq > gameFreq + 25)
+        {
+            mid5T8TFreq = env.ClampFrequencyMHz((int)Math.Round((best1T4TFreq + gameFreq) / 2.0 / 25.0) * 25);
+        }
         int high9T16TFreq = env.ClampFrequencyMHz((int)Math.Round((gameFreq + avx2Freq) / 2.0 / 25.0) * 25);
 
-        double gameVolt = Math.Round(env.ClampVoltage(baseVolt), 3);
+        double gameVolt = Math.Round(env.ClampVoltage(certifiedGameVolt), 3);
         double mid5T8TVolt = Math.Round(env.ClampVoltage((best1T4TVolt + gameVolt) / 2.0), 3);
         double high9T16TVolt = Math.Round(env.ClampVoltage((gameVolt + avx2Volt) / 2.0), 3);
 
-        // Safely release SMU back to PBO2 + CO after calibration (Hybrid OC will take over dynamically!)
+        // Safely release SMU back to PBO2 + CO after calibration (Hybrid OC takes over dynamically!)
         if (_smuBridge.LiveSmuWriteReady)
         {
             _smuBridge.ApplyPboLimits(env.DefaultPptW, env.DefaultTdcA, env.DefaultEdcA, safeThermalAbort, 1);
@@ -988,8 +1078,9 @@ public sealed class PerCoreOcAutoTuner
             if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
         }
 
-        string summary = $"Profiles Table calibrata LIVE! 1T-4T: {best1T4TFreq} MHz @ {best1T4TVolt:F3}V • 5T-8T: {mid5T8TFreq} MHz • ALL (GAME): {gameFreq} MHz • ALL (AVX2): {avx2Freq} MHz @ {avx2Volt:F3}V";
-        Log($"[Single-Core + Table OC] {summary}");
+        string coreRange = sortedCoreFreqs.Count > 0 ? $" (Core 1T: {sortedCoreFreqs.Min()}–{sortedCoreFreqs.Max()} MHz)" : string.Empty;
+        string summary = $"Sequenza Completa OK{coreRange}! 1T-4T: {best1T4TFreq} MHz @ {best1T4TVolt:F3}V • 5T-8T: {mid5T8TFreq} MHz • ALL (GAME): {gameFreq} MHz @ {gameVolt:F3}V • ALL (AVX2): {avx2Freq} MHz @ {avx2Volt:F3}V";
+        Log($"[Sequenza Completa OC] {summary}");
         ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
         {
             CurrentCoreIndex = -1,
@@ -1001,6 +1092,9 @@ public sealed class PerCoreOcAutoTuner
         return new SingleCoreTierOcResult
         {
             Success = true,
+            CertifiedMaxMHzByCore = certifiedByCore,
+            TestedEveryCoreIndividually = testEveryCoreIndividually,
+            EscalatedAllCoreFromScratch = escalateAllCoreFromScratch,
             Certified1T4TFreqMHz = best1T4TFreq,
             Certified1T4TVoltageV = best1T4TVolt,
             Certified5T8TFreqMHz = mid5T8TFreq,

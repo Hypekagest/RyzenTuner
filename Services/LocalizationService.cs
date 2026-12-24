@@ -8,7 +8,7 @@ using RyzenTuner.Controls;
 namespace RyzenTuner.Services;
 
 /// <summary>
-/// Dynamic live IT / EN UI localization service (v5.1.42).
+/// Dynamic live IT / EN UI localization service (v5.1.43).
 /// - Uses LogicalTreeHelper ONLY (never descends into WPF ControlTemplate visual children,
 ///   so data-bound Button/CheckBox/RadioButton ContentPresenters like the IT/EN switch are NEVER stomped!).
 /// - Translates TextBlocks, inline Runs, Buttons, CheckBoxes, RadioButtons, DataGrid headers,
@@ -797,7 +797,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
         ["(Media "] = "(Avg ",
 
         // Complete Guide headings & paragraphs
-        ["📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.42"] = "📖  COMPLETE BEGINNER GUIDE — RYZENTUNER v5.1.42",
+        ["📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.43"] = "📖  COMPLETE BEGINNER GUIDE — RYZENTUNER v5.1.43",
         ["2. AUTO-TUNER CO (TROVA DA SOLO L'UNDERVOLT PER OGNI CORE)"] = "2. AUTO-TUNER CO (AUTOMATIC PER-CORE UNDERVOLT)",
         ["4. BENCHMARK & GRAFICI, BIOS/PROFILI, PAWNIO/WHEA & RYZENPILOT AI"] = "4. BENCHMARK & CHARTS, BIOS/PROFILES, PAWNIO/WHEA & RYZENPILOT AI",
         ["5. ENTHUSIAST LAB (STRUMENTI AVANZATI FILTRATI PER LA TUA CPU)"] = "5. ENTHUSIAST LAB (ADVANCED TOOLS FILTERED FOR YOUR CPU)",

@@ -16,15 +16,15 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Hypekagest")]
 [assembly: AssemblyProduct("RyzenTuner by Hypekagest")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Hypekagest. Tutti i diritti riservati.")]
-[assembly: AssemblyVersion("5.1.43.0")]
-[assembly: AssemblyFileVersion("5.1.43.0")]
+[assembly: AssemblyVersion("5.1.44.0")]
+[assembly: AssemblyFileVersion("5.1.44.0")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace RyzenTunerSetup
 {
     internal static class Program
     {
-        public const string AppVersion = "5.1.43";
+        public const string AppVersion = "5.1.44";
         public const string BuildChannel = "STABLE";
         public static bool IsTestChannel { get { return string.Equals(BuildChannel, "TEST", StringComparison.OrdinalIgnoreCase); } }
         public const string AppDisplayName = "RyzenTuner";

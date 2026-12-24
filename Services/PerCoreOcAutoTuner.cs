@@ -872,41 +872,92 @@ public sealed class PerCoreOcAutoTuner
             startBaseVolt = baseAllCoreVoltageV >= env.MinSafeVoltageV ? env.ClampVoltage(baseAllCoreVoltageV) : env.DefaultAllCoreVoltageV;
         }
 
-        // Safe light-load voltage ceiling: allows up to +60 mV over base All-Core for Single-Core higher frequency stability,
-        // strictly capped at env.VoltageWarningThresholdV (e.g. <= 1.275V on Vermeer, never entering red danger zone!)
-        double lightMaxSafeVolt = Math.Round(Math.Min(env.VoltageWarningThresholdV, env.ClampVoltage(startBaseVolt + 0.060)), 3);
+        // Safe light-load Single-Core voltage ceiling:
+        // At 1-2 active cores (current ~15-25A, temp 45-55°C), AMD stock FIT safely runs 1.38-1.45V with zero degradation.
+        // We allow up to 1.350V on Zen 3 / 1.300V on Zen 4/5 ONLY during 1-core light load (strictly clamped to HardMaxVoltageV),
+        // while Multi-Core / ALL (GAME) / ALL (AVX2) stay strictly <= VoltageWarningThresholdV (<= 1.275V on Zen 3)!
+        bool isZen3 = env.Generation == RyzenGeneration.Zen3Vermeer;
+        double lightMaxSafeVolt = Math.Round(Math.Min(env.HardMaxVoltageV, isZen3 ? 1.350 : 1.300), 3);
         var certifiedByCore = new Dictionary<int, int>();
         bool usedActive1T = false;
         var coresToTest = testEveryCoreIndividually
             ? cores.OrderBy(c => c.CoreIndex).ToList()
             : cores.OrderBy(c => c.CppcRank > 0 ? c.CppcRank : 99).ThenBy(c => c.CurveOptimizerOffset).Take(Math.Min(2, Math.Max(1, cores.Count))).ToList();
 
+        var cp = new TuningCheckpoint
+        {
+            Active = true,
+            TunerKind = "SingleCoreTableOc",
+            CpuModelKey = SiliconMlEngine.ExtractCpuModelKey(topology.ProcessorName),
+            StepMHz = step,
+            SecondsPerStep = perCoreSec,
+            ThermalAbortC = safeThermalAbort,
+            LastStableFreqMHz = startBaseFreq,
+            LastStableVoltageV = startBaseVolt
+        };
+
         // ============================================================
         // PHASE A (0..50%): PER-CORE MAX STABLE CLOCK — CORE BY CORE!
+        // Uses SetFrequencySingleCore (OC_CORE_MV) so non-tested weak cores stay anchored at safe base clock
+        // (NEVER forces all cores to 4950 MHz while testing 1 core!). Falls back safely to PBO2 + FMax (+200 MHz)
+        // if the motherboard/SMU does not accept per-core OC.
         // ============================================================
-        Log($"[Sequenza Completa • Fase A] Test clock massimo singolo core uno per uno su {coresToTest.Count} core ({perCoreSec}s/step, step +{step} MHz)...");
+        Log($"[Sequenza Completa • Fase A] Test clock massimo singolo core uno per uno su {coresToTest.Count} core ({perCoreSec}s/step, step +{step} MHz, tetto 1T {lightMaxSafeVolt:F3}V)...");
 
-        if (env.SupportsManualAllCoreOc && _smuBridge.LiveSmuWriteReady)
+        bool smuSupportsSingleCoreOc = false;
+        if (env.SupportsManualAllCoreOc && _smuBridge.LiveSmuWriteReady && coresToTest.Count > 0)
+        {
+            // Anchor ALL cores at safe base frequency first so Windows kernel threads on other cores stay 100% stable!
+            var anchorBase = _smuBridge.ApplySafeAllCoreOc(startBaseFreq, startBaseVolt);
+            var probeSingle = anchorBase.Success
+                ? _smuBridge.ApplySingleCoreOc(coresToTest[0].CoreIndex, startBaseFreq, startBaseVolt)
+                : new SmuApplyResult { Success = false, Message = anchorBase.Message };
+            smuSupportsSingleCoreOc = probeSingle.Success;
+
+            if (!smuSupportsSingleCoreOc)
+            {
+                Log($"[Fase A] SMU non supporta SetFrequencySingleCore ({probeSingle.Message}) -> passaggio sicuro a PBO2 + Per-Core CO + FMax (+200 MHz) senza forzare tutti i core!");
+                _smuBridge.ApplyPboLimits(env.DefaultPptW, env.DefaultTdcA, env.DefaultEdcA, safeThermalAbort, 1, targetFmaxMHz: env.ClampFrequencyMHz(startBaseFreq + 200));
+                var coMap = cores.ToDictionary(c => c.CoreIndex, c => env.ClampCo(c.CurveOptimizerOffset));
+                if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+            }
+        }
+
+        if (smuSupportsSingleCoreOc)
         {
             usedActive1T = true;
-            int max1TFreqCeiling = env.ClampFrequencyMHz(Math.Min(env.HardMaxManualFreqMHz, startBaseFreq + 250));
+            // Realistic ceiling: at most +300 MHz above stock all-core (e.g. max 4750 MHz on Ryzen 5 5600)
+            int max1TFreqCeiling = env.ClampFrequencyMHz(Math.Min(env.HardMaxManualFreqMHz, startBaseFreq + 300));
 
             for (int cIdx = 0; cIdx < coresToTest.Count; cIdx++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var core = coresToTest[cIdx];
                 int lastStableCoreFreq = startBaseFreq;
-                double lastStableCoreVolt = Math.Round(Math.Min(lightMaxSafeVolt, startBaseVolt + 0.025), 3);
+                double lastStableCoreVolt = Math.Round(Math.Min(lightMaxSafeVolt, startBaseVolt + 0.045), 3);
 
-                Log($"[Core #{core.CoreIndex}] Ricerca clock massimo Single-Core (partenza {startBaseFreq + step} MHz -> tetto {max1TFreqCeiling} MHz)...");
+                // Ensure ALL non-tested cores are parked safely at startBaseFreq before raising this single core!
+                _smuBridge.ApplySafeAllCoreOc(startBaseFreq, startBaseVolt);
+
+                Log($"[Core #{core.CoreIndex}] Ricerca clock massimo Single-Core reale via SetFrequencySingleCore ({startBaseFreq + step} -> {max1TFreqCeiling} MHz, fino a {lightMaxSafeVolt:F3}V)...");
 
                 for (int tryFreq = env.ClampFrequencyMHz(startBaseFreq + step); tryFreq <= max1TFreqCeiling; tryFreq += step)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    double tryVolt = Math.Round(Math.Min(lightMaxSafeVolt, startBaseVolt + 0.025 + Math.Min(0.035, (tryFreq - startBaseFreq) / 225.0 * 0.035)), 3);
+                    double frac = Math.Clamp((tryFreq - startBaseFreq) / 300.0, 0.0, 1.0);
+                    double tryVolt = Math.Round(Math.Min(lightMaxSafeVolt, startBaseVolt + 0.040 + frac * Math.Max(0.0, lightMaxSafeVolt - (startBaseVolt + 0.040))), 3);
                     double pct = ((cIdx + 0.5) / Math.Max(1, coresToTest.Count)) * 50.0;
 
-                    var apply = _smuBridge.ApplySafeAllCoreOc(tryFreq, tryVolt);
+                    cp.Phase = "PhaseASingleCore";
+                    cp.AttemptedCoreIndex = core.CoreIndex;
+                    cp.AttemptedFreqMHz = tryFreq;
+                    cp.AttemptedVoltageV = tryVolt;
+                    cp.LastStableFreqMHz = lastStableCoreFreq;
+                    cp.LastStableVoltageV = lastStableCoreVolt;
+                    _checkpointService?.SaveCheckpoint(cp);
+
+                    // Raise ONLY this core; keep all other cores safely at startBaseFreq!
+                    var apply = _smuBridge.ApplySingleCoreOc(core.CoreIndex, tryFreq, tryVolt);
                     if (!apply.Success)
                     {
                         Log($"[Core #{core.CoreIndex}] SMU rifiuta {tryFreq} MHz @ {tryVolt:F3}V ({apply.Message}) -> stop core.");
@@ -914,8 +965,9 @@ public sealed class PerCoreOcAutoTuner
                     }
 
                     var (passed, avgClk, reason) = await RunLightThreadBurstAsync(
-                        topology, new[] { core }, perCoreSec, safeThermalAbort, tryFreq, lastStableCoreFreq, tryVolt, pct,
-                        $"Fase A • Core #{core.CoreIndex} Max 1T: {tryFreq} MHz @ {tryVolt:F3}V", cancellationToken);
+                        topology, new[] { core }, perCoreSec, safeThermalAbort, tryFreq, startBaseFreq, tryVolt, pct,
+                        $"Fase A • Core #{core.CoreIndex} Max 1T: {tryFreq} MHz @ {tryVolt:F3}V", cancellationToken,
+                        singleCoreIndexForEmergency: core.CoreIndex);
 
                     if (passed)
                     {
@@ -924,11 +976,14 @@ public sealed class PerCoreOcAutoTuner
                     }
                     else
                     {
-                        Log($"[Core #{core.CoreIndex}] Limite 1T raggiunto a {tryFreq} MHz ({reason}) -> backoff sicuro -25 MHz.");
+                        Log($"[Core #{core.CoreIndex}] Limite 1T intercettato a {tryFreq} MHz ({reason}) -> backoff sicuro -25 MHz.");
                         lastStableCoreFreq = env.ClampFrequencyMHz(Math.Max(startBaseFreq, lastStableCoreFreq - 25));
                         break;
                     }
                 }
+
+                // Immediately park this core back to safe base clock before testing the next core!
+                _smuBridge.ApplySingleCoreOc(core.CoreIndex, startBaseFreq, startBaseVolt);
 
                 certifiedByCore[core.CoreIndex] = lastStableCoreFreq;
                 core.MeasuredMaxBoostMHz = lastStableCoreFreq;
@@ -938,7 +993,8 @@ public sealed class PerCoreOcAutoTuner
         }
         else
         {
-            // X3D or read-only SMU: measure real PBO2+CO 1T boost peak on EVERY core one by one
+            // X3D, read-only SMU, or boards without SetFrequencySingleCore:
+            // Measure real PBO2 + Per-Core CO + FMax (+200 MHz) 1T boost peak on EVERY core one by one (100% FIT safe!)
             for (int cIdx = 0; cIdx < coresToTest.Count; cIdx++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -946,7 +1002,7 @@ public sealed class PerCoreOcAutoTuner
                 double pct = ((cIdx + 1.0) / Math.Max(1, coresToTest.Count)) * 50.0;
                 var (_, avgClk, _) = await RunLightThreadBurstAsync(
                     topology, new[] { core }, Math.Clamp(perCoreSec, 3, 8), safeThermalAbort, 0, startBaseFreq, startBaseVolt, pct,
-                    $"Fase A • Core #{core.CoreIndex} misura boost PBO2+CO", cancellationToken);
+                    $"Fase A • Core #{core.CoreIndex} misura boost PBO2+CO+FMax", cancellationToken);
                 int measured = env.ClampFrequencyMHz((int)Math.Round(avgClk > 500 ? avgClk : (core.MeasuredMaxBoostMHz > 500 ? core.MeasuredMaxBoostMHz : startBaseFreq + 150)));
                 certifiedByCore[core.CoreIndex] = measured;
                 core.MeasuredMaxBoostMHz = measured;
@@ -986,6 +1042,13 @@ public sealed class PerCoreOcAutoTuner
                 cancellationToken.ThrowIfCancellationRequested();
                 double tryVolt = Math.Round(Math.Min(env.VoltageWarningThresholdV, Math.Max(startBaseVolt, ViewModels.MainViewModel.ComputeSafePairedVoltageV(tryFreq, env))), 3);
                 double pct = 50.0 + ((tryFreq - startBaseFreq) / Math.Max(25.0, maxGameCeiling - startBaseFreq)) * 25.0;
+
+                cp.Phase = "PhaseBAllCore";
+                cp.AttemptedFreqMHz = tryFreq;
+                cp.AttemptedVoltageV = tryVolt;
+                cp.LastStableFreqMHz = lastStableGameFreq;
+                cp.LastStableVoltageV = lastStableGameVolt;
+                _checkpointService?.SaveCheckpoint(cp);
 
                 var apply = _smuBridge.ApplySafeAllCoreOc(tryFreq, tryVolt);
                 if (!apply.Success)
@@ -1071,9 +1134,11 @@ public sealed class PerCoreOcAutoTuner
         double high9T16TVolt = Math.Round(env.ClampVoltage((gameVolt + avx2Volt) / 2.0), 3);
 
         // Safely release SMU back to PBO2 + CO after calibration (Hybrid OC takes over dynamically!)
+        _checkpointService?.ClearCheckpoint();
         if (_smuBridge.LiveSmuWriteReady)
         {
-            _smuBridge.ApplyPboLimits(env.DefaultPptW, env.DefaultTdcA, env.DefaultEdcA, safeThermalAbort, 1);
+            _smuBridge.ApplyPboLimits(env.DefaultPptW, env.DefaultTdcA, env.DefaultEdcA, safeThermalAbort, 1,
+                targetFmaxMHz: env.IsX3D ? 0 : env.ClampFrequencyMHz(startBaseFreq + 200));
             var coMap = cores.ToDictionary(c => c.CoreIndex, c => env.ClampCo(c.CurveOptimizerOffset));
             if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
         }
@@ -1120,20 +1185,26 @@ public sealed class PerCoreOcAutoTuner
         double targetVoltV,
         double progressPct,
         string statusLabel,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int singleCoreIndexForEmergency = -1)
     {
         int mismatch = 0;
         var samples = new List<double>();
         DateTime startUtc = DateTime.UtcNow;
-        var logicalIds = bestCores.Select(c => c.LogicalIndices.FirstOrDefault()).Distinct().ToList();
+        var logicalIds = bestCores.SelectMany(c => c.LogicalIndices.Take(2)).Distinct().ToList();
         if (logicalIds.Count == 0) logicalIds.Add(0);
+        long[] heartbeats = new long[logicalIds.Count];
+        long startTick = Environment.TickCount64;
+        for (int i = 0; i < heartbeats.Length; i++) heartbeats[i] = startTick;
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var tasks = new List<Task>();
         for (int i = 0; i < logicalIds.Count; i++)
         {
             int tid = logicalIds[i];
-            WorkloadMode mode = (i % 2 == 0) ? WorkloadMode.GamingSim : WorkloadMode.TransientBurst;
+            int hbIdx = i;
+            // Real heavy single-core stress (Avx2Heavy + TransientBurst) so unstable clocks fail checksum/stretch BEFORE BSOD!
+            WorkloadMode mode = (i % 2 == 0) ? WorkloadMode.Avx2Heavy : WorkloadMode.TransientBurst;
             tasks.Add(Task.Factory.StartNew(() =>
             {
                 IntPtr hThread = GetCurrentThread();
@@ -1141,7 +1212,8 @@ public sealed class PerCoreOcAutoTuner
                 if (tid >= 0 && tid < 64) prev = SetThreadAffinityMask(hThread, new UIntPtr(1UL << tid));
                 try
                 {
-                    var (_, ok) = PerCoreStressEngine.ExecuteWorkload(mode, cts.Token);
+                    var (_, ok) = PerCoreStressEngine.ExecuteWorkload(
+                        mode, cts.Token, () => Volatile.Write(ref heartbeats[hbIdx], Environment.TickCount64));
                     if (!ok) Interlocked.Exchange(ref mismatch, 1);
                 }
                 finally
@@ -1151,35 +1223,53 @@ public sealed class PerCoreOcAutoTuner
             }, cts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
         }
 
+        var detector = new PreCrashInstabilityDetector();
         var sw = Stopwatch.StartNew();
         try
         {
             while (sw.Elapsed.TotalSeconds < durationSec && !cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(250, cancellationToken);
-                if (Volatile.Read(ref mismatch) != 0)
-                {
-                    cts.Cancel();
-                    _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, targetVoltV);
-                    return (false, 0, "Errore calcolo aritmetico 1T-4T");
-                }
-                var (currMhz, _, _) = _telemetryService.SamplePerLogicalProcessor();
+                await Task.Delay(150, cancellationToken);
+                long nowTick = Environment.TickCount64;
+                bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
+                                     heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
+
+                var (currMhz, _, loads) = _telemetryService.SamplePerLogicalProcessor();
                 double peakClk = logicalIds.Select(tid => (tid >= 0 && tid < currMhz.Length) ? currMhz[tid] : 0.0).DefaultIfEmpty(targetFreqMHz).Max();
+                double coreLoad = logicalIds.Select(tid => (tid >= 0 && tid < loads.Length) ? loads[tid] : 0.0).DefaultIfEmpty(50.0).Max();
                 if (peakClk > 500) samples.Add(peakClk);
+
                 var sensors = _smuBridge.ReadLiveSensors();
-                if (sensors.TctlTempC.HasValue && sensors.TctlTempC.Value >= safeThermalAbort)
-                {
-                    cts.Cancel();
-                    _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, targetVoltV);
-                    return (false, peakClk, $"Limite termico {sensors.TctlTempC.Value:F1}°C");
-                }
                 var whea = _wheaMonitor.QueryRecentWheaEvents(topology, startUtc.AddSeconds(-1), 5);
-                if (whea.Count > 0)
+                bool hasMismatch = Volatile.Read(ref mismatch) != 0;
+
+                var assessment = detector.EvaluateSample(
+                    targetFreqMHz: targetFreqMHz,
+                    targetVoltV: targetVoltV,
+                    safeThermalAbortC: safeThermalAbort,
+                    measuredAvgClockMHz: peakClk,
+                    measuredAvgLoadPct: coreLoad,
+                    sensors: sensors,
+                    wheaCount: whea.Count,
+                    firstWheaType: whea.FirstOrDefault()?.ErrorType,
+                    checksumMismatch: hasMismatch,
+                    workerStalled: workerStalled,
+                    nowTickMs: nowTick,
+                    enforceTargetClockCheck: targetFreqMHz > 0 && _smuBridge.LiveSmuWriteReady && sw.ElapsedMilliseconds > 1500);
+
+                if (assessment.InstabilityDetected)
                 {
                     cts.Cancel();
-                    _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, targetVoltV);
-                    return (false, peakClk, $"Errore WHEA ({whea[0].ErrorType})");
+                    if (targetFreqMHz > 0 && _smuBridge.LiveSmuWriteReady)
+                    {
+                        if (singleCoreIndexForEmergency >= 0)
+                            _smuBridge.ApplySingleCoreOc(singleCoreIndexForEmergency, emergencySafeFreqMHz, Math.Min(targetVoltV, topology.SafetyEnvelope.DefaultAllCoreVoltageV));
+                        else
+                            _smuBridge.ApplySafeAllCoreOc(emergencySafeFreqMHz, Math.Min(targetVoltV, topology.SafetyEnvelope.DefaultAllCoreVoltageV));
+                    }
+                    return (false, peakClk, assessment.Reason);
                 }
+
                 ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
                 {
                     CurrentCoreIndex = bestCores[0].CoreIndex,

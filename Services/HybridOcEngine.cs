@@ -243,6 +243,28 @@ public sealed class HybridOcEngine
 
         if (liveTempC.HasValue) _consecutiveNullTempTicksInHeavy = 0;
 
+        // ZERO-HYSTERESIS HIGH-VOLTAGE MULTI-CORE SAFETY GUARD:
+        // If 1T-4T is running at elevated light-load Single-Core voltage (> VoltageWarningThresholdV, e.g. 1.325-1.350V),
+        // IMMEDIATELY drop (0s delay!) as soon as multi-core load, power, current, or temp rises!
+        int highLightVoltMv = (int)Math.Round(_topology.SafetyEnvelope.VoltageWarningThresholdV * 1000.0);
+        if (ActiveTierIsManual && ActiveTierVidMv > highLightVoltMv)
+        {
+            double refPpt = Math.Max(45.0, activeProfile.PptWatts > 0 ? activeProfile.PptWatts : 88.0);
+            double refEdc = Math.Max(60.0, activeProfile.EdcAmps > 0 ? activeProfile.EdcAmps : 110.0);
+            bool multiCoreSpike = averageCpuLoadPercent >= 45.0 ||
+                                  activeLoadedThreads >= 5 ||
+                                  (livePptWatts.HasValue && livePptWatts.Value >= refPpt * 0.60) ||
+                                  (liveEdcAmps.HasValue && liveEdcAmps.Value >= refEdc * 0.60) ||
+                                  (liveTempC.HasValue && liveTempC.Value >= 78.0);
+            if (multiCoreSpike && !desired.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase))
+            {
+                _pendingTierName = null;
+                _pendingTierSinceUtc = null;
+                ApplyDynamicTierRow(desired, activeProfile, config, averageCpuLoadPercent, activeLoadedThreads, isGameRunning);
+                return;
+            }
+        }
+
         // Already running this exact tier? Clear pending switch timer.
         if (desired.Name.Equals(ActiveTierName, StringComparison.OrdinalIgnoreCase))
         {
@@ -289,16 +311,73 @@ public sealed class HybridOcEngine
                                    row.VidMv >= 850;
 
         SmuApplyResult res;
-        if (applyManualFreqVolt)
+        bool is1T4TTier = row.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase);
+
+        if (applyManualFreqVolt && is1T4TTier)
         {
+            // NEVER force weak cores above their certified per-core limit during 1T-4T!
+            // If per-core certified frequencies exist, apply each core's own safe clock via ApplySingleCoreOc;
+            // if SMU rejects SetFrequencySingleCore, fall back safely to PBO2 + Per-Core CO + FMax (+200 MHz)!
             double voltV = Math.Round(row.VidMv / 1000.0, 3);
-            res = _smuBridge.ApplySafeAllCoreOc(row.TargetFreqMHz, voltV);
+            int safeBaseAllCore = activeProfile.ManualAllCoreFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz
+                ? _topology.SafetyEnvelope.ClampFrequencyMHz(activeProfile.ManualAllCoreFreqMHz)
+                : _topology.SafetyEnvelope.DefaultAllCoreFreqMHz;
+            bool perCoreApplied = false;
+            if (activeProfile.PerCoreMaxFreqMHz != null && activeProfile.PerCoreMaxFreqMHz.Count > 0)
+            {
+                var anchor = _smuBridge.ApplySafeAllCoreOc(safeBaseAllCore, Math.Min(voltV, _topology.SafetyEnvelope.VoltageWarningThresholdV));
+                if (anchor.Success)
+                {
+                    int okCount = 0;
+                    foreach (var kv in activeProfile.PerCoreMaxFreqMHz)
+                    {
+                        int cFreq = _topology.SafetyEnvelope.ClampFrequencyMHz(Math.Min(kv.Value, row.TargetFreqMHz));
+                        var sr = _smuBridge.ApplySingleCoreOc(kv.Key, cFreq, voltV);
+                        if (sr.Success) okCount++;
+                    }
+                    perCoreApplied = okCount > 0;
+                }
+            }
+
+            if (perCoreApplied)
+            {
+                res = new SmuApplyResult { Success = true, Message = $"1T-4T Per-Core OC applicato ({row.TargetFreqMHz} MHz max @ {voltV:F3}V)." };
+                CurrentState = HybridOcState.ProfileP1GamingPbo;
+                ActiveTierName = row.Name;
+                ActiveTierTargetFreqMHz = row.TargetFreqMHz;
+                ActiveTierVidMv = row.VidMv;
+                ActiveTierIsManual = true;
+            }
+            else
+            {
+                int fmax = !_topology.SafetyEnvelope.IsX3D ? _topology.SafetyEnvelope.ClampFrequencyMHz(safeBaseAllCore + 200) : 0;
+                var coMap = (row.PerCoreCo != null && row.PerCoreCo.Count > 0) ? row.PerCoreCo : activeProfile.PerCoreCoOffsets;
+                res = _smuBridge.ApplyPboLimits(row.PptWatts > 0 ? row.PptWatts : activeProfile.PptWatts,
+                    row.TdcAmps > 0 ? row.TdcAmps : activeProfile.TdcAmps,
+                    row.EdcAmps > 0 ? row.EdcAmps : activeProfile.EdcAmps,
+                    row.ThermalLimitC >= 65 ? row.ThermalLimitC : activeProfile.ThermalThrottleLimitC,
+                    row.PboScalar > 0 ? row.PboScalar : activeProfile.PboScalar,
+                    targetFmaxMHz: fmax);
+                _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+                CurrentState = HybridOcState.ProfileP1GamingPbo;
+                ActiveTierName = row.Name;
+                ActiveTierTargetFreqMHz = row.TargetFreqMHz;
+                ActiveTierVidMv = row.VidMv;
+                ActiveTierIsManual = false;
+                applyManualFreqVolt = false;
+            }
+        }
+        else if (applyManualFreqVolt)
+        {
+            // Enforce strict safe multi-core voltage cap (<= VoltageWarningThresholdV) on ALL multi-core tiers!
+            double safeMultiVolt = Math.Round(Math.Min(_topology.SafetyEnvelope.VoltageWarningThresholdV, row.VidMv / 1000.0), 3);
+            res = _smuBridge.ApplySafeAllCoreOc(row.TargetFreqMHz, safeMultiVolt);
             if (res.Success)
             {
                 CurrentState = isAvxOrManual ? HybridOcState.ProfileP2HeavyAllCore : HybridOcState.ProfileP1GamingPbo;
                 ActiveTierName = row.Name;
                 ActiveTierTargetFreqMHz = row.TargetFreqMHz;
-                ActiveTierVidMv = row.VidMv;
+                ActiveTierVidMv = (int)Math.Round(safeMultiVolt * 1000.0);
                 ActiveTierIsManual = true;
             }
         }

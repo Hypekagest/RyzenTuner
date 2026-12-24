@@ -529,13 +529,32 @@ public sealed class RadeonGpuBridge : IDisposable
     /// <summary>
     /// Clamps a RadeonTuningProfile strictly within the GPU's RDNA 2 / 3 / 4 hardware safety envelope.
     /// </summary>
-    public static RadeonTuningProfile ClampProfile(RadeonTuningProfile profile, RadeonGpuSafetyEnvelope env)
+    public static int SafeClamp(int value, int min, int max)
+        => min <= max ? Math.Clamp(value, min, max) : Math.Clamp(value, max, min);
+
+    public static RadeonTuningProfile ClampProfile(RadeonTuningProfile profile, RadeonGpuSafetyEnvelope env, RadeonDriverReadback? readback = null)
     {
-        int maxClk = Math.Clamp(profile.MaxCoreClockMHz, env.MinCoreClockMHz, env.HardMaxCoreClockMHz);
-        int minClk = Math.Clamp(profile.MinCoreClockMHz, 500, Math.Max(500, maxClk - 100));
-        int volt = Math.Clamp(profile.CoreVoltageOrOffsetMv, env.MinSafeVoltageMv, env.MaxSafeVoltageMv);
-        int vram = Math.Clamp(profile.VramClockMHz, 1000, env.HardMaxVramClockMHz);
-        int pwr = Math.Clamp(profile.PowerLimitPercent, env.MinPowerLimitPct, env.MaxPowerLimitPct);
+        int maxClk;
+        int minClk;
+        if (readback != null && readback.UsesCoreClockOffsetMHz)
+        {
+            // RDNA 4 (RX 9000 Series): ADLX reports MHz frequency offset (e.g. -500..+1000 MHz) instead of absolute MHz!
+            int offLo = Math.Max(Math.Min(readback.HwMaxCoreLo, readback.HwMaxCoreHi), -300);
+            int offHi = Math.Min(Math.Max(readback.HwMaxCoreLo, readback.HwMaxCoreHi), 300);
+            if (offLo > offHi) { offLo = -200; offHi = 200; }
+            maxClk = SafeClamp(profile.MaxCoreClockMHz, offLo, offHi);
+            int minLo = Math.Min(readback.HwMinCoreLo, readback.HwMinCoreHi);
+            int minHi = Math.Max(readback.HwMinCoreLo, readback.HwMinCoreHi);
+            minClk = SafeClamp(profile.MinCoreClockMHz, minLo, minHi);
+        }
+        else
+        {
+            maxClk = SafeClamp(profile.MaxCoreClockMHz, env.MinCoreClockMHz, env.HardMaxCoreClockMHz);
+            minClk = SafeClamp(profile.MinCoreClockMHz, 500, Math.Max(500, maxClk - 100));
+        }
+        int volt = SafeClamp(profile.CoreVoltageOrOffsetMv, env.MinSafeVoltageMv, env.MaxSafeVoltageMv);
+        int vram = SafeClamp(profile.VramClockMHz, 1000, Math.Max(1000, env.HardMaxVramClockMHz));
+        int pwr = SafeClamp(profile.PowerLimitPercent, env.MinPowerLimitPct, env.MaxPowerLimitPct);
 
         int[] temps = profile.FanTempsC is { Length: >= 5 } ? (int[])profile.FanTempsC.Clone() : new[] { 35, 50, 65, 78, 88 };
         int[] speeds = profile.FanSpeedsPct is { Length: >= 5 } ? (int[])profile.FanSpeedsPct.Clone() : new[] { 28, 38, 52, 68, 82 };

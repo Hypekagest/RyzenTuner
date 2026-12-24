@@ -1,7 +1,7 @@
 param(
-    [string]$Version = '5.1.44',
-    [string]$PayloadZip = 'f:\src\RyzenTuner\RyzenTuner-v5.1.44-win-x64.zip',
-    [string]$OutputExe = 'f:\src\RyzenTuner\RyzenTuner-Setup-v5.1.44.exe',
+    [string]$Version = '5.1.45',
+    [string]$PayloadZip = 'f:\src\RyzenTuner\RyzenTuner-v5.1.45-win-x64.zip',
+    [string]$OutputExe = 'f:\src\RyzenTuner\RyzenTuner-Setup-v5.1.45.exe',
     [ValidateSet('STABLE', 'TEST')]
     [string]$Channel = 'STABLE'
 )

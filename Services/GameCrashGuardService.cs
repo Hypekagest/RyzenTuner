@@ -46,10 +46,13 @@ public sealed class GameCrashGuardService
         RadeonDriverReadback? rb = null)
     {
         var changes = new List<string>();
+        bool coreOffsetMode = (rb is { UsesCoreClockOffsetMHz: true }) ||
+                              (env.Generation == RadeonRdnaGeneration.Rdna4Rx9000 && current.MaxCoreClockMHz <= 1200);
         int voltHi = (!env.UsesVoltageOffsetMv && rb is { IsAvailable: true, HwVoltageHi: >= 1000 })
             ? Math.Min(rb.HwVoltageHi, env.MaxSafeVoltageMv)
             : env.MaxSafeVoltageMv;
         int vramLo = rb is { IsAvailable: true, HwVramLo: >= 1500 } ? rb.HwVramLo : 1800;
+        int vramHi = Math.Max(vramLo, env.HardMaxVramClockMHz);
         int minCoreLo = rb is { IsAvailable: true, HwMinCoreLo: >= 500 } ? rb.HwMinCoreLo : 500;
 
         bool newFastTiming = current.VramFastTiming;
@@ -59,29 +62,45 @@ public sealed class GameCrashGuardService
             changes.Add("VRAM Fast Timing → OFF");
         }
 
-        int newVolt = Math.Clamp(current.CoreVoltageOrOffsetMv + 25, env.MinSafeVoltageMv, voltHi);
+        int newVolt = RadeonGpuBridge.SafeClamp(current.CoreVoltageOrOffsetMv + 25, env.MinSafeVoltageMv, voltHi);
         if (newVolt != current.CoreVoltageOrOffsetMv)
         {
             changes.Add($"Voltaggio {current.CoreVoltageOrOffsetMv} → {newVolt} mV (+25 mV)");
         }
 
-        int newVram = Math.Clamp(current.VramClockMHz - 50, vramLo, env.HardMaxVramClockMHz);
+        int newVram = RadeonGpuBridge.SafeClamp(current.VramClockMHz - 50, vramLo, vramHi);
         if (newVram != current.VramClockMHz)
         {
             changes.Add($"VRAM {current.VramClockMHz} → {newVram} MHz (-50 MHz)");
         }
 
-        int newMaxClk = Math.Clamp(current.MaxCoreClockMHz - 25, env.MinCoreClockMHz, env.HardMaxCoreClockMHz);
-        if (newMaxClk != current.MaxCoreClockMHz)
+        int newMaxClk;
+        int newMinClk;
+        if (coreOffsetMode)
         {
-            changes.Add($"Core Max {current.MaxCoreClockMHz} → {newMaxClk} MHz (-25 MHz)");
+            int offLo = rb is { IsAvailable: true } ? Math.Max(Math.Min(rb.HwMaxCoreLo, rb.HwMaxCoreHi), -300) : -300;
+            int offHi = rb is { IsAvailable: true } ? Math.Min(Math.Max(rb.HwMaxCoreLo, rb.HwMaxCoreHi), 300) : 300;
+            newMaxClk = RadeonGpuBridge.SafeClamp(current.MaxCoreClockMHz - 25, offLo, offHi);
+            if (newMaxClk != current.MaxCoreClockMHz)
+            {
+                changes.Add($"Core Offset {current.MaxCoreClockMHz:+#;-#;0} → {newMaxClk:+#;-#;0} MHz (-25 MHz)");
+            }
+            newMinClk = current.MinCoreClockMHz;
         }
-
-        int safeMinCeil = Math.Max(minCoreLo, newMaxClk - 500);
-        int newMinClk = Math.Min(current.MinCoreClockMHz, safeMinCeil);
-        if (newMinClk != current.MinCoreClockMHz)
+        else
         {
-            changes.Add($"Core Min rilassato → {newMinClk} MHz");
+            newMaxClk = RadeonGpuBridge.SafeClamp(current.MaxCoreClockMHz - 25, env.MinCoreClockMHz, env.HardMaxCoreClockMHz);
+            if (newMaxClk != current.MaxCoreClockMHz)
+            {
+                changes.Add($"Core Max {current.MaxCoreClockMHz} → {newMaxClk} MHz (-25 MHz)");
+            }
+
+            int safeMinCeil = Math.Max(minCoreLo, newMaxClk - 500);
+            newMinClk = Math.Min(current.MinCoreClockMHz, safeMinCeil);
+            if (newMinClk != current.MinCoreClockMHz)
+            {
+                changes.Add($"Core Min rilassato → {newMinClk} MHz");
+            }
         }
 
         var healed = RadeonGpuBridge.ClampProfile(new RadeonTuningProfile
@@ -101,7 +120,7 @@ public sealed class GameCrashGuardService
             FanTempsC = (int[])current.FanTempsC.Clone(),
             FanSpeedsPct = (int[])current.FanSpeedsPct.Clone(),
             UpdatedAtUtc = DateTime.UtcNow
-        }, env);
+        }, env, rb);
 
         string details = changes.Count > 0 ? string.Join(" • ", changes) : "Profilo già al pavimento sicuro Stock";
         return (healed, details);

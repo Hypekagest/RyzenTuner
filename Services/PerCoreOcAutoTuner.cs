@@ -1120,9 +1120,9 @@ public sealed class PerCoreOcAutoTuner
         }
 
         // Guarantee monotonic ordering: 1T-4T >= 5T-8T >= ALL (GAME) >= 9T-16T >= ALL (AVX2)
-        best1T4TFreq = env.ClampFrequencyMHz(Math.Max(best1T4TFreq, certifiedGameFreq));
-        int gameFreq = env.ClampFrequencyMHz(Math.Clamp(certifiedGameFreq, avx2Freq, best1T4TFreq));
-        int mid5T8TFreq = env.ClampFrequencyMHz(Math.Clamp((int)Math.Round(medianCoreFreq / 25.0) * 25, gameFreq, best1T4TFreq));
+        best1T4TFreq = env.ClampFrequencyMHz(Math.Max(best1T4TFreq, Math.Max(certifiedGameFreq, avx2Freq)));
+        int gameFreq = env.ClampFrequencyMHz(RadeonGpuBridge.SafeClamp(certifiedGameFreq, avx2Freq, best1T4TFreq));
+        int mid5T8TFreq = env.ClampFrequencyMHz(RadeonGpuBridge.SafeClamp((int)Math.Round(medianCoreFreq / 25.0) * 25, gameFreq, best1T4TFreq));
         if (mid5T8TFreq == gameFreq && best1T4TFreq > gameFreq + 25)
         {
             mid5T8TFreq = env.ClampFrequencyMHz((int)Math.Round((best1T4TFreq + gameFreq) / 2.0 / 25.0) * 25);

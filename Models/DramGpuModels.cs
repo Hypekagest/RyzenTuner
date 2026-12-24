@@ -233,6 +233,11 @@ public sealed class RadeonDriverReadback
     public int HwFanTempLo { get; init; } = 25;
     public int HwFanTempHi { get; init; } = 100;
 
+    /// <summary>True on RDNA 4 (RX 9000) where ADLX exposes core clock as MHz offset (e.g. -500..+1000 MHz) instead of absolute MHz.</summary>
+    public bool UsesCoreClockOffsetMHz => IsAvailable && (HwMaxCoreLo < 0 || HwMaxCoreHi <= 1200);
+    /// <summary>True on RDNA 4 (RX 9000) where ADLX exposes voltage as negative mV offset (e.g. -200..0 mV).</summary>
+    public bool UsesVoltageOffsetMvFromHw => IsAvailable && (HwVoltageLo < 0 || HwVoltageHi <= 200);
+
     public string Summary { get; init; } = "In attesa lettura driver ADLX...";
 }
 

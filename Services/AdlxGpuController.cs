@@ -346,6 +346,11 @@ public sealed class AdlxGpuController : IDisposable
                 ? $"Fan 5pt: {fanPoints[0].TempC}°C/{fanPoints[0].FanPercent}% → {fanPoints[4].TempC}°C/{fanPoints[4].FanPercent}%"
                 : "Fan Stock";
 
+            bool isCoreOffset = maxClkLo < 0 || maxClkHi <= 1200;
+            string coreSummary = isCoreOffset
+                ? $"Core Offset {maxClk:+#;-#;0} MHz @ {volt:+#;-#;0} mV"
+                : $"Core {minClk}–{maxClk} MHz @ {volt} mV";
+
             return new RadeonDriverReadback
             {
                 IsAvailable = true,
@@ -374,7 +379,7 @@ public sealed class AdlxGpuController : IDisposable
                 HwFanSpeedHi = fanSpdHi,
                 HwFanTempLo = fanTmpLo,
                 HwFanTempHi = fanTmpHi,
-                Summary = $"Driver ADLX Attivo ({(isAtFactory ? "STOCK" : "CUSTOM LIVE")}): Core {minClk}–{maxClk} MHz @ {volt} mV • VRAM Target {vramClk} MHz (Fast Timing {(vramTiming > 0 ? "ON" : "Default")}) • PL {pl:+#;-#;0}% • Zero-RPM {(zeroRpm ? "ON" : "OFF")} • {fanText}"
+                Summary = $"Driver ADLX Attivo ({(isAtFactory ? "STOCK" : "CUSTOM LIVE")}): {coreSummary} • VRAM Target {vramClk} MHz (Fast Timing {(vramTiming > 0 ? "ON" : "Default")}) • PL {pl:+#;-#;0}% • Zero-RPM {(zeroRpm ? "ON" : "OFF")} • {fanText}"
             };
         }
     }
@@ -392,8 +397,8 @@ public sealed class AdlxGpuController : IDisposable
                 return (new SmuApplyResult { Success = false, SimulatedOnly = true, Message = "AMD ADLX non disponibile." }, new RadeonDriverReadback());
             }
 
-            var safe = RadeonGpuBridge.ClampProfile(profile, env);
             var rbBefore = ReadDriverState();
+            var safe = RadeonGpuBridge.ClampProfile(profile, env, rbBefore);
 
             var applied = new List<string>();
             var failed = new List<string>();
@@ -410,22 +415,30 @@ public sealed class AdlxGpuController : IDisposable
                         {
                             int maxLo = Math.Min(rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi);
                             int maxHi = Math.Max(rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi);
-                            int targetMax = Math.Clamp(safe.MaxCoreClockMHz, maxLo, maxHi);
+                            int targetMax = RadeonGpuBridge.SafeClamp(safe.MaxCoreClockMHz, maxLo, maxHi);
                             int minLo = Math.Min(rbBefore.HwMinCoreLo, rbBefore.HwMinCoreHi);
-                            int targetMin = Math.Clamp(safe.MinCoreClockMHz, minLo, Math.Max(minLo, targetMax - 100));
-                            // Guard RDNA 4 negative offset (-120..0 mV) vs RDNA 2/3 absolute mV (825..1200 mV) so bounds never invert!
+                            int minHi = Math.Max(rbBefore.HwMinCoreLo, rbBefore.HwMinCoreHi);
+                            int targetMin = rbBefore.UsesCoreClockOffsetMHz
+                                ? RadeonGpuBridge.SafeClamp(safe.MinCoreClockMHz, minLo, minHi)
+                                : RadeonGpuBridge.SafeClamp(safe.MinCoreClockMHz, minLo, Math.Max(minLo, targetMax - 100));
+
+                            // Guard RDNA 4 negative offset (-200..0 mV) vs RDNA 2/3 absolute mV (825..1200 mV) so bounds never invert!
                             bool canApplyVoltage = true;
                             int vLo = rbBefore.HwVoltageLo <= rbBefore.HwVoltageHi ? rbBefore.HwVoltageLo : env.MinSafeVoltageMv;
                             int vHi = rbBefore.HwVoltageLo <= rbBefore.HwVoltageHi ? rbBefore.HwVoltageHi : env.MaxSafeVoltageMv;
-                            if (env.UsesVoltageOffsetMv && vLo > 0)
+                            if (env.UsesVoltageOffsetMv && !rbBefore.UsesVoltageOffsetMvFromHw)
                             {
                                 // RDNA 4 offset mode cannot safely write negative mV into an absolute positive-mV ADLX slot
                                 canApplyVoltage = false;
                             }
-                            int targetVolt = canApplyVoltage ? Math.Clamp(safe.CoreVoltageOrOffsetMv, vLo, vHi) : 0;
+                            int targetVolt = canApplyVoltage ? RadeonGpuBridge.SafeClamp(safe.CoreVoltageOrOffsetMv, vLo, vHi) : 0;
 
-                            // Set Max before Min if raising, Min before Max if lowering, so min < max is always valid!
-                            if (targetMax >= rbBefore.MinCoreClockMHz)
+                            if (rbBefore.UsesCoreClockOffsetMHz)
+                            {
+                                // RDNA 4 (RX 9000): apply core clock offset directly
+                                if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"CoreOffset {targetMax:+#;-#;0}MHz"); else failed.Add("CoreOffset");
+                            }
+                            else if (targetMax >= rbBefore.MinCoreClockMHz)
                             {
                                 if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"Max {targetMax}MHz"); else failed.Add("CoreMax");
                                 if (V<FnSetInt>(pIfc, 5)(pIfc, targetMin) == 0) applied.Add($"Min {targetMin}MHz"); else failed.Add("CoreMin");
@@ -452,7 +465,7 @@ public sealed class AdlxGpuController : IDisposable
                     {
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualVRAMTuning2", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
-                            int targetVram = Math.Clamp(safe.VramClockMHz, rbBefore.HwVramLo, rbBefore.HwVramHi);
+                            int targetVram = RadeonGpuBridge.SafeClamp(safe.VramClockMHz, rbBefore.HwVramLo, rbBefore.HwVramHi);
                             if (V<FnSetInt>(pIfc, 9)(pIfc, targetVram) == 0) applied.Add($"VRAM {targetVram}MHz"); else failed.Add("VRAM");
 
                             if (V<FnGetBool>(pIfc, 3)(pIfc, out byte supTim) == 0 && supTim != 0)
@@ -472,7 +485,7 @@ public sealed class AdlxGpuController : IDisposable
                     {
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualPowerTuning", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
-                            int targetPl = Math.Clamp(safe.PowerLimitPercent, rbBefore.HwPowerLimitLo, rbBefore.HwPowerLimitHi);
+                            int targetPl = RadeonGpuBridge.SafeClamp(safe.PowerLimitPercent, rbBefore.HwPowerLimitLo, rbBefore.HwPowerLimitHi);
                             if (V<FnSetInt>(pIfc, 5)(pIfc, targetPl) == 0) applied.Add($"PL {targetPl:+#;-#;0}%"); else failed.Add("PowerLimit");
                         }
                     }
@@ -504,7 +517,7 @@ public sealed class AdlxGpuController : IDisposable
                                         int fanSpdHi = Math.Max(rbBefore.HwFanSpeedLo, rbBefore.HwFanSpeedHi);
                                         int fanTempLo = Math.Min(rbBefore.HwFanTempLo, rbBefore.HwFanTempHi);
                                         int fanTempHi = Math.Max(rbBefore.HwFanTempLo, rbBefore.HwFanTempHi);
-                                        int fixedSpd = Math.Clamp(safe.FixedFanSpeedPercent, fanSpdLo, fanSpdHi);
+                                        int fixedSpd = RadeonGpuBridge.SafeClamp(safe.FixedFanSpeedPercent, fanSpdLo, fanSpdHi);
                                         int[] flatTemps = { 30, 45, 60, 75, 90 };
                                         int prevT = fanTempLo;
                                         int prevS = fanSpdLo;
@@ -515,8 +528,8 @@ public sealed class AdlxGpuController : IDisposable
                                             int rawS = safe.FixedFanSpeedEnabled ? fixedSpd : safe.FanSpeedsPct[i];
                                             int minT = prevT + (i == 0 ? 0 : 1);
                                             int maxT = Math.Max(minT, fanTempHi - (int)(4 - i));
-                                            int t = Math.Clamp(rawT, minT, maxT);
-                                            int s = Math.Clamp(rawS, prevS, Math.Max(prevS, fanSpdHi));
+                                            int t = RadeonGpuBridge.SafeClamp(rawT, minT, maxT);
+                                            int s = RadeonGpuBridge.SafeClamp(rawS, prevS, Math.Max(prevS, fanSpdHi));
                                             prevT = t;
                                             prevS = s;
 

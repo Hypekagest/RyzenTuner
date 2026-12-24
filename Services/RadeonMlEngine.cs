@@ -164,78 +164,120 @@ public sealed class RadeonMlEngine
         }
 
         var learned = TryGetGpuLimits(gpu);
+        bool usesClockOffset = driverReadback?.UsesCoreClockOffsetMHz == true;
+        bool usesVoltOffset = env.UsesVoltageOffsetMv || (driverReadback?.UsesVoltageOffsetMvFromHw == true);
 
-        int hwVoltHi = (!env.UsesVoltageOffsetMv && driverReadback is { IsAvailable: true, HwVoltageHi: >= 1000 })
-            ? Math.Min(driverReadback.HwVoltageHi, env.MaxSafeVoltageMv)
-            : env.MaxSafeVoltageMv;
-        int hwVoltLo = (!env.UsesVoltageOffsetMv && driverReadback is { IsAvailable: true, HwVoltageLo: >= 700 })
-            ? Math.Max(driverReadback.HwVoltageLo, env.MinSafeVoltageMv)
-            : env.MinSafeVoltageMv;
+        int hwVoltHi;
+        int hwVoltLo;
+        if (usesVoltOffset)
+        {
+            hwVoltLo = (driverReadback is { IsAvailable: true, UsesVoltageOffsetMvFromHw: true })
+                ? Math.Max(Math.Min(driverReadback.HwVoltageLo, driverReadback.HwVoltageHi), env.MinSafeVoltageMv)
+                : env.MinSafeVoltageMv;
+            hwVoltHi = (driverReadback is { IsAvailable: true, UsesVoltageOffsetMvFromHw: true })
+                ? Math.Min(Math.Max(driverReadback.HwVoltageLo, driverReadback.HwVoltageHi), env.MaxSafeVoltageMv)
+                : env.MaxSafeVoltageMv;
+            if (hwVoltLo > hwVoltHi) { hwVoltLo = env.MinSafeVoltageMv; hwVoltHi = env.MaxSafeVoltageMv; }
+        }
+        else
+        {
+            hwVoltHi = (driverReadback is { IsAvailable: true, HwVoltageHi: >= 1000 })
+                ? Math.Min(driverReadback.HwVoltageHi, env.MaxSafeVoltageMv)
+                : env.MaxSafeVoltageMv;
+            hwVoltLo = (driverReadback is { IsAvailable: true, HwVoltageLo: >= 700 })
+                ? Math.Max(driverReadback.HwVoltageLo, env.MinSafeVoltageMv)
+                : env.MinSafeVoltageMv;
+            if (hwVoltLo > hwVoltHi) { hwVoltLo = env.MinSafeVoltageMv; hwVoltHi = env.MaxSafeVoltageMv; }
+        }
 
         // 1. CONSERVATIVE UNIVERSAL CORE VOLTAGE (-20 mV on RDNA 2/3, -15 mV offset on RDNA 4!)
-        int targetVolt = env.UsesVoltageOffsetMv
-            ? Math.Clamp(-15, env.MinSafeVoltageMv, env.MaxSafeVoltageMv)
-            : Math.Clamp(hwVoltHi - 20, hwVoltLo, hwVoltHi);
+        int targetVolt = usesVoltOffset
+            ? RadeonGpuBridge.SafeClamp(-15, hwVoltLo, hwVoltHi)
+            : RadeonGpuBridge.SafeClamp(hwVoltHi - 20, hwVoltLo, hwVoltHi);
 
         // Hard learning override: NEVER recommend a voltage at or below a known crash voltage!
         if (learned?.HighestFailedVoltageMv is int failedVolt)
         {
-            int safeFloorVolt = Math.Clamp(failedVolt + VoltageFailBackoffMv, hwVoltLo, hwVoltHi);
+            int safeFloorVolt = RadeonGpuBridge.SafeClamp(failedVolt + VoltageFailBackoffMv, hwVoltLo, hwVoltHi);
             if (targetVolt < safeFloorVolt) targetVolt = safeFloorVolt;
         }
         else if (learned?.MinProvenStableVoltageMv is int provenVolt && provenVolt < targetVolt)
         {
             // Keep a +15 mV cushion above proven benchmark edge
-            targetVolt = Math.Clamp(provenVolt + 15, hwVoltLo, hwVoltHi);
+            targetVolt = RadeonGpuBridge.SafeClamp(provenVolt + 15, hwVoltLo, hwVoltHi);
         }
 
-        // 2. CONSERVATIVE CORE MAX CLOCK (stay at factory max by default; NEVER push beyond proven limit!)
-        int hwMaxClkHi = driverReadback?.IsAvailable == true
-            ? Math.Min(driverReadback.HwMaxCoreHi, env.HardMaxCoreClockMHz)
-            : env.HardMaxCoreClockMHz;
-        int targetMaxClk = (driverReadback is { IsAvailable: true, IsAtFactory: true, MaxCoreClockMHz: >= 1800 })
-            ? Math.Clamp(driverReadback.MaxCoreClockMHz, env.MinCoreClockMHz, hwMaxClkHi)
-            : Math.Clamp(env.DefaultMaxCoreClockMHz, env.MinCoreClockMHz, hwMaxClkHi);
-
-        if (learned?.LowestFailedMaxCoreMHz is int failedCore)
+        // 2. CONSERVATIVE CORE MAX CLOCK
+        // Supports BOTH RDNA 2/3 absolute MHz (1400..3200) AND RDNA 4 (RX 9000) offset MHz (-500..+1000)!
+        int targetMaxClk;
+        int targetMinClk;
+        if (usesClockOffset)
         {
-            targetMaxClk = Math.Clamp(Math.Min(targetMaxClk, failedCore - CoreFailBackoffMHz), env.MinCoreClockMHz, hwMaxClkHi);
+            int offLo = Math.Max(Math.Min(driverReadback!.HwMaxCoreLo, driverReadback.HwMaxCoreHi), -300);
+            int offHi = Math.Min(Math.Max(driverReadback.HwMaxCoreLo, driverReadback.HwMaxCoreHi), 300);
+            if (offLo > offHi) { offLo = -200; offHi = 200; }
+            targetMaxClk = RadeonGpuBridge.SafeClamp(0, offLo, offHi); // 0 MHz factory stock offset by default
+            if (learned?.LowestFailedMaxCoreMHz is int failedOff)
+            {
+                targetMaxClk = RadeonGpuBridge.SafeClamp(Math.Min(targetMaxClk, failedOff - CoreFailBackoffMHz), offLo, offHi);
+            }
+            int minLo = Math.Min(driverReadback.HwMinCoreLo, driverReadback.HwMinCoreHi);
+            int minHi = Math.Max(driverReadback.HwMinCoreLo, driverReadback.HwMinCoreHi);
+            targetMinClk = RadeonGpuBridge.SafeClamp(driverReadback.MinCoreClockMHz, minLo, minHi);
         }
+        else
+        {
+            int hwMaxClkHi = (driverReadback is { IsAvailable: true } && driverReadback.HwMaxCoreHi >= env.MinCoreClockMHz)
+                ? Math.Min(driverReadback.HwMaxCoreHi, env.HardMaxCoreClockMHz)
+                : env.HardMaxCoreClockMHz;
+            if (hwMaxClkHi < env.MinCoreClockMHz) hwMaxClkHi = env.HardMaxCoreClockMHz;
 
-        // Relaxed Min Core Clock (never chokes DX12 / menu load transitions!)
-        int hwMinLo = driverReadback?.IsAvailable == true ? driverReadback.HwMinCoreLo : 500;
-        int targetMinClk = Math.Clamp(targetMaxClk - 800, hwMinLo, Math.Max(hwMinLo, targetMaxClk - 600));
+            targetMaxClk = (driverReadback is { IsAvailable: true, IsAtFactory: true, MaxCoreClockMHz: >= 1800 })
+                ? RadeonGpuBridge.SafeClamp(driverReadback.MaxCoreClockMHz, env.MinCoreClockMHz, hwMaxClkHi)
+                : RadeonGpuBridge.SafeClamp(env.DefaultMaxCoreClockMHz, env.MinCoreClockMHz, hwMaxClkHi);
+
+            if (learned?.LowestFailedMaxCoreMHz is int failedCore)
+            {
+                targetMaxClk = RadeonGpuBridge.SafeClamp(Math.Min(targetMaxClk, failedCore - CoreFailBackoffMHz), env.MinCoreClockMHz, hwMaxClkHi);
+            }
+
+            // Relaxed Min Core Clock (never chokes DX12 / menu load transitions!)
+            int hwMinLo = (driverReadback is { IsAvailable: true, HwMinCoreLo: >= 300 and <= 2000 }) ? driverReadback.HwMinCoreLo : 500;
+            targetMinClk = RadeonGpuBridge.SafeClamp(targetMaxClk - 800, hwMinLo, Math.Max(hwMinLo, targetMaxClk - 600));
+        }
 
         // 3. CONSERVATIVE VRAM CLOCK (NEVER slam VBIOS ceiling; hard-respect learned crash ceiling!)
-        int hwVramLo = driverReadback is { IsAvailable: true, HwVramLo: >= 1500 } ? driverReadback.HwVramLo : Math.Max(1800, env.DefaultVramClockMHz - 40);
-        int hwVramHi = driverReadback is { IsAvailable: true, HwVramHi: > 1600 } ? Math.Min(driverReadback.HwVramHi, env.HardMaxVramClockMHz) : env.HardMaxVramClockMHz;
+        int hwVramLo = driverReadback is { IsAvailable: true, HwVramLo: >= 1200 } ? driverReadback.HwVramLo : Math.Max(1800, env.DefaultVramClockMHz - 40);
+        int hwVramHi = driverReadback is { IsAvailable: true, HwVramHi: > 1400 } ? Math.Min(driverReadback.HwVramHi, env.HardMaxVramClockMHz) : env.HardMaxVramClockMHz;
+        if (hwVramLo > hwVramHi) { hwVramLo = Math.Min(hwVramLo, env.HardMaxVramClockMHz); hwVramHi = env.HardMaxVramClockMHz; }
 
         // Default: +25% of range capped at +40 MHz (on RX 6900 XT 2000..2150 -> 2038 MHz!),
         // and NEVER higher than HwVramHi - 50 MHz (2100 MHz max on RX 6900 XT!) unless manually overridden.
         int span = Math.Max(0, hwVramHi - hwVramLo);
         int safeVramPush = span > 0 ? Math.Min(40, (int)Math.Round(span * 0.25)) : 0;
         int safeVramCeil = Math.Max(hwVramLo, hwVramHi - 50);
-        int targetVram = driverReadback is { IsAvailable: true, HwVramLo: >= 1500 }
-            ? Math.Clamp(hwVramLo + safeVramPush, hwVramLo, safeVramCeil)
-            : Math.Clamp(env.DefaultVramClockMHz, hwVramLo, safeVramCeil);
+        int targetVram = driverReadback is { IsAvailable: true, HwVramLo: >= 1200 }
+            ? RadeonGpuBridge.SafeClamp(hwVramLo + safeVramPush, hwVramLo, safeVramCeil)
+            : RadeonGpuBridge.SafeClamp(env.DefaultVramClockMHz, hwVramLo, safeVramCeil);
 
         // HARD LEARNING OVERRIDE: if GPU ever crashed at VRAM X (e.g. 2150), NEVER recommend > X - 50 (e.g. 2100)!
         if (learned?.LowestFailedVramMHz is int failedVram)
         {
-            int hardLearnedVramCeil = Math.Clamp(failedVram - VramFailBackoffMHz, hwVramLo, hwVramHi);
+            int hardLearnedVramCeil = RadeonGpuBridge.SafeClamp(failedVram - VramFailBackoffMHz, hwVramLo, hwVramHi);
             if (targetVram > hardLearnedVramCeil) targetVram = hardLearnedVramCeil;
             if (learned.MaxProvenStableVramMHz is int provenVram && provenVram <= hardLearnedVramCeil && provenVram > targetVram)
             {
-                targetVram = Math.Clamp(provenVram, hwVramLo, hardLearnedVramCeil);
+                targetVram = RadeonGpuBridge.SafeClamp(provenVram, hwVramLo, hardLearnedVramCeil);
             }
         }
         else if (learned?.MaxProvenStableVramMHz is int provenStableVram && provenStableVram > targetVram)
         {
-            targetVram = Math.Clamp(provenStableVram, hwVramLo, safeVramCeil);
+            targetVram = RadeonGpuBridge.SafeClamp(provenStableVram, hwVramLo, safeVramCeil);
         }
 
         // Moderate Power Limit (+5% universal headroom)
-        int targetPl = Math.Min(driverReadback?.IsAvailable == true ? driverReadback.HwPowerLimitHi : env.MaxPowerLimitPct, 5);
+        int plHi = driverReadback?.IsAvailable == true ? Math.Max(driverReadback.HwPowerLimitLo, driverReadback.HwPowerLimitHi) : env.MaxPowerLimitPct;
+        int targetPl = Math.Min(plHi, 5);
 
         return RadeonGpuBridge.ClampProfile(new RadeonTuningProfile
         {
@@ -248,7 +290,7 @@ public sealed class RadeonMlEngine
             PowerLimitPercent = targetPl,
             ZeroRpmEnabled = true,
             MaxFanSpeedPercent = 75
-        }, env);
+        }, env, driverReadback);
     }
 
     /// <summary>

@@ -180,13 +180,20 @@ public sealed partial class MainViewModel
             case "FIX_RDNA_MINCLOCK":
                 if (IsRadeonGpuSupported)
                 {
-                    int targetMin = Math.Clamp(RadeonProfile.MaxCoreClockMHz - 100, RadeonGpu.Safety.MinCoreClockMHz, RadeonProfile.MaxCoreClockMHz - 50);
-                    RadeonProfile.MinCoreClockMHz = targetMin;
-                    OnPropertyChanged(nameof(RadeonMinClockMHz));
-                    var gpuRes = ApplyRadeonProfileLive();
-                    FpsAdvisorActionBanner = (gpuRes.Success && !gpuRes.SimulatedOnly)
-                        ? $"Fix applicato: Min Clock GPU fissato a {targetMin} MHz (Max {RadeonProfile.MaxCoreClockMHz} MHz) — anti-downclock attivo!"
-                        : $"Profilo aggiornato a Min {targetMin} MHz ({gpuRes.Message}).";
+                    if (RadeonDriverReadback.UsesCoreClockOffsetMHz)
+                    {
+                        FpsAdvisorActionBanner = "Su RDNA 4 (RX 9000) il Min Clock è gestito automaticamente dal firmware PMFW (modalità Offset MHz).";
+                    }
+                    else
+                    {
+                        int targetMin = RadeonGpuBridge.SafeClamp(RadeonProfile.MaxCoreClockMHz - 100, RadeonGpu.Safety.MinCoreClockMHz, Math.Max(RadeonGpu.Safety.MinCoreClockMHz, RadeonProfile.MaxCoreClockMHz - 50));
+                        RadeonProfile.MinCoreClockMHz = targetMin;
+                        OnPropertyChanged(nameof(RadeonMinClockMHz));
+                        var gpuRes = ApplyRadeonProfileLive();
+                        FpsAdvisorActionBanner = (gpuRes.Success && !gpuRes.SimulatedOnly)
+                            ? $"Fix applicato: Min Clock GPU fissato a {targetMin} MHz (Max {RadeonProfile.MaxCoreClockMHz} MHz) — anti-downclock attivo!"
+                            : $"Profilo aggiornato a Min {targetMin} MHz ({gpuRes.Message}).";
+                    }
                     _ = RunFpsSystemAuditAsync();
                 }
                 else if (IsNvidiaGpuSupported)

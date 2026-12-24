@@ -480,20 +480,65 @@ public sealed partial class MainViewModel
         }
     }
 
-    // Dynamic hardware-accurate slider limits (real ADLX VBIOS ranges clamped within safety envelope!)
-    public int RadeonSliderMinCoreLo => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwMinCoreLo : 500;
-    public int RadeonSliderMinCoreHi => Math.Max(RadeonSliderMinCoreLo + 100, RadeonMaxClockMHz - 100);
-    public int RadeonSliderMaxCoreLo => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwMaxCoreLo, _radeonGpu.Safety.MinCoreClockMHz) : _radeonGpu.Safety.MinCoreClockMHz;
-    public int RadeonSliderMaxCoreHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwMaxCoreHi, _radeonGpu.Safety.HardMaxCoreClockMHz) : _radeonGpu.Safety.HardMaxCoreClockMHz;
+    // Dynamic hardware-accurate slider limits (100% RDNA 4 offset-safe & mathematically guaranteed Lo <= Hi!)
+    public int RadeonSliderMinCoreLo
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return 500;
+            return Math.Min(_radeonDriverReadback.HwMinCoreLo, _radeonDriverReadback.HwMinCoreHi);
+        }
+    }
+    public int RadeonSliderMinCoreHi
+    {
+        get
+        {
+            if (_radeonDriverReadback.UsesCoreClockOffsetMHz)
+                return Math.Max(RadeonSliderMinCoreLo, Math.Max(_radeonDriverReadback.HwMinCoreLo, _radeonDriverReadback.HwMinCoreHi));
+            return Math.Max(RadeonSliderMinCoreLo + 100, RadeonMaxClockMHz - 100);
+        }
+    }
+    public int RadeonSliderMaxCoreLo
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.MinCoreClockMHz;
+            if (_radeonDriverReadback.UsesCoreClockOffsetMHz)
+            {
+                int lo = Math.Max(Math.Min(_radeonDriverReadback.HwMaxCoreLo, _radeonDriverReadback.HwMaxCoreHi), -300);
+                int hi = Math.Min(Math.Max(_radeonDriverReadback.HwMaxCoreLo, _radeonDriverReadback.HwMaxCoreHi), 300);
+                return lo <= hi ? lo : -200;
+            }
+            int absLo = Math.Max(_radeonDriverReadback.HwMaxCoreLo, _radeonGpu.Safety.MinCoreClockMHz);
+            int absHi = Math.Min(_radeonDriverReadback.HwMaxCoreHi, _radeonGpu.Safety.HardMaxCoreClockMHz);
+            return absLo <= absHi ? absLo : _radeonGpu.Safety.MinCoreClockMHz;
+        }
+    }
+    public int RadeonSliderMaxCoreHi
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.HardMaxCoreClockMHz;
+            if (_radeonDriverReadback.UsesCoreClockOffsetMHz)
+            {
+                int lo = Math.Max(Math.Min(_radeonDriverReadback.HwMaxCoreLo, _radeonDriverReadback.HwMaxCoreHi), -300);
+                int hi = Math.Min(Math.Max(_radeonDriverReadback.HwMaxCoreLo, _radeonDriverReadback.HwMaxCoreHi), 300);
+                return lo <= hi ? hi : 200;
+            }
+            int absLo = Math.Max(_radeonDriverReadback.HwMaxCoreLo, _radeonGpu.Safety.MinCoreClockMHz);
+            int absHi = Math.Min(_radeonDriverReadback.HwMaxCoreHi, _radeonGpu.Safety.HardMaxCoreClockMHz);
+            return absLo <= absHi ? absHi : _radeonGpu.Safety.HardMaxCoreClockMHz;
+        }
+    }
     public int RadeonSliderVoltLo
     {
         get
         {
             if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.MinSafeVoltageMv;
-            if (_radeonGpu.Safety.UsesVoltageOffsetMv && _radeonDriverReadback.HwVoltageLo > 0)
+            if (_radeonGpu.Safety.UsesVoltageOffsetMv && !_radeonDriverReadback.UsesVoltageOffsetMvFromHw)
                 return _radeonGpu.Safety.MinSafeVoltageMv;
-            int lo = Math.Max(_radeonDriverReadback.HwVoltageLo, _radeonGpu.Safety.MinSafeVoltageMv);
-            int hi = Math.Min(_radeonDriverReadback.HwVoltageHi, _radeonGpu.Safety.MaxSafeVoltageMv);
+            int lo = Math.Max(Math.Min(_radeonDriverReadback.HwVoltageLo, _radeonDriverReadback.HwVoltageHi), _radeonGpu.Safety.MinSafeVoltageMv);
+            int hi = Math.Min(Math.Max(_radeonDriverReadback.HwVoltageLo, _radeonDriverReadback.HwVoltageHi), _radeonGpu.Safety.MaxSafeVoltageMv);
             return lo <= hi ? lo : _radeonGpu.Safety.MinSafeVoltageMv;
         }
     }
@@ -502,19 +547,55 @@ public sealed partial class MainViewModel
         get
         {
             if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.MaxSafeVoltageMv;
-            if (_radeonGpu.Safety.UsesVoltageOffsetMv && _radeonDriverReadback.HwVoltageLo > 0)
+            if (_radeonGpu.Safety.UsesVoltageOffsetMv && !_radeonDriverReadback.UsesVoltageOffsetMvFromHw)
                 return _radeonGpu.Safety.MaxSafeVoltageMv;
-            int lo = Math.Max(_radeonDriverReadback.HwVoltageLo, _radeonGpu.Safety.MinSafeVoltageMv);
-            int hi = Math.Min(_radeonDriverReadback.HwVoltageHi, _radeonGpu.Safety.MaxSafeVoltageMv);
+            int lo = Math.Max(Math.Min(_radeonDriverReadback.HwVoltageLo, _radeonDriverReadback.HwVoltageHi), _radeonGpu.Safety.MinSafeVoltageMv);
+            int hi = Math.Min(Math.Max(_radeonDriverReadback.HwVoltageLo, _radeonDriverReadback.HwVoltageHi), _radeonGpu.Safety.MaxSafeVoltageMv);
             return lo <= hi ? hi : _radeonGpu.Safety.MaxSafeVoltageMv;
         }
     }
-    public int RadeonSliderVramLo => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwVramLo : 1500;
-    public int RadeonSliderVramHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwVramHi, _radeonGpu.Safety.HardMaxVramClockMHz) : _radeonGpu.Safety.HardMaxVramClockMHz;
-    public int RadeonSliderPowerLo => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwPowerLimitLo, _radeonGpu.Safety.MinPowerLimitPct) : _radeonGpu.Safety.MinPowerLimitPct;
-    public int RadeonSliderPowerHi => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwPowerLimitHi, _radeonGpu.Safety.MaxPowerLimitPct) : _radeonGpu.Safety.MaxPowerLimitPct;
-    public int RadeonSliderFanSpeedLo => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwFanSpeedLo : 20;
-    public int RadeonSliderFanSpeedHi => _radeonDriverReadback.IsAvailable ? _radeonDriverReadback.HwFanSpeedHi : 100;
+    public int RadeonSliderVramLo
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return 1500;
+            int lo = Math.Min(_radeonDriverReadback.HwVramLo, _radeonDriverReadback.HwVramHi);
+            int hi = Math.Min(Math.Max(_radeonDriverReadback.HwVramLo, _radeonDriverReadback.HwVramHi), _radeonGpu.Safety.HardMaxVramClockMHz);
+            return lo <= hi ? lo : Math.Min(1500, _radeonGpu.Safety.HardMaxVramClockMHz);
+        }
+    }
+    public int RadeonSliderVramHi
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.HardMaxVramClockMHz;
+            int lo = Math.Min(_radeonDriverReadback.HwVramLo, _radeonDriverReadback.HwVramHi);
+            int hi = Math.Min(Math.Max(_radeonDriverReadback.HwVramLo, _radeonDriverReadback.HwVramHi), _radeonGpu.Safety.HardMaxVramClockMHz);
+            return lo <= hi ? hi : _radeonGpu.Safety.HardMaxVramClockMHz;
+        }
+    }
+    public int RadeonSliderPowerLo
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.MinPowerLimitPct;
+            int lo = Math.Max(Math.Min(_radeonDriverReadback.HwPowerLimitLo, _radeonDriverReadback.HwPowerLimitHi), _radeonGpu.Safety.MinPowerLimitPct);
+            int hi = Math.Min(Math.Max(_radeonDriverReadback.HwPowerLimitLo, _radeonDriverReadback.HwPowerLimitHi), _radeonGpu.Safety.MaxPowerLimitPct);
+            return lo <= hi ? lo : _radeonGpu.Safety.MinPowerLimitPct;
+        }
+    }
+    public int RadeonSliderPowerHi
+    {
+        get
+        {
+            if (!_radeonDriverReadback.IsAvailable) return _radeonGpu.Safety.MaxPowerLimitPct;
+            int lo = Math.Max(Math.Min(_radeonDriverReadback.HwPowerLimitLo, _radeonDriverReadback.HwPowerLimitHi), _radeonGpu.Safety.MinPowerLimitPct);
+            int hi = Math.Min(Math.Max(_radeonDriverReadback.HwPowerLimitLo, _radeonDriverReadback.HwPowerLimitHi), _radeonGpu.Safety.MaxPowerLimitPct);
+            return lo <= hi ? hi : _radeonGpu.Safety.MaxPowerLimitPct;
+        }
+    }
+    public int RadeonSliderFanSpeedLo => _radeonDriverReadback.IsAvailable ? Math.Min(_radeonDriverReadback.HwFanSpeedLo, _radeonDriverReadback.HwFanSpeedHi) : 20;
+    public int RadeonSliderFanSpeedHi => _radeonDriverReadback.IsAvailable ? Math.Max(_radeonDriverReadback.HwFanSpeedLo, _radeonDriverReadback.HwFanSpeedHi) : 100;
 
     public bool RadeonDisclaimerAccepted
     {
@@ -600,13 +681,13 @@ public sealed partial class MainViewModel
         ? _radeonMlEngine.GetLearnedLimitsSummary(RadeonGpu)
         : "AI pronta.";
 
-    // Editable Radeon tuning properties (strictly clamped to RDNA 2/3/4 safety envelope + real ADLX hardware ranges — persisted across restarts!)
-    public int RadeonMinClockMHz { get => _radeonProfile.MinCoreClockMHz; set { int nv = Math.Clamp(value, RadeonSliderMinCoreLo, Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100)); if (_radeonProfile.MinCoreClockMHz == nv) return; _radeonProfile.MinCoreClockMHz = nv; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
-    public int RadeonMaxClockMHz { get => _radeonProfile.MaxCoreClockMHz; set { int nv = Math.Clamp(value, RadeonSliderMaxCoreLo, RadeonSliderMaxCoreHi); if (_radeonProfile.MaxCoreClockMHz == nv) return; _radeonProfile.MaxCoreClockMHz = nv; if (_radeonProfile.MinCoreClockMHz > _radeonProfile.MaxCoreClockMHz - 100) { _radeonProfile.MinCoreClockMHz = Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100); OnPropertyChanged(nameof(RadeonMinClockMHz)); } OnPropertyChanged(); OnPropertyChanged(nameof(RadeonSliderMinCoreHi)); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
-    public int RadeonVoltageMv { get => _radeonProfile.CoreVoltageOrOffsetMv; set { int nv = Math.Clamp(value, RadeonSliderVoltLo, RadeonSliderVoltHi); if (_radeonProfile.CoreVoltageOrOffsetMv == nv) return; _radeonProfile.CoreVoltageOrOffsetMv = nv; OnPropertyChanged(); OnPropertyChanged(nameof(RadeonVoltageTargetDisplay)); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
-    public int RadeonVramClockMHz { get => _radeonProfile.VramClockMHz; set { int nv = Math.Clamp(value, RadeonSliderVramLo, RadeonSliderVramHi); if (_radeonProfile.VramClockMHz == nv) return; _radeonProfile.VramClockMHz = nv; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    // Editable Radeon tuning properties (strictly clamped via SafeClamp so inverted driver ranges can NEVER throw!)
+    public int RadeonMinClockMHz { get => _radeonProfile.MinCoreClockMHz; set { int nv = RadeonGpuBridge.SafeClamp(value, RadeonSliderMinCoreLo, RadeonSliderMinCoreHi); if (_radeonProfile.MinCoreClockMHz == nv) return; _radeonProfile.MinCoreClockMHz = nv; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonMaxClockMHz { get => _radeonProfile.MaxCoreClockMHz; set { int nv = RadeonGpuBridge.SafeClamp(value, RadeonSliderMaxCoreLo, RadeonSliderMaxCoreHi); if (_radeonProfile.MaxCoreClockMHz == nv) return; _radeonProfile.MaxCoreClockMHz = nv; if (!_radeonDriverReadback.UsesCoreClockOffsetMHz && _radeonProfile.MinCoreClockMHz > _radeonProfile.MaxCoreClockMHz - 100) { _radeonProfile.MinCoreClockMHz = Math.Max(RadeonSliderMinCoreLo, _radeonProfile.MaxCoreClockMHz - 100); OnPropertyChanged(nameof(RadeonMinClockMHz)); } OnPropertyChanged(); OnPropertyChanged(nameof(RadeonSliderMinCoreHi)); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonVoltageMv { get => _radeonProfile.CoreVoltageOrOffsetMv; set { int nv = RadeonGpuBridge.SafeClamp(value, RadeonSliderVoltLo, RadeonSliderVoltHi); if (_radeonProfile.CoreVoltageOrOffsetMv == nv) return; _radeonProfile.CoreVoltageOrOffsetMv = nv; OnPropertyChanged(); OnPropertyChanged(nameof(RadeonVoltageTargetDisplay)); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonVramClockMHz { get => _radeonProfile.VramClockMHz; set { int nv = RadeonGpuBridge.SafeClamp(value, RadeonSliderVramLo, RadeonSliderVramHi); if (_radeonProfile.VramClockMHz == nv) return; _radeonProfile.VramClockMHz = nv; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
     public bool RadeonVramFastTiming { get => _radeonProfile.VramFastTiming; set { if (_radeonProfile.VramFastTiming == value) return; _radeonProfile.VramFastTiming = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
-    public int RadeonPowerLimitPct { get => _radeonProfile.PowerLimitPercent; set { int nv = Math.Clamp(value, RadeonSliderPowerLo, RadeonSliderPowerHi); if (_radeonProfile.PowerLimitPercent == nv) return; _radeonProfile.PowerLimitPercent = nv; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
+    public int RadeonPowerLimitPct { get => _radeonProfile.PowerLimitPercent; set { int nv = RadeonGpuBridge.SafeClamp(value, RadeonSliderPowerLo, RadeonSliderPowerHi); if (_radeonProfile.PowerLimitPercent == nv) return; _radeonProfile.PowerLimitPercent = nv; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
     public bool RadeonZeroRpm { get => _radeonProfile.ZeroRpmEnabled; set { if (_radeonProfile.ZeroRpmEnabled == value) return; _radeonProfile.ZeroRpmEnabled = value; OnPropertyChanged(); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
     public int RadeonMaxFanPct { get => _radeonProfile.MaxFanSpeedPercent; set { int nv = Math.Clamp(value, 55, 100); if (_radeonProfile.MaxFanSpeedPercent == nv) return; _radeonProfile.MaxFanSpeedPercent = nv; _radeonProfile.FanSpeedsPct[4] = _radeonProfile.MaxFanSpeedPercent; OnPropertyChanged(); OnPropertyChanged(nameof(FanSpeed5)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); RefreshRadeonXmlPreview(); PersistRadeonProfile(); } }
     public bool RadeonCustomFanCurveEnabled { get => _radeonProfile.CustomFanCurveEnabled; set { if (_radeonProfile.CustomFanCurveEnabled == value) return; _radeonProfile.CustomFanCurveEnabled = value; OnPropertyChanged(); OnPropertyChanged(nameof(RadeonFanModeSummary)); RadeonFanCurveChanged?.Invoke(this, EventArgs.Empty); PersistRadeonProfile(); } }
@@ -634,7 +715,7 @@ public sealed partial class MainViewModel
         get => _radeonProfile.FixedFanSpeedPercent;
         set
         {
-            int clamped = Math.Clamp(value, RadeonSliderFanSpeedLo, RadeonSliderFanSpeedHi);
+            int clamped = RadeonGpuBridge.SafeClamp(value, RadeonSliderFanSpeedLo, RadeonSliderFanSpeedHi);
             if (_radeonProfile.FixedFanSpeedPercent == clamped) return;
             _radeonProfile.FixedFanSpeedPercent = clamped;
             if (!_suppressGpuPersist && !_radeonProfile.FixedFanSpeedEnabled)
@@ -880,18 +961,14 @@ public sealed partial class MainViewModel
             }
 
             _crashGuard.ArmBaselineNow();
-            // Clamp initial sliders cleanly inside real ADLX VBIOS limits (RDNA 4 offset-safe)!
+            // Clamp initial sliders cleanly inside real ADLX VBIOS limits (100% RDNA 4 offset-safe)!
             if (RadeonDriverReadback.IsAvailable)
             {
-                if (RadeonDriverReadback.HwVramLo <= RadeonDriverReadback.HwVramHi)
-                    RadeonProfile.VramClockMHz = Math.Clamp(RadeonProfile.VramClockMHz, RadeonDriverReadback.HwVramLo, RadeonDriverReadback.HwVramHi);
-                RadeonProfile.CoreVoltageOrOffsetMv = Math.Clamp(RadeonProfile.CoreVoltageOrOffsetMv, RadeonSliderVoltLo, RadeonSliderVoltHi);
-                if (RadeonDriverReadback.HwMaxCoreLo <= RadeonDriverReadback.HwMaxCoreHi)
-                    RadeonProfile.MaxCoreClockMHz = Math.Clamp(RadeonProfile.MaxCoreClockMHz, RadeonDriverReadback.HwMaxCoreLo, RadeonDriverReadback.HwMaxCoreHi);
-                if (RadeonDriverReadback.HwMinCoreLo <= RadeonDriverReadback.HwMinCoreHi)
-                    RadeonProfile.MinCoreClockMHz = Math.Clamp(RadeonProfile.MinCoreClockMHz, RadeonDriverReadback.HwMinCoreLo, Math.Max(RadeonDriverReadback.HwMinCoreLo, RadeonProfile.MaxCoreClockMHz - 100));
-                if (RadeonDriverReadback.HwPowerLimitLo <= RadeonDriverReadback.HwPowerLimitHi)
-                    RadeonProfile.PowerLimitPercent = Math.Clamp(RadeonProfile.PowerLimitPercent, RadeonDriverReadback.HwPowerLimitLo, RadeonDriverReadback.HwPowerLimitHi);
+                RadeonProfile.VramClockMHz = RadeonGpuBridge.SafeClamp(RadeonProfile.VramClockMHz, RadeonSliderVramLo, RadeonSliderVramHi);
+                RadeonProfile.CoreVoltageOrOffsetMv = RadeonGpuBridge.SafeClamp(RadeonProfile.CoreVoltageOrOffsetMv, RadeonSliderVoltLo, RadeonSliderVoltHi);
+                RadeonProfile.MaxCoreClockMHz = RadeonGpuBridge.SafeClamp(RadeonProfile.MaxCoreClockMHz, RadeonSliderMaxCoreLo, RadeonSliderMaxCoreHi);
+                RadeonProfile.MinCoreClockMHz = RadeonGpuBridge.SafeClamp(RadeonProfile.MinCoreClockMHz, RadeonSliderMinCoreLo, RadeonSliderMinCoreHi);
+                RadeonProfile.PowerLimitPercent = RadeonGpuBridge.SafeClamp(RadeonProfile.PowerLimitPercent, RadeonSliderPowerLo, RadeonSliderPowerHi);
             }
             RadeonStatusText = hadDriverCrash
                 ? "⚠ Crash driver GPU (TDR 4101) rilevato: impostazioni riportate a default di sicurezza."
@@ -900,6 +977,13 @@ public sealed partial class MainViewModel
                     : (RadeonDriverReadback.IsAvailable ? RadeonDriverReadback.Summary : RadeonGpu.CompatibilityNotice));
             AutoDetectSelectedGpuToolPath();
             RaiseRadeonProfileChanged();
+        }
+        catch (Exception ex)
+        {
+            _watchdog.Record("GPU_INIT", $"Radeon init fallback: {ex.GetType().Name}: {ex.Message}");
+            RadeonProfile = new RadeonTuningProfile { Name = "Fallback Safe", MinCoreClockMHz = 0, MaxCoreClockMHz = 0, CoreVoltageOrOffsetMv = 0 };
+            RadeonStatusText = $"⚠ Avvio GPU in modalità sicura (fallback): {ex.Message}";
+            AppendLog($"[Radeon GPU Lab] {RadeonStatusText}");
         }
         finally
         {
@@ -1355,7 +1439,7 @@ public sealed partial class MainViewModel
 
             // Universal Real-Gaming Anti-Transient Safety Margin (+30 mV above benchmark edge!)
             // Prevents DX12 / Unreal Engine transient spikes from crashing real games even when short benchmarks pass.
-            int gamingSafeVolt = Math.Clamp(bestStableVolt + 30, RadeonSliderVoltLo, RadeonSliderVoltHi);
+            int gamingSafeVolt = RadeonGpuBridge.SafeClamp(bestStableVolt + 30, RadeonSliderVoltLo, RadeonSliderVoltHi);
             RadeonVoltageMv = gamingSafeVolt;
             var applySafe = _radeonBridge.ApplyProfileLive(RadeonProfile);
             RadeonDriverReadback = _radeonBridge.LastDriverReadback;

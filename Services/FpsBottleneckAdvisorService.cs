@@ -533,31 +533,52 @@ public sealed class FpsBottleneckAdvisorService
             });
         }
 
-        // 4. Radeon RDNA Min Clock Anti-Downclock (RX 6000 / 7000 / 9000)
+        // 4. Radeon RDNA Min Clock Anti-Downclock (RX 6000 / 7000; RDNA 4 RX 9000 uses dynamic MHz Offset)
         bool gpuMinClockLocked = true;
         if (radeonInfo.Safety.IsSupported)
         {
-            int gap = radeonProfile.MaxCoreClockMHz - radeonProfile.MinCoreClockMHz;
-            bool minTooLow = gap > 200;
-            gpuMinClockLocked = !minTooLow;
-            items.Add(new SystemAuditCheckItem
+            bool isRdna4OffsetMode = radeonInfo.Generation == RadeonRdnaGeneration.Rdna4Rx9000 &&
+                                     radeonProfile.MaxCoreClockMHz <= 1200;
+            if (isRdna4OffsetMode)
             {
-                Id = "rdna_minclock",
-                Title = en ? "Radeon Anti-Downclock (GPU Min Clock)" : "Radeon Anti-Downclock (Min Clock GPU)",
-                StatusValue = $"Min {radeonProfile.MinCoreClockMHz} MHz / Max {radeonProfile.MaxCoreClockMHz} MHz (Gap {gap} MHz)",
-                EstimatedGainBadge = minTooLow ? "+5%..+15% 1% Low" : "OK",
-                Explanation = minTooLow
-                    ? (en ? "In partially CPU-bound scenes, a low Min Clock lets Radeon aggressively downclock causing micro-stutter."
-                          : "In scenari parzialmente CPU-bound, un Min Clock basso permette alla Radeon di tagliare la frequenza GPU causando micro-stutter.")
-                    : (en ? "Min Clock is close to Max Clock: the GPU sustains stable clocks even in CPU-bound scenes."
-                          : "Il Min Clock è vicino al Max Clock: la GPU mantiene frequenze stabili anche in scene CPU-bound."),
-                ActionRecommendation = minTooLow
-                    ? (en ? "Use the 1-Click Fix to lock Min Clock = Max − 100 MHz live via AMD ADLX."
-                          : "Usa il Fix 1-Click per impostare Min Clock = Max − 100 MHz live via AMD ADLX.")
-                    : (en ? "Already optimal — no action required." : "Già ottimale — nessuna azione richiesta."),
-                Severity = minTooLow ? AuditSeverity.Warning : AuditSeverity.Ok,
-                FixActionKey = minTooLow ? "FIX_RDNA_MINCLOCK" : string.Empty
-            });
+                items.Add(new SystemAuditCheckItem
+                {
+                    Id = "rdna_minclock",
+                    Title = en ? "Radeon RDNA 4 Core Frequency Control" : "Radeon RDNA 4 Controllo Frequenza Core",
+                    StatusValue = $"RDNA 4 Offset {radeonProfile.MaxCoreClockMHz:+#;-#;0} MHz / Volt {radeonProfile.CoreVoltageOrOffsetMv:+#;-#;0} mV",
+                    EstimatedGainBadge = "OK",
+                    Explanation = en
+                        ? "RX 9000 (RDNA 4) uses AMD's dynamic MHz offset boost controller rather than a manual Min/Max clock floor."
+                        : "Le RX 9000 (RDNA 4) utilizzano il boost dinamico a offset MHz nativo AMD invece del blocco Min/Max manuale.",
+                    ActionRecommendation = en ? "No manual Min Clock lock needed on RDNA 4." : "Nessun blocco Min Clock manuale richiesto su RDNA 4.",
+                    Severity = AuditSeverity.Ok,
+                    FixActionKey = string.Empty
+                });
+            }
+            else
+            {
+                int gap = radeonProfile.MaxCoreClockMHz - radeonProfile.MinCoreClockMHz;
+                bool minTooLow = gap > 200;
+                gpuMinClockLocked = !minTooLow;
+                items.Add(new SystemAuditCheckItem
+                {
+                    Id = "rdna_minclock",
+                    Title = en ? "Radeon Anti-Downclock (GPU Min Clock)" : "Radeon Anti-Downclock (Min Clock GPU)",
+                    StatusValue = $"Min {radeonProfile.MinCoreClockMHz} MHz / Max {radeonProfile.MaxCoreClockMHz} MHz (Gap {gap} MHz)",
+                    EstimatedGainBadge = minTooLow ? "+5%..+15% 1% Low" : "OK",
+                    Explanation = minTooLow
+                        ? (en ? "In partially CPU-bound scenes, a low Min Clock lets Radeon aggressively downclock causing micro-stutter."
+                              : "In scenari parzialmente CPU-bound, un Min Clock basso permette alla Radeon di tagliare la frequenza GPU causando micro-stutter.")
+                        : (en ? "Min Clock is close to Max Clock: the GPU sustains stable clocks even in CPU-bound scenes."
+                              : "Il Min Clock è vicino al Max Clock: la GPU mantiene frequenze stabili anche in scene CPU-bound."),
+                    ActionRecommendation = minTooLow
+                        ? (en ? "Use the 1-Click Fix to lock Min Clock = Max − 100 MHz live via AMD ADLX."
+                              : "Usa il Fix 1-Click per impostare Min Clock = Max − 100 MHz live via AMD ADLX.")
+                        : (en ? "Already optimal — no action required." : "Già ottimale — nessuna azione richiesta."),
+                    Severity = minTooLow ? AuditSeverity.Warning : AuditSeverity.Ok,
+                    FixActionKey = minTooLow ? "FIX_RDNA_MINCLOCK" : string.Empty
+                });
+            }
         }
 
         // 5. Optional Game Config Auto-Inspector (only shown if a config file is actually present on this PC)

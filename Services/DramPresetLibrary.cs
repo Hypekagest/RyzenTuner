@@ -273,7 +273,7 @@ public static class DramPresetLibrary
 
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.35 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
+        sb.AppendLine("  RYZENTUNER v5.1.36 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU Rilevata : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
         if (detectedStick != null && detectedStick.IsDetected)

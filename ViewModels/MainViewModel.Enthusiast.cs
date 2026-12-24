@@ -599,10 +599,10 @@ public sealed partial class MainViewModel
             {
                 c.PerCoreVidVolts = vid;
             }
-            if (snap.PerCoreHwClockMHz.TryGetValue(c.CoreIndex, out double hwClk))
-            {
-                c.EffectiveClockMHz = hwClk;
-            }
+            // IMPORTANT: ZenStates-Core GetCoreClockMhz() reads MSR 0xC0010293 (static ACPI P0 base multiplier,
+            // e.g. 3500 MHz on Ryzen 5 5600 in PBO2!), NOT the true effective boost clock!
+            // Never overwrite c.EffectiveClockMHz with the static P0 base clock (that caused inverted fake Clock Stretching
+            // that grew larger the higher the CPU boosted under CO!). Real APERF/MPERF effective clock is sampled in MainViewModel.cs.
         }
 
         if (snap.Ccd0TempC.HasValue && snap.Ccd1TempC.HasValue)

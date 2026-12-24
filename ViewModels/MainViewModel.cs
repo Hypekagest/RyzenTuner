@@ -1088,10 +1088,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             }
         }
 
-        // Compute average core & hardware effective clock ONLY across heavily loaded cores (>= 75% load) for true Clock Stretching detection!
-        var loadedCores = Cores.Where(c => c.LoadPercent >= 75.0 && c.CurrentClockMHz > 1500 && c.EffectiveClockMHz > 500).ToList();
-        double? activeCoreClk = loadedCores.Count > 0 ? loadedCores.Average(c => c.CurrentClockMHz) : null;
-        double? activeEffClk = loadedCores.Count > 0 ? loadedCores.Average(c => c.EffectiveClockMHz) : null;
+        // NOTE: core.CurrentClockMHz comes from Windows PDH "% Processor Performance" (hardware APERF/MPERF),
+        // which ALREADY IS the real effective clock under load!
+        // Never compare APERF/MPERF against ZenStates-Core GetCoreClockMhz (MSR 0xC0010293 static P0 base clock ~3500 MHz),
+        // because subtracting static 3500 MHz from 4650 MHz boost produces fake 20-25% stretching that rises as boost rises!
+        // Instead, treat active Hybrid P2 All-Core OC just like ManualAllCoreOc so ProTelemetryAnalyzer measures TRUE
+        // (TargetAllCoreMHz - APERF/MPERF) stretching under heavy load; in PBO2+CO, true stretching is verified via IPC throughput.
+        OperatingMode effectiveTelemetryMode =
+            (ActiveMode == OperatingMode.HybridOcDynamic && _hybridOcEngine.CurrentState == HybridOcState.ProfileP2HeavyAllCore)
+                ? OperatingMode.ManualAllCoreOc
+                : ActiveMode;
 
         // Pro Telemetry Analytics (Real SVI2 Vdroop, VRM LLC Impedance, True Clock Stretching %, Bottleneck Limiter, VSoC/FCLK, MHz/W)
         ProTelemetry = _proTelemetryAnalyzer.Analyze(
@@ -1105,11 +1111,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             safeThermalLimitC: HybridThermalAbortC,
             targetManualFreqMHz: ActiveManualFreqMHz,
             targetManualVoltV: ActiveManualVoltageV,
-            activeMode: ActiveMode,
+            activeMode: effectiveTelemetryMode,
             safety: Safety,
-            smuLiveReady: _smuBridge.LiveSmuWriteReady,
-            activeCoreClockMHz: activeCoreClk,
-            activeEffectiveClockMHz: activeEffClk);
+            smuLiveReady: _smuBridge.LiveSmuWriteReady);
 
         // Tick Hybrid OC Watchdog if enabled (now receives REAL incremental WHEA count!)
         if (HybridOcEnabled && SelectedProfile != null)

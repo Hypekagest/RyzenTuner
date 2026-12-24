@@ -90,15 +90,15 @@ public sealed class BenchmarkService
         int phaseMs = Math.Clamp(durationSecondsPerPhase, 2, 30) * 1000;
         var totalSw = Stopwatch.StartNew();
 
-        // Phase 1: Single-Core
+        // Phase 1: Single-Core (dedicated OS thread — never starves .NET ThreadPool / UI telemetry!)
         progress?.Report(("Benchmark Single-Core (AVX2 + Int)...", 10));
-        long singleOps = await Task.Run(() => RunTimedWork(1, phaseMs, ct), ct);
+        long singleOps = await RunTimedWorkAsync(1, phaseMs, progress, "Benchmark Single-Core (AVX2 + Int)...", 10, 50, ct);
         ct.ThrowIfCancellationRequested();
 
-        // Phase 2: Multi-Core
+        // Phase 2: Multi-Core (dedicated OS threads at BelowNormal so live 1Hz telemetry & UI NEVER freeze!)
         int threads = Math.Max(1, Environment.ProcessorCount);
         progress?.Report(($"Benchmark Multi-Core ({threads} thread)...", 55));
-        long multiOps = await Task.Run(() => RunTimedWork(threads, phaseMs, ct), ct);
+        long multiOps = await RunTimedWorkAsync(threads, phaseMs, progress, $"Benchmark Multi-Core ({threads} thread)...", 55, 95, ct);
         ct.ThrowIfCancellationRequested();
 
         totalSw.Stop();
@@ -141,54 +141,122 @@ public sealed class BenchmarkService
         }
     }
 
-    private static long RunTimedWork(int threadCount, int durationMs, CancellationToken ct)
+    /// <summary>
+    /// Runs CPU-bound AVX2+Integer benchmark workers on dedicated OS threads (NEVER .NET ThreadPool / Parallel.For!)
+    /// with BelowNormal priority during multi-core runs so SampleTelemetryAsync, SMU pipe, and WPF UI stay 100% live!
+    /// </summary>
+    private static Task<long> RunTimedWorkAsync(
+        int threadCount,
+        int durationMs,
+        IProgress<(string Phase, double Percent)>? progress,
+        string phaseLabel,
+        double startPct,
+        double endPct,
+        CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = new Thread(() =>
+        {
+            try
+            {
+                long result = RunTimedWorkOnDedicatedThreads(threadCount, durationMs, progress, phaseLabel, startPct, endPct, ct);
+                if (ct.IsCancellationRequested) tcs.TrySetCanceled(ct);
+                else tcs.TrySetResult(result);
+            }
+            catch (OperationCanceledException)
+            {
+                tcs.TrySetCanceled(ct);
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = $"RyzenTuner-BenchCoord-{threadCount}T",
+            Priority = ThreadPriority.Normal
+        };
+        coordinator.Start();
+        return tcs.Task;
+    }
+
+    private static long RunTimedWorkOnDedicatedThreads(
+        int threadCount,
+        int durationMs,
+        IProgress<(string Phase, double Percent)>? progress,
+        string phaseLabel,
+        double startPct,
+        double endPct,
+        CancellationToken ct)
     {
         long totalUnits = 0;
         var sw = Stopwatch.StartNew();
+        var workers = new Thread[threadCount];
+        // BelowNormal on all-core runs still saturates 99.5%+ CPU when idle while letting Windows preempt cleanly
+        // for RyzenTuner's 1Hz UI/SMU/PDH telemetry thread (eliminating frozen stats during benchmark!).
+        ThreadPriority workerPrio = threadCount > 1 ? ThreadPriority.BelowNormal : ThreadPriority.Normal;
 
-        Parallel.For(0, threadCount, new ParallelOptions { MaxDegreeOfParallelism = threadCount, CancellationToken = ct }, workerIdx =>
+        for (int w = 0; w < threadCount; w++)
         {
-            long localUnits = 0;
-            ulong hash = 0x9E3779B97F4A7C15UL ^ (ulong)(workerIdx + 1);
-
-            while (sw.ElapsedMilliseconds < durationMs && !ct.IsCancellationRequested)
+            int workerIdx = w;
+            workers[w] = new Thread(() =>
             {
-                if (Avx2.IsSupported)
+                long localUnits = 0;
+                ulong hash = 0x9E3779B97F4A7C15UL ^ (ulong)(workerIdx + 1);
+
+                while (sw.ElapsedMilliseconds < durationMs && !ct.IsCancellationRequested)
                 {
-                    var a = Vector256.Create(1.00021, 1.00037, 1.00053, 1.00071);
-                    var b = Vector256.Create(0.99979, 0.99963, 0.99947, 0.99929);
-                    var acc = a;
-                    for (int i = 0; i < 600; i++)
+                    if (Avx2.IsSupported)
                     {
-                        acc = Avx.Add(Avx.Multiply(acc, b), a);
+                        var a = Vector256.Create(1.00021, 1.00037, 1.00053, 1.00071);
+                        var b = Vector256.Create(0.99979, 0.99963, 0.99947, 0.99929);
+                        var acc = a;
+                        for (int i = 0; i < 600; i++)
+                        {
+                            acc = Avx.Add(Avx.Multiply(acc, b), a);
+                        }
+                        if (double.IsNaN(acc.GetElement(0))) break;
                     }
-                    if (double.IsNaN(acc.GetElement(0))) break;
-                }
-                else
-                {
-                    var v1 = new Vector<double>(1.00031);
-                    var v2 = new Vector<double>(0.99969);
-                    var acc = v1;
-                    for (int i = 0; i < 600; i++)
+                    else
                     {
-                        acc = acc * v2 + v1;
+                        var v1 = new Vector<double>(1.00031);
+                        var v2 = new Vector<double>(0.99969);
+                        var acc = v1;
+                        for (int i = 0; i < 600; i++)
+                        {
+                            acc = acc * v2 + v1;
+                        }
+                        if (double.IsNaN(acc[0])) break;
                     }
-                    if (double.IsNaN(acc[0])) break;
+
+                    for (int j = 0; j < 250; j++)
+                    {
+                        hash = (hash ^ (hash >> 30)) * 0xBF58476D1CE4E5B9UL;
+                        hash = (hash ^ (hash >> 27)) * 0x94D049BB133111EBUL;
+                        hash ^= hash >> 31;
+                    }
+
+                    localUnits++;
                 }
 
-                for (int j = 0; j < 250; j++)
-                {
-                    hash = (hash ^ (hash >> 30)) * 0xBF58476D1CE4E5B9UL;
-                    hash = (hash ^ (hash >> 27)) * 0x94D049BB133111EBUL;
-                    hash ^= hash >> 31;
-                }
+                Interlocked.Add(ref totalUnits, localUnits);
+            })
+            {
+                IsBackground = true,
+                Name = $"RyzenTuner-BenchWorker-{workerIdx}",
+                Priority = workerPrio
+            };
+        }
 
-                localUnits++;
-            }
-
-            Interlocked.Add(ref totalUnits, localUnits);
-        });
-
+        for (int w = 0; w < threadCount; w++) workers[w].Start();
+        while (sw.ElapsedMilliseconds < durationMs && !ct.IsCancellationRequested)
+        {
+            double frac = Math.Clamp(sw.ElapsedMilliseconds / (double)Math.Max(1, durationMs), 0.0, 1.0);
+            progress?.Report((phaseLabel, startPct + (endPct - startPct) * frac));
+            Thread.Sleep(250);
+        }
+        for (int w = 0; w < threadCount; w++) workers[w].Join();
         return totalUnits;
     }
 }

@@ -161,10 +161,13 @@ public sealed class ClockStretchingIpcDetector
         int threads = Math.Clamp(threadCount, 1, 128);
         long totalUnits = 0;
         var sw = Stopwatch.StartNew();
+        var workers = new Thread[threads];
+        ThreadPriority prio = threads > 1 ? ThreadPriority.BelowNormal : ThreadPriority.Normal;
 
-        try
+        for (int w = 0; w < threads; w++)
         {
-            Parallel.For(0, threads, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = ct }, workerIdx =>
+            int workerIdx = w;
+            workers[w] = new Thread(() =>
             {
                 long localUnits = 0;
                 ulong hash = 0x9E3779B97F4A7C15UL ^ (ulong)(workerIdx + 1);
@@ -195,9 +198,16 @@ public sealed class ClockStretchingIpcDetector
                     localUnits++;
                 }
                 Interlocked.Add(ref totalUnits, localUnits);
-            });
+            })
+            {
+                IsBackground = true,
+                Priority = prio
+            };
         }
-        catch (OperationCanceledException) { return 0; }
+
+        for (int w = 0; w < threads; w++) workers[w].Start();
+        for (int w = 0; w < threads; w++) workers[w].Join();
+        if (ct.IsCancellationRequested) return 0;
 
         sw.Stop();
         return Math.Round((totalUnits * 850.0) / Math.Max(0.05, sw.Elapsed.TotalSeconds), 0);

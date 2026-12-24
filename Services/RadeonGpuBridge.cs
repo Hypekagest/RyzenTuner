@@ -500,21 +500,30 @@ public sealed class RadeonGpuBridge : IDisposable
         return new RadeonGpuLiveTelemetry { IsLiveData = false, SourceLabel = "ADL Inattivo" };
     }
 
+    /// <summary>
+    /// Calibrated specifically for AMD RDNA 2 / RDNA 3 / RDNA 4 high-TBP dies (e.g. RX 6900 XT / 7900 XTX / 9070 XT),
+    /// where a 20–28°C Edge-to-Hotspot delta under full 300W+ benchmark load is physically normal even with Liquid Metal or PTM7950.
+    /// Flags true thermal paste degradation / pump-out only at >= 36°C delta (with Hotspot >= 92°C) or Hotspot >= 104°C.
+    /// </summary>
     public static (string Label, string ColorHex) EvaluateThermalPasteHealth(double hotspotDeltaC, double hotspotTempC)
     {
         bool en = LocalizationService.IsEnglishGlobal;
         if (hotspotTempC <= 10) return (en ? "Waiting for load" : "In attesa carico", "#98A2B3");
-        if (hotspotDeltaC >= 28 || hotspotTempC >= 102)
+        if ((hotspotDeltaC >= 36 && hotspotTempC >= 92) || hotspotTempC >= 104)
             return (en
                 ? $"⚠ CRITICAL (ΔT {hotspotDeltaC:F0}°C — Possible Thermal Paste Pump-Out!)"
-                : $"⚠ CRITICO (ΔT {hotspotDeltaC:F0}°C — Probabile Pump-Out Pasta Termica!)", "#E05D66");
-        if (hotspotDeltaC >= 20 || hotspotTempC >= 92)
+                : $"⚠ CRITICO (ΔT {hotspotDeltaC:F0}°C — Probabile Pump-Out / Contatto Termico!)", "#E05D66");
+        if (hotspotDeltaC >= 30 || hotspotTempC >= 95)
             return (en
-                ? $"Fair (ΔT {hotspotDeltaC:F0}°C — Monitor Hotspot)"
-                : $"Discreto (ΔT {hotspotDeltaC:F0}°C — Monitorare Hotspot)", "#E5A93C");
+                ? $"High ΔT (ΔT {hotspotDeltaC:F0}°C — Monitor Hotspot)"
+                : $"ΔT Elevato (ΔT {hotspotDeltaC:F0}°C — Monitorare Hotspot)", "#E5A93C");
+        if (hotspotDeltaC >= 22 || hotspotTempC >= 88)
+            return (en
+                ? $"Normal RDNA (ΔT {hotspotDeltaC:F0}°C — OK under load)"
+                : $"Normale RDNA (ΔT {hotspotDeltaC:F0}°C — OK sotto carico)", "#56C2D6");
         return (en
-            ? $"Excellent (ΔT {hotspotDeltaC:F0}°C — Thermal Paste OK)"
-            : $"Eccellente (ΔT {hotspotDeltaC:F0}°C — Pasta Termica Sana)", "#43C481");
+            ? $"Excellent (ΔT {hotspotDeltaC:F0}°C — Thermal Interface Healthy)"
+            : $"Eccellente (ΔT {hotspotDeltaC:F0}°C — Interfaccia Termica Sana)", "#43C481");
     }
 
     /// <summary>

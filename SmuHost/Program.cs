@@ -16,7 +16,7 @@ namespace RyzenTuner.SmuHost
         private static Assembly _zenAsm;
         private static bool _isSvi3;
         private static bool _manualOcLocked;
-        private static uint _maxSafeMv = 1275u;
+        private static uint _maxSafeMv = 1350u;
         private static string _codename = "Ryzen";
         private static DateTime _lastPmResolveAttemptUtc = DateTime.MinValue;
         private static bool _pmTableResolved;
@@ -78,7 +78,7 @@ namespace RyzenTuner.SmuHost
                     else if (arg.StartsWith("MAX_MV=", StringComparison.OrdinalIgnoreCase))
                     {
                         uint parsedMv;
-                        if (uint.TryParse(arg.Substring(7), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedMv) && parsedMv >= 900u && parsedMv <= 1275u)
+                        if (uint.TryParse(arg.Substring(7), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedMv) && parsedMv >= 900u && parsedMv <= 1350u)
                         {
                             _maxSafeMv = parsedMv;
                         }
@@ -889,7 +889,7 @@ namespace RyzenTuner.SmuHost
             uint cappedMv = mv > _maxSafeMv ? _maxSafeMv : mv;
             double volts = cappedMv / 1000.0;
             if (volts < 0.800) volts = 0.800;
-            if (volts > 1.275) volts = 1.275;
+            if (volts > 1.350) volts = 1.350;
 
             try
             {

@@ -14,7 +14,8 @@ namespace RyzenTuner.Services;
 /// </summary>
 public static class DramPresetLibrary
 {
-    public const double HardSafeDailyDdr4VdimmV = 1.42;
+    public const double HardSafeDailyDdr4VdimmV = 1.40;
+    public const double HardSafeDailyDdr4CDieVdimmV = 1.35;
     public const double HardSafeDailyDdr5VdimmV = 1.40;
     public const double HardSafeDailyAm4VsocV = 1.15;
     public const double HardSafeDailyAm5VsocV = 1.25;
@@ -73,8 +74,28 @@ public static class DramPresetLibrary
         },
         new()
         {
+            Id = "ddr4_gaming_3600_lowlat",
+            Name = "DDR4 Gaming Ultra-Low Latency 3600 CL16 (1.38V — BGS Alt / PDM Off)",
+            SourceBadge = "Gaming Pro (1% Low)",
+            IsDdr5 = false,
+            DieType = DramDieType.Ddr4UniversalSafe,
+            TierLabel = "Gaming Ottimizzato",
+            TargetSpeedMtps = 3600,
+            TargetFclkMHz = 1800,
+            ForceUclk1To1 = true,
+            Tcl = 16, Trcdrd = 18, Trcdwr = 18, Trp = 18, Tras = 36, Trc = 54,
+            Trfc = 490, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 16,
+            Twtrs = 4, Twtrl = 12, Twr = 14, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
+            Tcke = 1, TrdrdSd = 4, TrdrdDd = 4, TwrwrSd = 6, TwrwrDd = 6,
+            BankGroupSwapEnabled = false, BankGroupSwapAltEnabled = true, PowerDownModeEnabled = false, ProcOdtOhms = "40 Ω",
+            GearDownMode = true, CommandRate = "1T (GDM)",
+            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.10, VddioVolts = 0,
+            Notes = "Ottimizzato per massima fluidità nei giochi competitivi a soli 1.38V (zero degrado, zero ventola RAM): tFAW 16, SCL 4/4, tCKE 1, BGS OFF + BGS Alt ON e PDM OFF (+5–9% 1% Low FPS)."
+        },
+        new()
+        {
             Id = "ddr4_bdie_3800_cl14",
-            Name = "DDR4 Samsung B-Die 3800 CL15/14 — Max FCLK 1900 (1.42V)",
+            Name = "DDR4 Samsung B-Die 3800 CL16/15 — Max FCLK 1900 (1.40V Max Daily)",
             SourceBadge = "Enthusiast B-Die",
             IsDdr5 = false,
             DieType = DramDieType.Ddr4SamsungBDie,
@@ -82,12 +103,34 @@ public static class DramPresetLibrary
             TargetSpeedMtps = 3800,
             TargetFclkMHz = 1900,
             ForceUclk1To1 = true,
-            Tcl = 15, Trcdrd = 15, Trcdwr = 15, Trp = 15, Tras = 30, Trc = 46,
+            Tcl = 16, Trcdrd = 16, Trcdwr = 15, Trp = 15, Tras = 30, Trc = 46,
             Trfc = 304, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
             Twtrs = 4, Twtrl = 10, Twr = 12, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
+            Tcke = 1, TrdrdSd = 4, TrdrdDd = 4, TwrwrSd = 6, TwrwrDd = 6,
+            BankGroupSwapEnabled = false, BankGroupSwapAltEnabled = true, PowerDownModeEnabled = false, ProcOdtOhms = "36.9 Ω",
             GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.42, VddqVolts = 1.42, VsocVolts = 1.14, VddioVolts = 0,
-            Notes = "FCLK 1900 MHz 1:1 su Zen 3 restando entro il tetto daily sicuro di 1.42V (GDM porta CL15 effettivo a CL16 o CL14 se il bin regge a 1.42V). Controlla 0 WHEA-19 Bus/Interconnect."
+            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.13, VddioVolts = 0,
+            Notes = "FCLK 1900 MHz 1:1 su Zen 3 restando rigorosamente entro 1.40V daily (zero degrado, RAM sempre <48°C senza ventola dedicata). Verifica 0 WHEA-19 Bus/Interconnect."
+        },
+        new()
+        {
+            Id = "ddr4_cdie_3600_safe",
+            Name = "DDR4 Samsung C-Die 3600 CL18 — Protezione Anti-Degrado (1.35V MAX)",
+            SourceBadge = "Safe Samsung C-Die",
+            IsDdr5 = false,
+            DieType = DramDieType.Ddr4SamsungCDie,
+            TierLabel = "Protetto C-Die",
+            TargetSpeedMtps = 3600,
+            TargetFclkMHz = 1800,
+            ForceUclk1To1 = true,
+            Tcl = 18, Trcdrd = 20, Trcdwr = 20, Trp = 20, Tras = 38, Trc = 58,
+            Trfc = 580, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 20,
+            Twtrs = 4, Twtrl = 12, Twr = 16, Trtp = 10, TrdrdScl = 5, TwrwrScl = 5,
+            Tcke = 1, TrdrdSd = 5, TrdrdDd = 5, TwrwrSd = 7, TwrwrDd = 7,
+            BankGroupSwapEnabled = false, BankGroupSwapAltEnabled = true, PowerDownModeEnabled = false, ProcOdtOhms = "43.6 Ω",
+            GearDownMode = true, CommandRate = "1T (GDM)",
+            VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.08, VddioVolts = 0,
+            Notes = "ATTENZIONE Samsung C-Die: NON superare MAI 1.35V (rischio degrado fisico e voltage rollover). Questo profilo stringe i sub-timing gaming restando a 1.35V sicuri."
         },
         new()
         {
@@ -267,13 +310,15 @@ public static class DramPresetLibrary
         double maxSafeVsoc = isAm5X3d
             ? HardSafeDailyAm5X3dVsocV
             : (p.IsDdr5 ? HardSafeDailyAm5VsocV : HardSafeDailyAm4VsocV);
-        double maxSafeVdimm = p.IsDdr5 ? HardSafeDailyDdr5VdimmV : HardSafeDailyDdr4VdimmV;
+        double maxSafeVdimm = p.IsDdr5
+            ? HardSafeDailyDdr5VdimmV
+            : (p.DieType == DramDieType.Ddr4SamsungCDie ? HardSafeDailyDdr4CDieVdimmV : HardSafeDailyDdr4VdimmV);
         double safeVsoc = Math.Clamp(p.VsocVolts, 1.00, maxSafeVsoc);
         double safeVdimm = Math.Clamp(p.VdimmVolts, 1.20, maxSafeVdimm);
 
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.38 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
+        sb.AppendLine("  RYZENTUNER v5.1.39 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU Rilevata : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
         if (detectedStick != null && detectedStick.IsDetected)
@@ -305,9 +350,21 @@ public static class DramPresetLibrary
         sb.AppendLine($"  • tWR   = {p.Twr}   |  tRTP  = {p.Trtp}");
         sb.AppendLine($"  • tRDRDSCL = {p.TrdrdScl}  |  tWRWRSCL = {p.TwrwrScl}");
         sb.AppendLine();
+        sb.AppendLine("[3B] SUB-TIMING GAMING, INTERLEAVING & LATENZA (1% LOW FPS)");
+        sb.AppendLine($"  • tCKE               = {p.Tcke}   (riduce latenza uscita risparmio energetico)");
+        sb.AppendLine($"  • tRDRD_SD / DD      = {p.TrdrdSd} / {p.TrdrdDd}   |  tWRWR_SD / DD = {p.TwrwrSd} / {p.TwrwrDd}  (critico su kit Dual-Rank 2x16GB)");
+        sb.AppendLine($"  • BankGroupSwap (BGS)= {(p.BankGroupSwapEnabled ? "Enabled" : "Disabled (Consigliato Gaming — latenza minore)")}");
+        sb.AppendLine($"  • BankGroupSwapAlt   = {(p.BankGroupSwapAltEnabled ? "Enabled (Consigliato Gaming — 1% Low FPS più alti)" : "Disabled")}");
+        sb.AppendLine($"  • Power Down Mode    = {(p.PowerDownModeEnabled ? "Enabled (allinea a MCR su AM5 DDR5)" : "Disabled (Consigliato DDR4 — -1.5 ns latenza)")}");
+        sb.AppendLine($"  • ProcODT            = {p.ProcOdtOhms}  |  RTT_NOM=Auto/RZQ/7 • RTT_WR=RZQ/3 • RTT_PARK=RZQ/1");
+        if (!p.IsDdr5)
+        {
+            sb.AppendLine("  • Tensioni IMC AM4   : CLDO_VDDP = 0.900–0.950V • VDDG CCD = 0.950V • VDDG IOD = 1.000–1.050V");
+        }
+        sb.AppendLine();
         var inv = CultureInfo.InvariantCulture;
-        sb.AppendLine("[4] TENSIONI SICURE DAILY (Audit Termico — Zero Ventola RAM Dedicata)");
-        sb.AppendLine($"  • DRAM Voltage (VDD)  : {safeVdimm.ToString("F3", inv)} V  (tetto daily sicuro: {maxSafeVdimm.ToString("F2", inv)} V senza ventola dedicata)");
+        sb.AppendLine("[4] TENSIONI SICURE DAILY (Audit Anti-Degrado: DDR4/DDR5 ≤ 1.40V • C-Die ≤ 1.35V)");
+        sb.AppendLine($"  • DRAM Voltage (VDD)  : {safeVdimm.ToString("F3", inv)} V  (tetto daily sicuro: {maxSafeVdimm.ToString("F2", inv)} V — zero degrado senza ventola dedicata)");
         if (p.IsDdr5)
         {
             sb.AppendLine($"  • DRAM VDDQ           : {Math.Clamp(p.VddqVolts, 1.20, maxSafeVdimm).ToString("F3", inv)} V");

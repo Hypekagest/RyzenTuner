@@ -8,6 +8,7 @@ public enum DramDieType
 {
     AutoDetect,
     Ddr4SamsungBDie,
+    Ddr4SamsungCDie,
     Ddr4HynixCjr,
     Ddr4HynixDjr,
     Ddr4MicronRevE,
@@ -52,6 +53,17 @@ public sealed class DramOcPreset
     public int TwrwrScl { get; init; }
     public bool GearDownMode { get; init; } = true;
     public string CommandRate { get; init; } = "1T";
+
+    // Gaming Latency & Dual-Rank / Interleaving Subtimings (1% Low FPS boosters)
+    public int Tcke { get; init; } = 1;
+    public int TrdrdSd { get; init; } = 4;
+    public int TrdrdDd { get; init; } = 4;
+    public int TwrwrSd { get; init; } = 6;
+    public int TwrwrDd { get; init; } = 6;
+    public bool BankGroupSwapEnabled { get; init; } = false;       // BGS Disabled = lower gaming latency
+    public bool BankGroupSwapAltEnabled { get; init; } = true;     // BGS Alt Enabled = higher 1% Low FPS on Ryzen
+    public bool PowerDownModeEnabled { get; init; } = false;       // PDM Disabled on DDR4 (matched to MCR on AM5 DDR5)
+    public string ProcOdtOhms { get; init; } = "40 Ω";
 
     // Voltages (strictly safe daily envelope)
     public double VdimmVolts { get; init; }

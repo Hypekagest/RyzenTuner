@@ -691,6 +691,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 SelectedProfile.ManualVoltageV = Math.Round(Safety.ClampVoltage(value), 3);
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(VoltageSafetyLabel));
+                OnPropertyChanged(nameof(VoltageSafetyColorHex));
+                OnPropertyChanged(nameof(VoltageSafetyBgHex));
                 OnPropertyChanged(nameof(HybridP2DisplaySub));
                 PersistHybridTargetSettings();
                 RefreshBiosGuidePreview();
@@ -762,8 +764,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public string VoltageSafetyLabel => ActiveManualVoltageV <= Safety.RecommendedMaxDailyVoltageV
-        ? $"SICURO DAILY (≤ {Safety.RecommendedMaxDailyVoltageV:F3}V)"
-        : $"ENTHUSIAST (tetto rigido {Safety.HardMaxVoltageV:F3}V)";
+        ? $"✓ SICURO DAILY (≤ {Safety.RecommendedMaxDailyVoltageV:F3}V)"
+        : (ActiveManualVoltageV <= Safety.VoltageWarningThresholdV
+            ? $"⚡ ENTHUSIAST ({Safety.RecommendedMaxDailyVoltageV + 0.001:F3}–{Safety.VoltageWarningThresholdV:F3}V) — Controlla Tctl sotto carico"
+            : $"⚠ ATTENZIONE VOLTAGGIO ALTO (> {Safety.VoltageWarningThresholdV:F3}V • max {Safety.HardMaxVoltageV:F3}V): richiede ottimo raffreddamento (Tctl < 85°C) — rischio usura accelerata silicio 24/7!");
+
+    public string VoltageSafetyColorHex => ActiveManualVoltageV <= Safety.RecommendedMaxDailyVoltageV
+        ? "#43C481"
+        : (ActiveManualVoltageV <= Safety.VoltageWarningThresholdV ? "#E5A93C" : "#E05D66");
+
+    public string VoltageSafetyBgHex => ActiveManualVoltageV <= Safety.RecommendedMaxDailyVoltageV
+        ? "#182C23"
+        : (ActiveManualVoltageV <= Safety.VoltageWarningThresholdV ? "#2D2414" : "#34171B");
 
     public int CurveShaperMin { get => SelectedProfile?.CurveShaperMinFreqOffset ?? 0; set { if (SelectedProfile != null) { SelectedProfile.CurveShaperMinFreqOffset = Math.Clamp(value, -30, 30); OnPropertyChanged(); RefreshBiosGuidePreview(); } } }
     public int CurveShaperMed { get => SelectedProfile?.CurveShaperMedFreqOffset ?? -10; set { if (SelectedProfile != null) { SelectedProfile.CurveShaperMedFreqOffset = Math.Clamp(value, -30, 30); OnPropertyChanged(); RefreshBiosGuidePreview(); } } }
@@ -1753,7 +1765,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         int mhzAboveDefault = Math.Max(0, targetFreqMHz - env.DefaultAllCoreFreqMHz);
         double scaled = env.DefaultAllCoreVoltageV + (mhzAboveDefault / 100.0) * 0.032;
-        double safeCeiling = Math.Min(env.HardMaxVoltageV - 0.025, env.RecommendedMaxDailyVoltageV + 0.035);
+        // AI auto-pairing stays strictly at or below VoltageWarningThresholdV (never auto-enters high-voltage warning zone!)
+        double safeCeiling = Math.Min(env.HardMaxVoltageV - 0.025, Math.Min(env.VoltageWarningThresholdV, env.RecommendedMaxDailyVoltageV));
         safeCeiling = Math.Max(env.DefaultAllCoreVoltageV, safeCeiling);
         return Math.Round(Math.Clamp(scaled, env.DefaultAllCoreVoltageV, safeCeiling), 3);
     }
@@ -3025,6 +3038,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(HybridP2DisplayTitle));
         OnPropertyChanged(nameof(HybridP2DisplaySub));
         OnPropertyChanged(nameof(VoltageSafetyLabel));
+        OnPropertyChanged(nameof(VoltageSafetyColorHex));
+        OnPropertyChanged(nameof(VoltageSafetyBgHex));
         OnPropertyChanged(nameof(CurveShaperMin));
         OnPropertyChanged(nameof(CurveShaperMed));
         OnPropertyChanged(nameof(CurveShaperHigh));

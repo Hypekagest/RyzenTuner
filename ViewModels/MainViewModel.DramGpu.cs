@@ -142,12 +142,22 @@ public sealed partial class MainViewModel
     private int _manualDramTrtp = 8;
     private int _manualDramTrdrdScl = 4;
     private int _manualDramTwrwrScl = 4;
+    private int _manualDramTcke = 1;
+    private int _manualDramTrdrdSd = 4;
+    private int _manualDramTrdrdDd = 4;
+    private int _manualDramTwrwrSd = 6;
+    private int _manualDramTwrwrDd = 6;
+    private bool _manualDramBgsEnabled = false;
+    private bool _manualDramBgsAltEnabled = true;
+    private bool _manualDramPdmEnabled = false;
+    private string _manualDramProcOdt = "40 Ω";
     private double _manualDramVdimm = 1.38;
     private double _manualDramVddq = 1.38;
     private double _manualDramVsoc = 1.10;
     private double _manualDramVddio = 1.05;
 
     public IReadOnlyList<string> AvailableCommandRates { get; } = new[] { "1T", "2T" };
+    public IReadOnlyList<string> AvailableProcOdtOptions { get; } = new[] { "Auto", "34.3 Ω", "36.9 Ω", "40 Ω", "43.6 Ω", "48 Ω", "53.3 Ω", "60 Ω" };
     public bool HasManualDramEdits { get => _hasManualDramEdits; private set { _hasManualDramEdits = value; OnPropertyChanged(); OnPropertyChanged(nameof(ManualDramModeBadge)); } }
     public string ManualDramModeBadge => _hasManualDramEdits
         ? "✏ Timing Personalizzati Attivi (Scheda BIOS e AI calcolate sui tuoi valori manuali)"
@@ -215,6 +225,15 @@ public sealed partial class MainViewModel
     public int ManualDramTrtp { get => _manualDramTrtp; set { _manualDramTrtp = Math.Clamp(value, 4, 24); OnManualDramChanged(); } }
     public int ManualDramTrdrdScl { get => _manualDramTrdrdScl; set { _manualDramTrdrdScl = Math.Clamp(value, 2, 12); OnManualDramChanged(); } }
     public int ManualDramTwrwrScl { get => _manualDramTwrwrScl; set { _manualDramTwrwrScl = Math.Clamp(value, 2, 12); OnManualDramChanged(); } }
+    public int ManualDramTcke { get => _manualDramTcke; set { _manualDramTcke = Math.Clamp(value, 0, 16); OnManualDramChanged(); } }
+    public int ManualDramTrdrdSd { get => _manualDramTrdrdSd; set { _manualDramTrdrdSd = Math.Clamp(value, 2, 16); OnManualDramChanged(); } }
+    public int ManualDramTrdrdDd { get => _manualDramTrdrdDd; set { _manualDramTrdrdDd = Math.Clamp(value, 2, 16); OnManualDramChanged(); } }
+    public int ManualDramTwrwrSd { get => _manualDramTwrwrSd; set { _manualDramTwrwrSd = Math.Clamp(value, 2, 16); OnManualDramChanged(); } }
+    public int ManualDramTwrwrDd { get => _manualDramTwrwrDd; set { _manualDramTwrwrDd = Math.Clamp(value, 2, 16); OnManualDramChanged(); } }
+    public bool ManualDramBgsEnabled { get => _manualDramBgsEnabled; set { _manualDramBgsEnabled = value; OnManualDramChanged(); } }
+    public bool ManualDramBgsAltEnabled { get => _manualDramBgsAltEnabled; set { _manualDramBgsAltEnabled = value; OnManualDramChanged(); } }
+    public bool ManualDramPdmEnabled { get => _manualDramPdmEnabled; set { _manualDramPdmEnabled = value; OnManualDramChanged(); } }
+    public string ManualDramProcOdt { get => _manualDramProcOdt; set { _manualDramProcOdt = string.IsNullOrWhiteSpace(value) ? "40 Ω" : value; OnManualDramChanged(); } }
     public double ManualDramVdimm { get => _manualDramVdimm; set { _manualDramVdimm = Math.Round(Math.Clamp(value, 1.10, MaxSafeManualVdimm), 2); OnManualDramChanged(); } }
     public double ManualDramVddq { get => _manualDramVddq; set { _manualDramVddq = Math.Round(Math.Clamp(value, 1.10, MaxSafeManualVdimm), 2); OnManualDramChanged(); } }
     public double ManualDramVsoc { get => _manualDramVsoc; set { _manualDramVsoc = Math.Round(Math.Clamp(value, 0.90, MaxSafeManualVsoc), 2); OnManualDramChanged(); } }
@@ -259,6 +278,15 @@ public sealed partial class MainViewModel
         _manualDramTrtp = p.Trtp;
         _manualDramTrdrdScl = p.TrdrdScl;
         _manualDramTwrwrScl = p.TwrwrScl;
+        _manualDramTcke = p.Tcke;
+        _manualDramTrdrdSd = p.TrdrdSd;
+        _manualDramTrdrdDd = p.TrdrdDd;
+        _manualDramTwrwrSd = p.TwrwrSd;
+        _manualDramTwrwrDd = p.TwrwrDd;
+        _manualDramBgsEnabled = p.BankGroupSwapEnabled;
+        _manualDramBgsAltEnabled = p.BankGroupSwapAltEnabled;
+        _manualDramPdmEnabled = p.PowerDownModeEnabled;
+        _manualDramProcOdt = string.IsNullOrWhiteSpace(p.ProcOdtOhms) ? (p.IsDdr5 ? "48 Ω" : "40 Ω") : p.ProcOdtOhms;
         _manualDramVdimm = Math.Clamp(p.VdimmVolts, 1.10, MaxSafeManualVdimm);
         _manualDramVddq = Math.Clamp(p.VddqVolts, 1.10, MaxSafeManualVdimm);
         _manualDramVsoc = Math.Clamp(p.VsocVolts, 0.90, MaxSafeManualVsoc);
@@ -275,6 +303,9 @@ public sealed partial class MainViewModel
             nameof(ManualDramTrrds), nameof(ManualDramTrrdl), nameof(ManualDramTfaw),
             nameof(ManualDramTwtrs), nameof(ManualDramTwtrl), nameof(ManualDramTwr),
             nameof(ManualDramTrtp), nameof(ManualDramTrdrdScl), nameof(ManualDramTwrwrScl),
+            nameof(ManualDramTcke), nameof(ManualDramTrdrdSd), nameof(ManualDramTrdrdDd),
+            nameof(ManualDramTwrwrSd), nameof(ManualDramTwrwrDd),
+            nameof(ManualDramBgsEnabled), nameof(ManualDramBgsAltEnabled), nameof(ManualDramPdmEnabled), nameof(ManualDramProcOdt),
             nameof(ManualDramVdimm), nameof(ManualDramVddq), nameof(ManualDramVsoc), nameof(ManualDramVddio)
         })
         {
@@ -318,6 +349,15 @@ public sealed partial class MainViewModel
             Trtp = _manualDramTrtp,
             TrdrdScl = _manualDramTrdrdScl,
             TwrwrScl = _manualDramTwrwrScl,
+            Tcke = _manualDramTcke,
+            TrdrdSd = _manualDramTrdrdSd,
+            TrdrdDd = _manualDramTrdrdDd,
+            TwrwrSd = _manualDramTwrwrSd,
+            TwrwrDd = _manualDramTwrwrDd,
+            BankGroupSwapEnabled = _manualDramBgsEnabled,
+            BankGroupSwapAltEnabled = _manualDramBgsAltEnabled,
+            PowerDownModeEnabled = _manualDramPdmEnabled,
+            ProcOdtOhms = _manualDramProcOdt,
             VdimmVolts = _manualDramVdimm,
             VddqVolts = _manualDramVddq,
             VsocVolts = _manualDramVsoc,

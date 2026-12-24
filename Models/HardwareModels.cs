@@ -66,6 +66,11 @@ public sealed class RyzenSafetyEnvelope
     public double MinSafeVoltageV { get; init; } = 0.900;
     public double DefaultAllCoreVoltageV { get; init; } = 1.125;
     public double RecommendedMaxDailyVoltageV { get; init; } = 1.125;
+    /// <summary>
+    /// Threshold above which RyzenTuner shows a prominent high-voltage cooling/degradation warning.
+    /// Auto-tuning/AI never exceeds this threshold automatically; only manual user slider adjustments can go up to HardMaxVoltageV.
+    /// </summary>
+    public double VoltageWarningThresholdV { get; init; } = 1.150;
     public double HardMaxVoltageV { get; init; } = 1.150;
     public int MinManualFreqMHz { get; init; } = 3200;
     public int DefaultAllCoreFreqMHz { get; init; } = 4200;
@@ -113,6 +118,7 @@ public sealed class RyzenSafetyEnvelope
                 MinSafeVoltageV = 0.900,
                 DefaultAllCoreVoltageV = 1.120,
                 RecommendedMaxDailyVoltageV = 1.140,
+                VoltageWarningThresholdV = 1.175,
                 HardMaxVoltageV = 1.195,
                 MinManualFreqMHz = 4200,
                 DefaultAllCoreFreqMHz = 5100,
@@ -206,8 +212,9 @@ public sealed class RyzenSafetyEnvelope
                 SupportsCurveShaper = true,
                 MinSafeVoltageV = 0.900,
                 DefaultAllCoreVoltageV = 1.140,
-                RecommendedMaxDailyVoltageV = 1.165,
-                HardMaxVoltageV = 1.220,
+                RecommendedMaxDailyVoltageV = 1.200,
+                VoltageWarningThresholdV = 1.220,
+                HardMaxVoltageV = 1.280,
                 MinManualFreqMHz = 3800,
                 DefaultAllCoreFreqMHz = 5200,
                 HardMaxManualFreqMHz = 5650,
@@ -232,8 +239,9 @@ public sealed class RyzenSafetyEnvelope
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.900,
                 DefaultAllCoreVoltageV = 1.155,
-                RecommendedMaxDailyVoltageV = 1.175,
-                HardMaxVoltageV = 1.235,
+                RecommendedMaxDailyVoltageV = 1.200,
+                VoltageWarningThresholdV = 1.235,
+                HardMaxVoltageV = 1.300,
                 MinManualFreqMHz = 3800,
                 DefaultAllCoreFreqMHz = 5100,
                 HardMaxManualFreqMHz = 5550,
@@ -258,8 +266,9 @@ public sealed class RyzenSafetyEnvelope
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.925,
                 DefaultAllCoreVoltageV = 1.185,
-                RecommendedMaxDailyVoltageV = 1.215,
-                HardMaxVoltageV = 1.275,
+                RecommendedMaxDailyVoltageV = 1.250,
+                VoltageWarningThresholdV = 1.275,
+                HardMaxVoltageV = 1.350,
                 MinManualFreqMHz = 3400,
                 DefaultAllCoreFreqMHz = isCezanne ? 4200 : 4450,
                 HardMaxManualFreqMHz = isCezanne ? 4650 : 4950,
@@ -284,8 +293,9 @@ public sealed class RyzenSafetyEnvelope
                 SupportsCurveShaper = false,
                 MinSafeVoltageV = 0.950,
                 DefaultAllCoreVoltageV = 1.175,
-                RecommendedMaxDailyVoltageV = 1.185,
-                HardMaxVoltageV = 1.250,
+                RecommendedMaxDailyVoltageV = 1.225,
+                VoltageWarningThresholdV = 1.250,
+                HardMaxVoltageV = 1.325,
                 MinManualFreqMHz = 3400,
                 DefaultAllCoreFreqMHz = 4150,
                 HardMaxManualFreqMHz = 4550,

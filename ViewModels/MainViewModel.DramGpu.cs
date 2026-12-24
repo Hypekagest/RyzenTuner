@@ -67,6 +67,8 @@ public sealed partial class MainViewModel
     private DramOcPreset? _selectedDramPreset;
     private DramMlPrediction _dramMlPrediction = new();
     private string _dramBiosSheetPreview = string.Empty;
+    private string _dramRyzenMasterSheetPreview = string.Empty;
+    private bool _dramSheetUseRyzenMasterView = true;
     private bool _isDramTestRunning;
     private int _dramTestDurationSec = 10;
     private string _dramTestStatus = "Pronto: esegue un test stabilità + misura Banda (GB/s) e Latenza reale (ns) fuori dalla cache L3 per addestrare la DRAM AI.";
@@ -369,7 +371,31 @@ public sealed partial class MainViewModel
     }
 
     public DramMlPrediction DramMlPrediction { get => _dramMlPrediction; private set { _dramMlPrediction = value; OnPropertyChanged(); } }
-    public string DramBiosSheetPreview { get => _dramBiosSheetPreview; private set { _dramBiosSheetPreview = value; OnPropertyChanged(); } }
+    public string DramBiosSheetPreview { get => _dramBiosSheetPreview; private set { _dramBiosSheetPreview = value; OnPropertyChanged(); OnPropertyChanged(nameof(ActiveDramSheetPreview)); } }
+    public string DramRyzenMasterSheetPreview { get => _dramRyzenMasterSheetPreview; private set { _dramRyzenMasterSheetPreview = value; OnPropertyChanged(); OnPropertyChanged(nameof(ActiveDramSheetPreview)); } }
+    public bool DramSheetUseRyzenMasterView
+    {
+        get => _dramSheetUseRyzenMasterView;
+        set
+        {
+            if (_dramSheetUseRyzenMasterView != value)
+            {
+                _dramSheetUseRyzenMasterView = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(DramSheetUseBiosView));
+                OnPropertyChanged(nameof(ActiveDramSheetPreview));
+                OnPropertyChanged(nameof(ActiveDramSheetHeader));
+            }
+        }
+    }
+    public bool DramSheetUseBiosView => !_dramSheetUseRyzenMasterView;
+    public string ActiveDramSheetPreview => _dramSheetUseRyzenMasterView ? _dramRyzenMasterSheetPreview : _dramBiosSheetPreview;
+    public string ActiveDramSheetHeader => _dramSheetUseRyzenMasterView
+        ? "SCHEDA 1:1 CON I NOMI ESATTI DI AMD RYZEN MASTER (TUNING → RAM → ADVANCED MODE)"
+        : "SCHEDA TIMING DRAM & TENSIONI SICURE PRONTA PER IL BIOS / UEFI (AGGIORNATA IN TEMPO REALE)";
+
+    public IReadOnlyList<DramPresetLibrary.RyzenMasterDramEntry> GetActiveRyzenMasterEntries()
+        => DramPresetLibrary.BuildRyzenMasterEntries(BuildActiveDramConfigPreset(), Topology);
     public bool IsDramTestRunning { get => _isDramTestRunning; private set { _isDramTestRunning = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanRunDramTest)); } }
     public bool CanRunDramTest => !IsDramTestRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
     public int DramTestDurationSec { get => _dramTestDurationSec; set { _dramTestDurationSec = Math.Clamp(value, 5, 60); OnPropertyChanged(); } }
@@ -1332,6 +1358,7 @@ public sealed partial class MainViewModel
         var activeCfg = BuildActiveDramConfigPreset();
         DramMlPrediction = _dramMlEngine.Predict(activeCfg, MemoryTimings);
         DramBiosSheetPreview = DramPresetLibrary.GenerateDramBiosSheet(activeCfg, Topology, DramStick);
+        DramRyzenMasterSheetPreview = DramPresetLibrary.GenerateRyzenMasterSheet(activeCfg, Topology, DramStick);
     }
 
     public void SelectAiCalibratedDramPreset()

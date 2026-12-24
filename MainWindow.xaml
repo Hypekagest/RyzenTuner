@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RyzenTuner.Controls"
-        Title="RyzenTuner v5.1.39 © Hypekagest — CPU, DRAM &amp; GPU Lab"
+        Title="RyzenTuner v5.1.40 © Hypekagest — CPU, DRAM &amp; GPU Lab"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1340" MinHeight="740" MinWidth="1120"
         Background="{StaticResource BgPrimary}"
@@ -38,7 +38,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                         <Image Source="pack://application:,,,/Assets/app_icon.png" Width="16" Height="16" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" />
                         <TextBlock Text="RyzenTuner" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                        <TextBlock Text="v5.1.39 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="v5.1.40 • Hypekagest © 2026" FontSize="11.5" Foreground="#7B8494" Margin="8,0,0,0" VerticalAlignment="Center" />
                         <Border Background="#1B212D" BorderBrush="#353D4F" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="10,0,0,0" VerticalAlignment="Center">
                             <TextBlock Text="{Binding UiModeBadgeText}" FontSize="9.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" />
                         </Border>
@@ -1981,6 +1981,8 @@
                                         <Button Content="⬅ Carica Preset nell'Editor" Style="{StaticResource SecondaryButton}" Click="CopyPresetToManualDram_Click" Margin="0,0,6,4" />
                                         <Button Content="🧠 Calibra AI" Style="{StaticResource SecondaryButton}" Click="ApplyDramAiPreset_Click" Margin="0,0,6,4" />
                                         <Button Content="💾 Salva Profilo" Style="{StaticResource PrimaryButton}" Click="SaveDramProfile_Click" Margin="0,0,6,4" />
+                                        <Button Content="🪟 Finestra Affiancata Ryzen Master" Style="{StaticResource SecondaryButton}" Click="OpenRyzenMasterDramHelper_Click" Margin="0,0,6,4" ToolTip="Apre una finestra compatta in primo piano con i nomi identici di AMD Ryzen Master e copia 1-click su ogni valore" />
+                                        <Button Content="⚡ Apri Ryzen Master" Style="{StaticResource SecondaryButton}" Click="LaunchRyzenMasterFromDram_Click" Margin="0,0,6,4" ToolTip="Avvia AMD Ryzen Master installato sul PC" />
                                         <Button Content="🔄 Riavvia nel BIOS UEFI" Style="{StaticResource SecondaryButton}" Click="RebootToUefiBios_Click" Margin="0,0,6,4" ToolTip="Riavvia il PC entrando direttamente nel BIOS UEFI senza dover premere Canc/F2" />
                                         <Button Content="🚀 Apri Ryzen Master" Style="{StaticResource SecondaryButton}" IsEnabled="{Binding BackendStatus.RyzenMasterInstalled}" Click="LaunchRyzenMaster_Click" Margin="0,0,6,4" ToolTip="Apre AMD Ryzen Master per l'applicazione DRAM via driver ufficiale AMD AOD + riavvio" />
                                         <Button Content="⬇ .TXT" Style="{StaticResource SecondaryButton}" Click="ExportDramBiosSheet_Click" Margin="0,0,6,4" />
@@ -2128,11 +2130,19 @@
                             </Border>
                         </Grid>
 
-                        <!-- Bottom: Full Ready-to-Apply DRAM BIOS Tuning Sheet -->
-                        <Border Style="{StaticResource CardBorder}" Height="195">
+                        <!-- Bottom: Full Ready-to-Apply DRAM BIOS / AMD Ryzen Master 1:1 Tuning Sheet -->
+                        <Border Style="{StaticResource CardBorder}" Height="230">
                             <DockPanel>
-                                <TextBlock DockPanel.Dock="Top" Text="SCHEDA TIMING DRAM &amp; TENSIONI SICURE PRONTA PER IL BIOS / UEFI (AGGIORNATA IN TEMPO REALE)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,6" />
-                                <TextBox Text="{Binding DramBiosSheetPreview, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" />
+                                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="AMD Ryzen Master (1:1)" Style="{StaticResource MiniButton}" Padding="8,3" Margin="0,0,5,0" Click="SwitchDramSheetRyzenMaster_Click" ToolTip="Mostra i nomi esatti dei campi di AMD Ryzen Master nello stesso ordine" />
+                                        <Button Content="BIOS UEFI" Style="{StaticResource MiniButton}" Padding="8,3" Margin="0,0,6,0" Click="SwitchDramSheetBios_Click" ToolTip="Mostra la scheda con i nomi classici del BIOS UEFI" />
+                                        <Button Content="📋 Copia Scheda" Style="{StaticResource SecondaryButton}" Padding="9,3" FontSize="11" Click="CopyDramSheet_Click" Margin="0,0,6,0" ToolTip="Copia negli appunti l'intera scheda attiva" />
+                                        <Button Content="🪟 Affianca" Style="{StaticResource PrimaryButton}" Padding="9,3" FontSize="11" Click="OpenRyzenMasterDramHelper_Click" ToolTip="Apri la finestra floating con copia 1-click su ogni singolo campo di Ryzen Master" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding ActiveDramSheetHeader}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                </DockPanel>
+                                <TextBox Text="{Binding ActiveDramSheetPreview, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" />
                             </DockPanel>
                         </Border>
                     </StackPanel>

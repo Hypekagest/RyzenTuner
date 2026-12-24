@@ -25,7 +25,7 @@ public sealed class AnonymousFleetSubmission
     public int WheaCount { get; set; }
     public int BenchmarkSc { get; set; }
     public int BenchmarkMc { get; set; }
-    public string AppVersion { get; set; } = "5.1.39";
+    public string AppVersion { get; set; } = "5.1.40";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }
 

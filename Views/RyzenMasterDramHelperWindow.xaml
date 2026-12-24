@@ -1,0 +1,65 @@
+<Window x:Class="RyzenTuner.Views.RyzenMasterDramHelperWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="RyzenTuner — Guida Copia 1:1 per AMD Ryzen Master"
+        Width="520" Height="760" MinWidth="440" MinHeight="520"
+        Background="#14171E"
+        Foreground="#EDF1F7"
+        Topmost="True"
+        WindowStartupLocation="Manual"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#1B202A" BorderBrush="#333B4C" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,8">
+            <StackPanel>
+                <DockPanel>
+                    <CheckBox x:Name="ChkTopmost" DockPanel.Dock="Right" Content="Sempre in primo piano" IsChecked="True" VerticalAlignment="Center" FontSize="11" Foreground="#98A2B3" Checked="ChkTopmost_Changed" Unchecked="ChkTopmost_Changed" />
+                    <TextBlock Text="📋  COPIA 1:1 IN AMD RYZEN MASTER" FontSize="13.5" FontWeight="SemiBold" Foreground="#FF8C42" VerticalAlignment="Center" />
+                </DockPanel>
+                <TextBlock x:Name="TxtPresetSubtitle" FontSize="11" Foreground="#98A2B3" TextWrapping="Wrap" Margin="0,4,0,0" />
+                <TextBlock Text="Nomi identici e nello stesso ordine di Ryzen Master (Tuning → RAM → Advanced Mode). Clicca 📋 su ogni riga e incolla (Ctrl+V) nel campo corrispondente!" FontSize="10.5" Foreground="#56C2D6" TextWrapping="Wrap" Margin="0,4,0,0" />
+            </StackPanel>
+        </Border>
+
+        <!-- Action bar -->
+        <WrapPanel Grid.Row="1" Margin="0,0,0,8">
+            <Button Content="📋 Copia Scheda Completa" Style="{StaticResource PrimaryButton}" Padding="10,5" FontSize="11.5" Click="CopyFullSheet_Click" Margin="0,0,6,4" />
+            <Button Content="⚡ Apri AMD Ryzen Master" Style="{StaticResource SecondaryButton}" Padding="10,5" FontSize="11.5" Click="OpenRyzenMaster_Click" Margin="0,0,6,4" />
+            <TextBlock x:Name="TxtCopyFeedback" VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold" Foreground="#43C481" Margin="4,0,0,4" />
+        </WrapPanel>
+
+        <!-- Exact 1:1 Table -->
+        <Border Grid.Row="2" Background="#1A1E27" BorderBrush="#2E3442" BorderThickness="1" CornerRadius="8" Padding="4">
+            <DataGrid x:Name="EntriesGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Sezione Ryzen Master" Binding="{Binding Section}" Width="145" />
+                    <DataGridTextColumn Header="Nome Campo Esatto" Binding="{Binding RyzenMasterName}" Width="145" FontWeight="SemiBold" />
+                    <DataGridTextColumn Header="Valore" Binding="{Binding ValueDisplay}" Width="100" />
+                    <DataGridTemplateColumn Header="Copia" Width="62">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Button Content="📋"
+                                        Style="{StaticResource MiniButton}"
+                                        Padding="8,2"
+                                        ToolTip="{Binding Note}"
+                                        Click="CopySingleValue_Click" />
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+
+        <!-- Footer hint -->
+        <TextBlock Grid.Row="3" Text="Suggerimento: i valori 'Auto' in Ryzen Master possono restare su Auto. Per BGS/PDM/tREFI applica dal BIOS UEFI." FontSize="10.5" Foreground="#7B8494" TextWrapping="Wrap" Margin="2,8,2,0" />
+    </Grid>
+</Window>

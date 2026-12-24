@@ -318,7 +318,7 @@ public static class DramPresetLibrary
 
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.39 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
+        sb.AppendLine("  RYZENTUNER v5.1.40 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU Rilevata : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
         if (detectedStick != null && detectedStick.IsDetected)
@@ -379,6 +379,138 @@ public static class DramPresetLibrary
         sb.AppendLine("[5] NOTE & VERIFICA STABILITÀ");
         sb.AppendLine($"  {p.Notes}");
         sb.AppendLine("  Dopo il riavvio esegui il Test Stabilità DRAM integrato in RyzenTuner per addestrare l'AI DRAM.");
+        return sb.ToString();
+    }
+
+    public sealed class RyzenMasterDramEntry
+    {
+        public string Section { get; init; } = string.Empty;
+        public string RyzenMasterName { get; init; } = string.Empty;
+        public string ValueDisplay { get; init; } = string.Empty;
+        public string CopyValue { get; init; } = string.Empty;
+        public string Note { get; init; } = string.Empty;
+        public bool IsCopyable => !string.IsNullOrWhiteSpace(CopyValue) &&
+                                  !CopyValue.Equals("Auto", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Builds the exact 1:1 field-by-field mapping matching AMD Ryzen Master (RAM -> Advanced Mode)
+    /// in the exact section and row order shown by Ryzen Master so beginners can copy values directly.
+    /// </summary>
+    public static List<RyzenMasterDramEntry> BuildRyzenMasterEntries(DramOcPreset p, CpuTopologyInfo topology)
+    {
+        bool isAm5X3d = p.IsDdr5 && topology.SafetyEnvelope.IsX3D;
+        double maxSafeVsoc = isAm5X3d
+            ? HardSafeDailyAm5X3dVsocV
+            : (p.IsDdr5 ? HardSafeDailyAm5VsocV : HardSafeDailyAm4VsocV);
+        double maxSafeVdimm = p.IsDdr5
+            ? HardSafeDailyDdr5VdimmV
+            : (p.DieType == DramDieType.Ddr4SamsungCDie ? HardSafeDailyDdr4CDieVdimmV : HardSafeDailyDdr4VdimmV);
+        double safeVsoc = Math.Clamp(p.VsocVolts, 1.00, maxSafeVsoc);
+        double safeVdimm = Math.Clamp(p.VdimmVolts, 1.20, maxSafeVdimm);
+        double memVtt = Math.Round(safeVdimm / 2.0, 3);
+        int tcwl = p.IsDdr5 ? p.Tcl : Math.Max(10, p.Tcl % 2 == 0 ? p.Tcl : p.Tcl - 1);
+        int trfc2 = p.IsDdr5 ? 0 : (int)Math.Round(p.Trfc * 0.743);
+        int trfc4 = p.IsDdr5 ? 0 : (int)Math.Round(p.Trfc * 0.457);
+        var inv = CultureInfo.InvariantCulture;
+        string cmd2t = (p.CommandRate ?? "1T").Contains("2T", StringComparison.OrdinalIgnoreCase) ? "2T" : "1T";
+        string procOdtClean = string.IsNullOrWhiteSpace(p.ProcOdtOhms) ? (p.IsDdr5 ? "48 Ω" : "40 Ω") : p.ProcOdtOhms;
+
+        return new List<RyzenMasterDramEntry>
+        {
+            // 1. Clock Control (exact Ryzen Master names)
+            new() { Section = "Clock Control", RyzenMasterName = "Coupled Mode", ValueDisplay = p.ForceUclk1To1 ? "ON" : "OFF", CopyValue = p.ForceUclk1To1 ? "ON" : "OFF", Note = "Sincronia 1:1 (UCLK = MEMCLK)" },
+            new() { Section = "Clock Control", RyzenMasterName = "Memory Clock", ValueDisplay = $"{p.TargetSpeedMtps} MT/s", CopyValue = p.TargetSpeedMtps.ToString(inv), Note = $"MCLK = {p.TargetSpeedMtps / 2} MHz" },
+            new() { Section = "Clock Control", RyzenMasterName = "Fabric Clock", ValueDisplay = p.ForceUclk1To1 ? $"{p.TargetFclkMHz} MHz (o Auto)" : $"{p.TargetFclkMHz} MHz", CopyValue = p.TargetFclkMHz.ToString(inv), Note = "Con Coupled Mode ON si allinea da solo" },
+
+            // 2. Voltage (exact Ryzen Master names)
+            new() { Section = "Voltage", RyzenMasterName = "PMIC VDD", ValueDisplay = $"{safeVdimm.ToString("F2", inv)} V", CopyValue = safeVdimm.ToString("F2", inv), Note = $"Tensione RAM (max sicuro {maxSafeVdimm.ToString("F2", inv)}V)" },
+            new() { Section = "Voltage", RyzenMasterName = "MEM VTT", ValueDisplay = $"{memVtt.ToString("F3", inv)} V (o Auto)", CopyValue = memVtt.ToString("F3", inv), Note = "Sempre VDD / 2" },
+            new() { Section = "Voltage", RyzenMasterName = "VDDCR SOC", ValueDisplay = $"{safeVsoc.ToString("F2", inv)} V", CopyValue = safeVsoc.ToString("F2", inv), Note = isAm5X3d ? "Max 1.20V (X3D)" : (p.IsDdr5 ? "Max 1.25V (AM5)" : "Max 1.15V (AM4)") },
+            new() { Section = "Voltage", RyzenMasterName = "CLDO VDDP", ValueDisplay = p.IsDdr5 ? "Auto" : "0.925 V (o Auto)", CopyValue = p.IsDdr5 ? "Auto" : "0.925", Note = "Tensione PHY memoria" },
+            new() { Section = "Voltage", RyzenMasterName = "CLDO VDDG CCD", ValueDisplay = p.IsDdr5 ? "Auto" : "0.950 V (o Auto)", CopyValue = p.IsDdr5 ? "Auto" : "0.950", Note = "Infinity Fabric CCD" },
+            new() { Section = "Voltage", RyzenMasterName = "CLDO VDDG IOD", ValueDisplay = p.IsDdr5 ? "Auto" : "1.020 V (o Auto)", CopyValue = p.IsDdr5 ? "Auto" : "1.020", Note = "Infinity Fabric IOD" },
+
+            // 3. DRAM Timing Configuration (EXACT row-by-row order in AMD Ryzen Master!)
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Tcl", ValueDisplay = p.Tcl.ToString(inv), CopyValue = p.Tcl.ToString(inv), Note = "CAS Latency (primario)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trp", ValueDisplay = p.Trp.ToString(inv), CopyValue = p.Trp.ToString(inv), Note = "RAS Precharge" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Tras", ValueDisplay = p.Tras.ToString(inv), CopyValue = p.Tras.ToString(inv), Note = "RAS Active Time" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trc", ValueDisplay = p.Trc.ToString(inv), CopyValue = p.Trc.ToString(inv), Note = "Row Cycle (≥ tRP + tRAS)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trcdrd", ValueDisplay = p.Trcdrd.ToString(inv), CopyValue = p.Trcdrd.ToString(inv), Note = "RAS to CAS Read" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trcdwr", ValueDisplay = p.Trcdwr.ToString(inv), CopyValue = p.Trcdwr.ToString(inv), Note = "RAS to CAS Write" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Tcwl", ValueDisplay = tcwl.ToString(inv), CopyValue = tcwl.ToString(inv), Note = "CAS Write Latency (pari)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trfc", ValueDisplay = p.Trfc.ToString(inv), CopyValue = p.Trfc.ToString(inv), Note = "Refresh Cycle (impatto alto 1% Low)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trfc2", ValueDisplay = trfc2 > 0 ? $"{trfc2} (o Auto)" : "Auto", CopyValue = trfc2 > 0 ? trfc2.ToString(inv) : "Auto", Note = "Calcolato ≈ Trfc × 0.743" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trfc4", ValueDisplay = trfc4 > 0 ? $"{trfc4} (o Auto)" : "Auto", CopyValue = trfc4 > 0 ? trfc4.ToString(inv) : "Auto", Note = "Calcolato ≈ Trfc × 0.457" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Tfaw", ValueDisplay = p.Tfaw.ToString(inv), CopyValue = p.Tfaw.ToString(inv), Note = "Four Activate Window (= 4×TrrdS)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TrrdS", ValueDisplay = p.Trrds.ToString(inv), CopyValue = p.Trrds.ToString(inv), Note = "Activate-to-Activate Short" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TrrdL", ValueDisplay = p.Trrdl.ToString(inv), CopyValue = p.Trrdl.ToString(inv), Note = "Activate-to-Activate Long" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Twr", ValueDisplay = p.Twr.ToString(inv), CopyValue = p.Twr.ToString(inv), Note = "Write Recovery Time" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TwtrS", ValueDisplay = p.Twtrs.ToString(inv), CopyValue = p.Twtrs.ToString(inv), Note = "Write-to-Read Short" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TwtrL", ValueDisplay = p.Twtrl.ToString(inv), CopyValue = p.Twtrl.ToString(inv), Note = "Write-to-Read Long" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TCke", ValueDisplay = p.Tcke.ToString(inv), CopyValue = p.Tcke.ToString(inv), Note = "1 = uscita rapida da risparmio" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trtp", ValueDisplay = p.Trtp.ToString(inv), CopyValue = p.Trtp.ToString(inv), Note = "Read-to-Precharge" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TrdrdSc", ValueDisplay = "1", CopyValue = "1", Note = "Read-to-Read Same Chip" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TrdrdScL", ValueDisplay = p.TrdrdScl.ToString(inv), CopyValue = p.TrdrdScl.ToString(inv), Note = "Banda Read (4–5 gaming)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TrdrdSd", ValueDisplay = p.TrdrdSd.ToString(inv), CopyValue = p.TrdrdSd.ToString(inv), Note = "Dual-Rank Read Same DIMM" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trcpage", ValueDisplay = "Auto", CopyValue = "Auto", Note = "Lascia su Auto" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TrdrdDd", ValueDisplay = p.TrdrdDd.ToString(inv), CopyValue = p.TrdrdDd.ToString(inv), Note = "Read Diff DIMM (4 banchi)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TwrwrSc", ValueDisplay = "1", CopyValue = "1", Note = "Write-to-Write Same Chip" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TwrwrScL", ValueDisplay = p.TwrwrScl.ToString(inv), CopyValue = p.TwrwrScl.ToString(inv), Note = "Banda Write (4–5 gaming)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TwrwrSd", ValueDisplay = p.TwrwrSd.ToString(inv), CopyValue = p.TwrwrSd.ToString(inv), Note = "Dual-Rank Write Same DIMM" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "TwrwrDd", ValueDisplay = p.TwrwrDd.ToString(inv), CopyValue = p.TwrwrDd.ToString(inv), Note = "Write Diff DIMM (4 banchi)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Trdwr", ValueDisplay = "Auto", CopyValue = "Auto", Note = "Lascia Auto (8–10 su DDR4 avanzato)" },
+            new() { Section = "DRAM Timing Configuration", RyzenMasterName = "Twrrd", ValueDisplay = "Auto", CopyValue = "Auto", Note = "Lascia Auto (2–4 su DDR4 avanzato)" },
+
+            // 4. DRAM Controller Configuration
+            new() { Section = "DRAM Controller Configuration", RyzenMasterName = "Cmd2t", ValueDisplay = cmd2t, CopyValue = cmd2t, Note = "Command Rate (1T consigliato)" },
+            new() { Section = "DRAM Controller Configuration", RyzenMasterName = "GearDownEn", ValueDisplay = p.GearDownMode ? "Enabled" : "Disabled", CopyValue = p.GearDownMode ? "Enabled" : "Disabled", Note = "Stabilità 1T ad alta frequenza" },
+            new() { Section = "DRAM Controller Configuration", RyzenMasterName = "CPU On-Die Termination", ValueDisplay = procOdtClean, CopyValue = procOdtClean, Note = "Equivalente di ProcODT nel BIOS" },
+
+            // 5. Data Bus Configuration User Controls
+            new() { Section = "Data Bus Configuration User Controls", RyzenMasterName = "RttNom", ValueDisplay = "Auto", CopyValue = "Auto", Note = "Lascia Auto (o RZQ/7)" },
+            new() { Section = "Data Bus Configuration User Controls", RyzenMasterName = "RttWr", ValueDisplay = "Auto", CopyValue = "Auto", Note = "Lascia Auto (o RZQ/3)" },
+            new() { Section = "Data Bus Configuration User Controls", RyzenMasterName = "RttPark", ValueDisplay = "Auto", CopyValue = "Auto", Note = "Lascia Auto (o RZQ/1)" }
+        };
+    }
+
+    /// <summary>
+    /// Generates a 1:1 copyable sheet with the EXACT section titles and parameter names of AMD Ryzen Master (RAM -> Advanced Mode).
+    /// </summary>
+    public static string GenerateRyzenMasterSheet(DramOcPreset p, CpuTopologyInfo topology, DramStickIdentity? detectedStick = null)
+    {
+        var entries = BuildRyzenMasterEntries(p, topology);
+        var sb = new StringBuilder();
+        sb.AppendLine("========================================================================");
+        sb.AppendLine("  RYZENTUNER v5.1.40 — SCHEDA 1:1 PER AMD RYZEN MASTER (RAM -> Advanced)");
+        sb.AppendLine("========================================================================");
+        sb.AppendLine($"CPU    : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
+        if (detectedStick != null && detectedStick.IsDetected)
+        {
+            sb.AppendLine($"RAM    : {detectedStick.ModuleManufacturer} {detectedStick.PartNumber} ({detectedStick.DetectedDieLabel})");
+        }
+        sb.AppendLine($"Preset : {p.Name}");
+        sb.AppendLine("GUIDA  : In AMD Ryzen Master vai su Tuning -> RAM -> Advanced Mode e imposta");
+        sb.AppendLine("         esattamente i nomi qui sotto nell'identico ordine dall'alto in basso:");
+
+        string currentSection = string.Empty;
+        foreach (var e in entries)
+        {
+            if (!e.Section.Equals(currentSection, StringComparison.Ordinal))
+            {
+                currentSection = e.Section;
+                sb.AppendLine();
+                sb.AppendLine($"[ {currentSection} ]");
+            }
+            sb.AppendLine($"  • {e.RyzenMasterName,-25} = {e.ValueDisplay,-18}  ({e.Note})");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("[ Solo BIOS UEFI (non presenti in Ryzen Master) ]");
+        sb.AppendLine($"  • BankGroupSwap (BGS)       = {(p.BankGroupSwapEnabled ? "Enabled" : "Disabled (Consigliato Gaming)")}");
+        sb.AppendLine($"  • BankGroupSwapAlt          = {(p.BankGroupSwapAltEnabled ? "Enabled (Consigliato Gaming)" : "Disabled")}");
+        sb.AppendLine($"  • Power Down Mode (PDM)     = {(p.PowerDownModeEnabled ? "Enabled" : "Disabled (DDR4 -1.5ns)")}");
+        if (p.Trefi > 0) sb.AppendLine($"  • tREFI                     = {p.Trefi}");
         return sb.ToString();
     }
 }

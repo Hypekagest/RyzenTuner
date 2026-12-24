@@ -1419,6 +1419,43 @@ public partial class MainWindow : Window
     private void DetectRamSpd_Click(object sender, RoutedEventArgs e) => _vm.DetectPhysicalRamStickAndRecommendPreset(autoSelectPreset: true);
     private void CopyPresetToManualDram_Click(object sender, RoutedEventArgs e) => _vm.CopySelectedPresetToManualEditor();
     private void ApplyDramAiPreset_Click(object sender, RoutedEventArgs e) => _vm.SelectAiCalibratedDramPreset();
+    private void SwitchDramSheetRyzenMaster_Click(object sender, RoutedEventArgs e) => _vm.DramSheetUseRyzenMasterView = true;
+    private void SwitchDramSheetBios_Click(object sender, RoutedEventArgs e) => _vm.DramSheetUseRyzenMasterView = false;
+
+    private void CopyDramSheet_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_vm.ActiveDramSheetPreview))
+        {
+            try
+            {
+                Clipboard.SetText(_vm.ActiveDramSheetPreview);
+                string kind = _vm.DramSheetUseRyzenMasterView ? "AMD Ryzen Master (1:1)" : "BIOS UEFI";
+                MessageBox.Show($"Scheda {kind} copiata negli appunti!", "DRAM OC Lab", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch { }
+        }
+    }
+
+    private void OpenRyzenMasterDramHelper_Click(object sender, RoutedEventArgs e)
+    {
+        var cfg = _vm.BuildActiveDramConfigPreset();
+        var entries = _vm.GetActiveRyzenMasterEntries();
+        string fullSheet = Services.DramPresetLibrary.GenerateRyzenMasterSheet(cfg, _vm.Topology, _vm.DramStick);
+        var helper = new RyzenMasterDramHelperWindow(cfg.Name, entries, fullSheet, () => _vm.TryLaunchRyzenMaster());
+        helper.Show();
+    }
+
+    private void LaunchRyzenMasterFromDram_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.TryLaunchRyzenMaster())
+        {
+            MessageBox.Show(
+                "AMD Ryzen Master non trovato nel percorso predefinito (C:\\Program Files\\AMD\\RyzenMaster\\bin\\AMD Ryzen Master.exe). Avvialo dal Menu Start.",
+                "RyzenTuner",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+    }
 
     private void SaveDramProfile_Click(object sender, RoutedEventArgs e)
     {

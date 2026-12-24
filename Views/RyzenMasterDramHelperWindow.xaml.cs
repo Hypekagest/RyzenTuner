@@ -12,6 +12,7 @@ namespace RyzenTuner.Views;
 /// </summary>
 public partial class RyzenMasterDramHelperWindow : Window
 {
+    private readonly IReadOnlyList<DramPresetLibrary.RyzenMasterDramEntry> _allEntries;
     private readonly string _fullSheetText;
     private readonly Func<bool> _launchRyzenMaster;
 
@@ -25,11 +26,12 @@ public partial class RyzenMasterDramHelperWindow : Window
         Func<bool> launchRyzenMaster)
     {
         InitializeComponent();
+        _allEntries = entries;
         _fullSheetText = fullSheetText;
         _launchRyzenMaster = launchRyzenMaster;
 
         TxtPresetSubtitle.Text = $"Profilo attivo: {presetName}";
-        EntriesGrid.ItemsSource = entries;
+        ApplyEntryFilter();
 
         // Place neatly on the right edge of the primary work area so AMD Ryzen Master fits right beside it
         Rect wa = SystemParameters.WorkArea;
@@ -47,6 +49,17 @@ public partial class RyzenMasterDramHelperWindow : Window
             catch { }
         };
     }
+
+    private void ApplyEntryFilter()
+    {
+        if (EntriesGrid == null) return;
+        bool hideAuto = ChkHideAuto?.IsChecked == true;
+        EntriesGrid.ItemsSource = hideAuto
+            ? _allEntries.Where(e => !e.IsAuto).ToList()
+            : _allEntries;
+    }
+
+    private void ChkHideAuto_Changed(object sender, RoutedEventArgs e) => ApplyEntryFilter();
 
     private void ChkTopmost_Changed(object sender, RoutedEventArgs e)
     {

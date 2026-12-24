@@ -621,6 +621,7 @@ public sealed partial class MainViewModel
         if (MemoryTimings.IsLiveData)
         {
             AppendLog($"[RAM Analyzer] {MemoryTimings.MemoryType} {MemoryTimings.PrimaryTimingsDisplay} | {MemoryTimings.SyncRatioLabel} | {MemoryTimings.GamingBottleneckGrade}");
+            RefreshLiveAnchoredDramPresets(autoSelectSafe: !_hasLoadedLiveDramPresetsOnce);
         }
     }
 

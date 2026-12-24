@@ -1436,25 +1436,18 @@ public partial class MainWindow : Window
         }
     }
 
+    private void RecalculateDramFromLiveKit_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.RecalculateDramFromLiveKit();
+    }
+
     private void OpenRyzenMasterDramHelper_Click(object sender, RoutedEventArgs e)
     {
         var cfg = _vm.BuildActiveDramConfigPreset();
         var entries = _vm.GetActiveRyzenMasterEntries();
-        string fullSheet = Services.DramPresetLibrary.GenerateRyzenMasterSheet(cfg, _vm.Topology, _vm.DramStick);
+        string fullSheet = Services.DramPresetLibrary.GenerateRyzenMasterSheet(cfg, _vm.Topology, _vm.DramStick, _vm.MemoryTimings);
         var helper = new RyzenMasterDramHelperWindow(cfg.Name, entries, fullSheet, () => _vm.TryLaunchRyzenMaster());
         helper.Show();
-    }
-
-    private void LaunchRyzenMasterFromDram_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_vm.TryLaunchRyzenMaster())
-        {
-            MessageBox.Show(
-                "AMD Ryzen Master non trovato nel percorso predefinito (C:\\Program Files\\AMD\\RyzenMaster\\bin\\AMD Ryzen Master.exe). Avvialo dal Menu Start.",
-                "RyzenTuner",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
-        }
     }
 
     private void SaveDramProfile_Click(object sender, RoutedEventArgs e)

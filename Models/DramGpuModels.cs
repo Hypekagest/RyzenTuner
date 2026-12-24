@@ -55,15 +55,17 @@ public sealed class DramOcPreset
     public string CommandRate { get; init; } = "1T";
 
     // Gaming Latency & Dual-Rank / Interleaving Subtimings (1% Low FPS boosters)
-    public int Tcke { get; init; } = 1;
-    public int TrdrdSd { get; init; } = 4;
-    public int TrdrdDd { get; init; } = 4;
-    public int TwrwrSd { get; init; } = 6;
-    public int TwrwrDd { get; init; } = 6;
+    public int Tcke { get; init; } = 0;                            // 0 = Auto (safe for Ryzen Master without PDM control)
+    public int TrdrdSd { get; init; } = 5;
+    public int TrdrdDd { get; init; } = 5;
+    public int TwrwrSd { get; init; } = 7;
+    public int TwrwrDd { get; init; } = 7;
     public bool BankGroupSwapEnabled { get; init; } = false;       // BGS Disabled = lower gaming latency
     public bool BankGroupSwapAltEnabled { get; init; } = true;     // BGS Alt Enabled = higher 1% Low FPS on Ryzen
     public bool PowerDownModeEnabled { get; init; } = false;       // PDM Disabled on DDR4 (matched to MCR on AM5 DDR5)
-    public string ProcOdtOhms { get; init; } = "40 Ω";
+    public string ProcOdtOhms { get; init; } = "Auto";             // Always Auto by default (forcing wrong Ohm breaks AGESA POST)
+    public bool KeepRiskySubtimingsAuto { get; init; } = true;     // Keeps SD/DD/SC/tCKE/Trfc2/Trfc4/ProcODT/RTT on Auto for safe POST
+    public bool KeepAuxVoltagesAuto { get; init; } = false;        // True on live/XMP-stock Safe presets (keeps PMIC VDD/VTT/VDDP/VDDG Auto to avoid RM 1.342V cap)
 
     // Voltages (strictly safe daily envelope)
     public double VdimmVolts { get; init; }

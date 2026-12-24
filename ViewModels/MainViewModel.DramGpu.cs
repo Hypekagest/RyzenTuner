@@ -144,15 +144,16 @@ public sealed partial class MainViewModel
     private int _manualDramTrtp = 8;
     private int _manualDramTrdrdScl = 4;
     private int _manualDramTwrwrScl = 4;
-    private int _manualDramTcke = 1;
-    private int _manualDramTrdrdSd = 4;
-    private int _manualDramTrdrdDd = 4;
-    private int _manualDramTwrwrSd = 6;
-    private int _manualDramTwrwrDd = 6;
+    private int _manualDramTcke = 0;
+    private int _manualDramTrdrdSd = 5;
+    private int _manualDramTrdrdDd = 5;
+    private int _manualDramTwrwrSd = 7;
+    private int _manualDramTwrwrDd = 7;
     private bool _manualDramBgsEnabled = false;
     private bool _manualDramBgsAltEnabled = true;
     private bool _manualDramPdmEnabled = false;
-    private string _manualDramProcOdt = "40 Ω";
+    private string _manualDramProcOdt = "Auto";
+    private bool _hasLoadedLiveDramPresetsOnce;
     private double _manualDramVdimm = 1.38;
     private double _manualDramVddq = 1.38;
     private double _manualDramVsoc = 1.10;
@@ -288,7 +289,7 @@ public sealed partial class MainViewModel
         _manualDramBgsEnabled = p.BankGroupSwapEnabled;
         _manualDramBgsAltEnabled = p.BankGroupSwapAltEnabled;
         _manualDramPdmEnabled = p.PowerDownModeEnabled;
-        _manualDramProcOdt = string.IsNullOrWhiteSpace(p.ProcOdtOhms) ? (p.IsDdr5 ? "48 Ω" : "40 Ω") : p.ProcOdtOhms;
+        _manualDramProcOdt = string.IsNullOrWhiteSpace(p.ProcOdtOhms) ? "Auto" : p.ProcOdtOhms;
         _manualDramVdimm = Math.Clamp(p.VdimmVolts, 1.10, MaxSafeManualVdimm);
         _manualDramVddq = Math.Clamp(p.VddqVolts, 1.10, MaxSafeManualVdimm);
         _manualDramVsoc = Math.Clamp(p.VsocVolts, 0.90, MaxSafeManualVsoc);
@@ -360,6 +361,8 @@ public sealed partial class MainViewModel
             BankGroupSwapAltEnabled = _manualDramBgsAltEnabled,
             PowerDownModeEnabled = _manualDramPdmEnabled,
             ProcOdtOhms = _manualDramProcOdt,
+            KeepRiskySubtimingsAuto = (basePreset?.KeepRiskySubtimingsAuto ?? true) && string.Equals(_manualDramProcOdt, "Auto", StringComparison.OrdinalIgnoreCase) && _manualDramTcke <= 0,
+            KeepAuxVoltagesAuto = basePreset?.KeepAuxVoltagesAuto ?? true,
             VdimmVolts = _manualDramVdimm,
             VddqVolts = _manualDramVddq,
             VsocVolts = _manualDramVsoc,
@@ -395,7 +398,7 @@ public sealed partial class MainViewModel
         : "SCHEDA TIMING DRAM & TENSIONI SICURE PRONTA PER IL BIOS / UEFI (AGGIORNATA IN TEMPO REALE)";
 
     public IReadOnlyList<DramPresetLibrary.RyzenMasterDramEntry> GetActiveRyzenMasterEntries()
-        => DramPresetLibrary.BuildRyzenMasterEntries(BuildActiveDramConfigPreset(), Topology);
+        => DramPresetLibrary.BuildRyzenMasterEntries(BuildActiveDramConfigPreset(), Topology, MemoryTimings);
     public bool IsDramTestRunning { get => _isDramTestRunning; private set { _isDramTestRunning = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanRunDramTest)); } }
     public bool CanRunDramTest => !IsDramTestRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
     public int DramTestDurationSec { get => _dramTestDurationSec; set { _dramTestDurationSec = Math.Clamp(value, 5, 60); OnPropertyChanged(); } }
@@ -912,7 +915,9 @@ public sealed partial class MainViewModel
     public void DetectPhysicalRamStickAndRecommendPreset(bool autoSelectPreset = true)
     {
         DramStick = _smuBridge.ReadDramStickIdentity(MemoryTimings);
-        if (DramStick.IsDetected && autoSelectPreset && !string.IsNullOrWhiteSpace(DramStick.RecommendedPresetId))
+        RefreshLiveAnchoredDramPresets(autoSelectSafe: autoSelectPreset && !_hasManualDramEdits);
+
+        if (!_hasLoadedLiveDramPresetsOnce && DramStick.IsDetected && autoSelectPreset && !string.IsNullOrWhiteSpace(DramStick.RecommendedPresetId))
         {
             var match = DramPresets.FirstOrDefault(p => p.Id.Equals(DramStick.RecommendedPresetId, StringComparison.OrdinalIgnoreCase))
                      ?? DramPresetLibrary.GetAllPresets().FirstOrDefault(p => p.Id.Equals(DramStick.RecommendedPresetId, StringComparison.OrdinalIgnoreCase));
@@ -923,6 +928,63 @@ public sealed partial class MainViewModel
             }
         }
         RefreshDramMlAndBiosPreview();
+    }
+
+    public void RefreshLiveAnchoredDramPresets(bool autoSelectSafe = false)
+    {
+        if (_dramMlEngine == null) return;
+        var livePresets = DramPresetLibrary.BuildLiveAnchoredPresets(MemoryTimings, DramStick, Topology);
+        if (livePresets.Count == 0) return;
+
+        bool wasSelectedLive = SelectedDramPreset != null &&
+                               (SelectedDramPreset.Id == "live_kit_safe_subtimings" || SelectedDramPreset.Id == "live_kit_balanced_gaming");
+        string? prevId = SelectedDramPreset?.Id;
+
+        for (int i = DramPresets.Count - 1; i >= 0; i--)
+        {
+            if (DramPresets[i].Id == "live_kit_safe_subtimings" || DramPresets[i].Id == "live_kit_balanced_gaming")
+            {
+                DramPresets.RemoveAt(i);
+            }
+        }
+
+        for (int i = livePresets.Count - 1; i >= 0; i--)
+        {
+            DramPresets.Insert(0, livePresets[i]);
+        }
+
+        _hasLoadedLiveDramPresetsOnce = true;
+
+        if (autoSelectSafe && !_hasManualDramEdits)
+        {
+            SelectedDramPreset = livePresets[0];
+        }
+        else if (wasSelectedLive && !string.IsNullOrWhiteSpace(prevId))
+        {
+            SelectedDramPreset = DramPresets.FirstOrDefault(p => p.Id == prevId) ?? livePresets[0];
+        }
+        else
+        {
+            RefreshDramMlAndBiosPreview();
+        }
+    }
+
+    public void RecalculateDramFromLiveKit()
+    {
+        RefreshMemoryTimings();
+        DramStick = _smuBridge.ReadDramStickIdentity(MemoryTimings);
+        var livePresets = DramPresetLibrary.BuildLiveAnchoredPresets(MemoryTimings, DramStick, Topology);
+        if (livePresets.Count == 0)
+        {
+            LastSmuActionBanner = "⚠ Timing IMC live non ancora disponibili (verifica PawnIO/SMU): selezionato il preset sicuro standard.";
+            return;
+        }
+        HasManualDramEdits = false;
+        RefreshLiveAnchoredDramPresets(autoSelectSafe: true);
+        LoadManualEditorFromPreset(livePresets[0], markEdited: false);
+        RefreshDramMlAndBiosPreview();
+        LastSmuActionBanner = $"✓ Timing ricalcolati LIVE sul tuo kit ({MemoryTimings.SpeedDisplay} CL{MemoryTimings.Tcl}-{MemoryTimings.Trcdrd}-{MemoryTimings.Trp}-{MemoryTimings.Tras}, tRFC {MemoryTimings.Trfc} → {livePresets[0].Trfc}).";
+        AppendLog($"[DRAM OC Lab] {LastSmuActionBanner}");
     }
 
     private void AutoDetectSelectedGpuToolPath()
@@ -1344,6 +1406,10 @@ public sealed partial class MainViewModel
     private void ReloadDramPresetsList()
     {
         DramPresets.Clear();
+        var livePresets = DramPresetLibrary.BuildLiveAnchoredPresets(MemoryTimings, DramStick, Topology);
+        foreach (var lp in livePresets) DramPresets.Add(lp);
+        if (livePresets.Count > 0) _hasLoadedLiveDramPresetsOnce = true;
+
         var list = ShowAllDramPlatforms
             ? DramPresetLibrary.GetAllPresets()
             : DramPresetLibrary.GetPresetsForPlatform(Capabilities.IsDdr5Platform);
@@ -1357,8 +1423,8 @@ public sealed partial class MainViewModel
         if (_dramMlEngine == null) return;
         var activeCfg = BuildActiveDramConfigPreset();
         DramMlPrediction = _dramMlEngine.Predict(activeCfg, MemoryTimings);
-        DramBiosSheetPreview = DramPresetLibrary.GenerateDramBiosSheet(activeCfg, Topology, DramStick);
-        DramRyzenMasterSheetPreview = DramPresetLibrary.GenerateRyzenMasterSheet(activeCfg, Topology, DramStick);
+        DramBiosSheetPreview = DramPresetLibrary.GenerateDramBiosSheet(activeCfg, Topology, DramStick, MemoryTimings);
+        DramRyzenMasterSheetPreview = DramPresetLibrary.GenerateRyzenMasterSheet(activeCfg, Topology, DramStick, MemoryTimings);
     }
 
     public void SelectAiCalibratedDramPreset()
@@ -1482,7 +1548,7 @@ public sealed partial class MainViewModel
         string jsonPath = Path.Combine(dir, "dram_profile_active.json");
         string sheetPath = Path.Combine(dir, "RyzenTuner_DRAM_BIOS_Sheet.txt");
         File.WriteAllText(jsonPath, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
-        File.WriteAllText(sheetPath, DramPresetLibrary.GenerateDramBiosSheet(cfg, Topology, DramStick));
+        File.WriteAllText(sheetPath, DramPresetLibrary.GenerateDramBiosSheet(cfg, Topology, DramStick, MemoryTimings));
         LastSmuActionBanner = $"✓ Profilo DRAM salvato ({cfg.TargetSpeedMtps} CL{cfg.Tcl}-{cfg.Trcdrd}-{cfg.Trp}-{cfg.Tras} @ {cfg.VdimmVolts:F2}V).";
         AppendLog($"[DRAM OC Lab] {LastSmuActionBanner}");
         return (jsonPath, sheetPath, cfg);

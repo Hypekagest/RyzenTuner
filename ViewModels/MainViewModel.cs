@@ -252,6 +252,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsControlView));
                 OnPropertyChanged(nameof(IsAutoTunerView));
                 OnPropertyChanged(nameof(IsHybridManualView));
+                OnPropertyChanged(nameof(IsAutoTunerSplitView));
+                OnPropertyChanged(nameof(IsHybridManualSplitView));
+                OnPropertyChanged(nameof(IsUnifiedAutoTunerHybridView));
                 OnPropertyChanged(nameof(IsBenchChartsView));
                 OnPropertyChanged(nameof(IsBiosProfilesView));
                 OnPropertyChanged(nameof(IsSystemView));
@@ -272,9 +275,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    public bool IsUnifiedAutoTunerHybridUi => BuildVariantFlags.UnifiedAutoTunerHybridUi;
+    public bool IsSplitAutoTunerHybridUi => !BuildVariantFlags.UnifiedAutoTunerHybridUi;
+    public string NavAutoTunerHybridUnifiedLabel => Loc.IsEnglish ? "⚡ Auto-Tuner & Hybrid OC" : "⚡ Auto-Tuner & Hybrid OC";
     public bool IsControlView => ActiveNavIndex == 0;
     public bool IsAutoTunerView => ActiveNavIndex == 1;
     public bool IsHybridManualView => ActiveNavIndex == 2;
+    public bool IsAutoTunerSplitView => IsSplitAutoTunerHybridUi && ActiveNavIndex == 1;
+    public bool IsHybridManualSplitView => IsSplitAutoTunerHybridUi && ActiveNavIndex == 2;
+    public bool IsUnifiedAutoTunerHybridView => IsUnifiedAutoTunerHybridUi && (ActiveNavIndex == 1 || ActiveNavIndex == 2);
     public bool IsBenchChartsView => ActiveNavIndex == 3;
     public bool IsBiosProfilesView => ActiveNavIndex == 4;
     public bool IsSystemView => ActiveNavIndex == 5;
@@ -435,7 +444,40 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public bool CanStartDiagnostic => !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+    private bool _autoCalibrateProfilesTableAndEnableHybrid = true;
+    private bool _isSingleCoreOcRunning;
+    private double _singleCoreOcProgress;
+    private string _singleCoreOcStatus = "Pronto: testa 1T-4T Single-Core ad alta frequenza + ALL (AVX2) per calibrare tutta la Profiles Table.";
+    private CancellationTokenSource? _singleCoreOcCts;
+
+    public bool AutoCalibrateProfilesTableAndEnableHybrid
+    {
+        get => _autoCalibrateProfilesTableAndEnableHybrid;
+        set { if (_autoCalibrateProfilesTableAndEnableHybrid != value) { _autoCalibrateProfilesTableAndEnableHybrid = value; OnPropertyChanged(); } }
+    }
+
+    public bool IsSingleCoreOcRunning
+    {
+        get => _isSingleCoreOcRunning;
+        private set
+        {
+            if (_isSingleCoreOcRunning != value)
+            {
+                _isSingleCoreOcRunning = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(CanStartSingleCoreOc));
+                OnPropertyChanged(nameof(CanStartDiagnostic));
+                OnPropertyChanged(nameof(CanStartAllCoreTune));
+                OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
+            }
+        }
+    }
+
+    public bool CanStartSingleCoreOc => !IsSingleCoreOcRunning && !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+    public double SingleCoreOcProgress { get => _singleCoreOcProgress; set { _singleCoreOcProgress = value; OnPropertyChanged(); } }
+    public string SingleCoreOcStatus { get => _singleCoreOcStatus; set { _singleCoreOcStatus = value; OnPropertyChanged(); } }
+
+    public bool CanStartDiagnostic => !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning && !IsSingleCoreOcRunning;
     public bool CoreCycler247Mode { get => _coreCycler247Mode; set { if (_coreCycler247Mode != value) { _coreCycler247Mode = value; OnPropertyChanged(); } } }
     public double DiagnosticProgress { get => _diagnosticProgress; set { _diagnosticProgress = value; OnPropertyChanged(); } }
     public string DiagnosticStatus { get => _diagnosticStatus; set { _diagnosticStatus = value; OnPropertyChanged(); } }
@@ -1127,10 +1169,23 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             safety: Safety,
             smuLiveReady: _smuBridge.LiveSmuWriteReady);
 
-        // Tick Hybrid OC Watchdog if enabled (now receives REAL incremental WHEA count!)
+        // Tick Dynamic Multi-Tier Hybrid OC Engine (auto-switches 1T-4T <-> 5T-8T <-> 9T-16T <-> ALL (GAME) <-> ALL (AVX2))
         if (HybridOcEnabled && SelectedProfile != null)
         {
-            _hybridOcEngine.Tick(AverageLoadPercent, sensors.TctlTempC, newHybridWheaCount, SelectedProfile, BuildHybridConfig(), GetSingleCoreTierRow());
+            int activeLoadedThreads = ComputeActiveLoadedThreads();
+            bool isGameActive = (!string.IsNullOrWhiteSpace(_lastHudFpsText) && !_lastHudFpsText.Contains("Idle", StringComparison.OrdinalIgnoreCase))
+                                || (RadeonTelemetry.IsLiveData && RadeonTelemetry.GpuLoadPercent >= 45);
+            _hybridOcEngine.TickDynamicTable(
+                AverageLoadPercent,
+                activeLoadedThreads,
+                sensors.TctlTempC,
+                sensors.PackagePowerWatts,
+                sensors.EdcAmps,
+                isGameActive,
+                newHybridWheaCount,
+                SelectedProfile,
+                BuildHybridConfig(),
+                ProfilesTable);
         }
 
         RamUsageText = $"{mem.UsedRamGB:F1} / {mem.TotalRamGB:F1} GB ({mem.MemoryLoadPercent}%)";
@@ -1431,8 +1486,31 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             await VerifyAllCoreMultiThreadNoStretchAsync(targets, _diagnosticCts.Token);
 
             var createdProfile = SaveAutoTunerCoAsNewProfile();
+            if (AutoCalibrateProfilesTableAndEnableHybrid && !_diagnosticCts.IsCancellationRequested)
+            {
+                DiagnosticProgress = 85;
+                DiagnosticStatus = "Fase 3/3: calibrazione automatica Profiles Table (Single-Core 1T-4T + ALL AVX2) & attivazione Hybrid OC...";
+                AppendLog("[Auto-Tuner -> Profiles Table] Avvio calibrazione automatica Single-Core 1T-4T & ALL (AVX2) per lo switch dinamico Hybrid OC...");
+                var scRes = await _perCoreOcAutoTuner.RunLightThreadSingleCoreOcAsync(
+                    Topology, Cores, ActiveManualFreqMHz, ActiveManualVoltageV,
+                    secondsPerStep: Math.Clamp(SecondsPerCore / 2, 6, 15),
+                    thermalAbortC: HybridThermalAbortC,
+                    cancellationToken: _diagnosticCts.Token,
+                    stepMHz: 25);
+                if (scRes.Success)
+                {
+                    UpdateProfilesTableFromSingleCoreOc(scRes);
+                    SingleCoreOcProgress = 100;
+                    SingleCoreOcStatus = scRes.Summary;
+                    HybridOcEnabled = true;
+                    AppendLog($"[Auto-Tuner -> Hybrid OC] Profiles Table calibrata e Hybrid OC Dinamico attivato automaticamente! ({scRes.Summary})");
+                }
+            }
+
             DiagnosticProgress = 100;
-            DiagnosticStatus = $"Auto-Tuner completato (zero Clock Stretching)! Creato e attivato '{createdProfile.Name}'.";
+            DiagnosticStatus = AutoCalibrateProfilesTableAndEnableHybrid
+                ? $"Auto-Tuner + Profiles Table (1T-4T / 5T-8T / GAME / AVX2) completati! '{createdProfile.Name}' salvato e Hybrid OC Dinamico ATTIVO."
+                : $"Auto-Tuner completato (zero Clock Stretching)! Creato e attivato '{createdProfile.Name}'.";
             AppendLog($"[Auto-Save] Creato nuovo profilo dedicato '{createdProfile.Name}' (visibile nel Control Center).");
             RefreshWheaEvents();
             RefreshAiPredictions();
@@ -1699,12 +1777,115 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void StopPerCoreGamingOc() => _perCoreOcCts?.Cancel();
 
+    public async Task StartSingleCoreTierOcAsync()
+    {
+        if (!CanStartSingleCoreOc) return;
+        IsSingleCoreOcRunning = true;
+        SingleCoreOcProgress = 0;
+        _singleCoreOcCts = new CancellationTokenSource();
+
+        try
+        {
+            var res = await _perCoreOcAutoTuner.RunLightThreadSingleCoreOcAsync(
+                Topology, Cores, ActiveManualFreqMHz, ActiveManualVoltageV,
+                secondsPerStep: Math.Clamp(PerCoreGamingSeconds / 2, 8, 25),
+                thermalAbortC: HybridThermalAbortC,
+                cancellationToken: _singleCoreOcCts.Token,
+                stepMHz: GamingOcStepMHz);
+
+            if (res.Success)
+            {
+                UpdateProfilesTableFromSingleCoreOc(res);
+                SingleCoreOcProgress = 100;
+                SingleCoreOcStatus = res.Summary;
+                LastSmuActionBanner = res.Summary;
+                HybridOcEnabled = true;
+                RefreshWheaEvents();
+                RefreshAiPredictions();
+                AppendLog($"[Single-Core 1T-4T OC] {res.Summary} -> Hybrid OC Dinamico attivato automaticamente!");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            SingleCoreOcStatus = "Test OC Single-Core (1T-4T) interrotto dall'utente.";
+            AppendLog("[Single-Core 1T-4T OC] Interrotto dall'utente.");
+        }
+        finally
+        {
+            IsSingleCoreOcRunning = false;
+            _singleCoreOcCts?.Dispose();
+            _singleCoreOcCts = null;
+        }
+    }
+
+    public void StopSingleCoreTierOc() => _singleCoreOcCts?.Cancel();
+
+    private int ComputeActiveLoadedThreads()
+    {
+        if (Cores.Count == 0) return 1;
+        int smtFactor = Topology.LogicalProcessors > Topology.PhysicalCores ? 2 : 1;
+        int activeThreads = 0;
+        foreach (var c in Cores)
+        {
+            if (c.LoadPercent >= 55.0) activeThreads += smtFactor;
+            else if (c.LoadPercent >= 20.0) activeThreads += 1;
+        }
+        return Math.Clamp(activeThreads, 1, Math.Max(1, Topology.LogicalProcessors));
+    }
+
+    public void UpdateProfilesTableFromSingleCoreOc(SingleCoreTierOcResult res)
+    {
+        var coMap = Cores.ToDictionary(c => c.CoreIndex, c => Safety.ClampCo(c.CurveOptimizerOffset));
+        int vid1T = (int)Math.Round(Safety.ClampVoltage(res.Certified1T4TVoltageV) * 1000.0);
+        int vid5T = (int)Math.Round(Safety.ClampVoltage(res.Certified5T8TVoltageV) * 1000.0);
+        int vid9T = (int)Math.Round(Safety.ClampVoltage(res.Certified9T16TVoltageV) * 1000.0);
+        int vidGame = (int)Math.Round(Safety.ClampVoltage(res.CertifiedAllGameVoltageV) * 1000.0);
+        int vidAvx = (int)Math.Round(Safety.ClampVoltage(res.CertifiedAvx2VoltageV) * 1000.0);
+
+        void SetTier(string name, int freq, int vidMv, bool dynamicMode)
+        {
+            var row = ProfilesTable.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (row == null) return;
+            row.Enabled = true;
+            row.TargetFreqMHz = Safety.ClampFrequencyMHz(freq);
+            row.VidMv = vidMv;
+            row.Dynamic = dynamicMode;
+            row.PerCoreCo = new Dictionary<int, int>(coMap);
+            row.UpdatedAtUtc = DateTime.UtcNow;
+        }
+
+        _suppressProfilesTableSave = true;
+        try
+        {
+            // 1T-4T uses Active Single-Core OC on non-X3D if certified higher than base, or PBO2+CO+FMax on X3D
+            SetTier("1T-4T", res.Certified1T4TFreqMHz, vid1T, dynamicMode: !res.UsedActiveSingleCoreOc);
+            SetTier("5T-8T", res.Certified5T8TFreqMHz, vid5T, dynamicMode: !res.UsedActiveSingleCoreOc);
+            SetTier("9T-16T", res.Certified9T16TFreqMHz, vid9T, dynamicMode: !res.UsedActiveSingleCoreOc);
+            SetTier("ALL (GAME)", res.CertifiedAllGameFreqMHz, vidGame, dynamicMode: !res.UsedActiveSingleCoreOc);
+            SetTier("ALL (AVX2)", res.CertifiedAvx2FreqMHz, vidAvx, dynamicMode: !Safety.SupportsManualAllCoreOc);
+            SetTier("MANUAL OC", res.CertifiedAvx2FreqMHz, vidAvx, dynamicMode: false);
+        }
+        finally
+        {
+            _suppressProfilesTableSave = false;
+        }
+        _profileService.SaveProfilesTable(ProfilesTable);
+    }
+
     private void OnPerCoreOcProgress(object? sender, PerCoreOcProgressEventArgs e)
     {
         Application.Current?.Dispatcher.BeginInvoke(() =>
         {
-            PerCoreGamingOcProgress = e.ProgressPercent;
-            PerCoreGamingOcStatus = e.StatusText;
+            if (IsSingleCoreOcRunning)
+            {
+                SingleCoreOcProgress = e.ProgressPercent;
+                SingleCoreOcStatus = e.StatusText;
+            }
+            else
+            {
+                PerCoreGamingOcProgress = e.ProgressPercent;
+                PerCoreGamingOcStatus = e.StatusText;
+            }
         });
     }
 
@@ -2802,25 +2983,30 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private void OnHybridOcStateChanged(object? sender, HybridOcTransitionEventArgs e)
     {
         var scRow = GetSingleCoreTierRow();
+        string tierLabel = !string.IsNullOrWhiteSpace(e.ActiveTierName)
+            ? e.ActiveTierName
+            : (e.NewState == HybridOcState.ProfileP2HeavyAllCore ? "ALL (AVX2)" : "1T-4T");
+
         HybridOcStateBadge = e.NewState switch
         {
-            HybridOcState.ProfileP1GamingPbo => scRow != null
-                ? $"P1 • 1T-4T Single-Core ({scRow.TargetFreqMHz} MHz PBO2+CO)"
-                : "P1 • 1T-4T Single-Core / Gaming (PBO2 + CO)",
-            HybridOcState.ProfileP2HeavyAllCore => $"P2 • All-Core ({ActiveManualFreqMHz} MHz)",
+            HybridOcState.ProfileP1GamingPbo => e.TargetFreqMHz > 0
+                ? $"ATTIVO • {tierLabel} ({e.TargetFreqMHz} MHz {(e.IsManualTier ? $"@ {e.TargetVidMv / 1000.0:F3}V" : "PBO2+CO")})"
+                : (scRow != null ? $"ATTIVO • 1T-4T ({scRow.TargetFreqMHz} MHz PBO2+CO)" : "ATTIVO • 1T-4T (PBO2 + CO)"),
+            HybridOcState.ProfileP2HeavyAllCore => e.TargetFreqMHz > 0
+                ? $"ATTIVO • {tierLabel} ({e.TargetFreqMHz} MHz @ {e.TargetVidMv / 1000.0:F3}V)"
+                : $"ATTIVO • {tierLabel} ({ActiveManualFreqMHz} MHz)",
             HybridOcState.SafetyReverted => "SAFETY REVERT (Stock)",
             _ => "Inattivo"
         };
 
-        // Live-highlight active tier in Profiles Table during Hybrid OC (1T-4T <-> MANUAL OC)
+        // Live-highlight exact active tier row in Profiles Table (1T-4T / 5T-8T / 9T-16T / ALL (GAME) / ALL (AVX2) / MANUAL OC)
         if (e.NewState is HybridOcState.ProfileP1GamingPbo or HybridOcState.ProfileP2HeavyAllCore)
         {
-            string targetRowName = e.NewState == HybridOcState.ProfileP2HeavyAllCore ? "MANUAL OC" : "1T-4T";
-            if (ProfilesTable.Any(r => r.Name.Equals(targetRowName, StringComparison.OrdinalIgnoreCase)))
+            if (ProfilesTable.Any(r => r.Name.Equals(tierLabel, StringComparison.OrdinalIgnoreCase)))
             {
                 foreach (var r in ProfilesTable)
                 {
-                    r.IsActive = r.Name.Equals(targetRowName, StringComparison.OrdinalIgnoreCase);
+                    r.IsActive = r.Name.Equals(tierLabel, StringComparison.OrdinalIgnoreCase);
                 }
             }
         }

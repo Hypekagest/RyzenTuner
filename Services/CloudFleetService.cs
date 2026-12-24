@@ -2,6 +2,7 @@ using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace RyzenTuner.Services;
 
@@ -25,7 +26,7 @@ public sealed class AnonymousFleetSubmission
     public int WheaCount { get; set; }
     public int BenchmarkSc { get; set; }
     public int BenchmarkMc { get; set; }
-    public string AppVersion { get; set; } = "5.1.41";
+    public string AppVersion { get; set; } = "5.1.42";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -86,7 +87,7 @@ public sealed class CloudFleetService
         await Task.WhenAll(workerTask, baselineTask);
 
         var workerDoc = workerTask.Result;
-        var baselineDoc = baselineTask.Result;
+        var baselineDoc = baselineTask.Result ?? TryLoadLocalBundledPriors();
 
         var combined = MergeSanitizedPriors(baselineDoc?.Models, workerDoc?.Models, out int liveCommunitySamples);
 
@@ -105,25 +106,57 @@ public sealed class CloudFleetService
             $"Cloud Fleet sincronizzato! Uniti {mergedList.Count} modelli Ryzen ({totalSamples:N0} campioni totali{liveText}).");
     }
 
+    private static readonly Regex ShortRyzenSkuRegex = new(
+        @"^[1-9]\d{3}(X3D|XT|X|G|GE|GT|F|H|HS|HX|U|PRO)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static bool IsValidRyzenCpuKey(string cleanKey)
+    {
+        if (string.IsNullOrWhiteSpace(cleanKey) || cleanKey.Length > 80) return false;
+        foreach (char c in cleanKey)
+        {
+            if (char.IsControl(c) || c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\u202E' || c == '\uFEFF')
+                return false;
+        }
+        return cleanKey.Contains("RYZEN", StringComparison.OrdinalIgnoreCase) ||
+               cleanKey.Contains("THREADRIPPER", StringComparison.OrdinalIgnoreCase) ||
+               cleanKey.Contains("EPYC", StringComparison.OrdinalIgnoreCase) ||
+               ShortRyzenSkuRegex.IsMatch(cleanKey);
+    }
+
+    private static FleetPriorsDocument? TryLoadLocalBundledPriors()
+    {
+        try
+        {
+            string[] candidates =
+            {
+                Path.Combine(AppContext.BaseDirectory, "cloud", "fleet_priors.json"),
+                Path.Combine(AppContext.BaseDirectory, "..", "cloud", "fleet_priors.json")
+            };
+            foreach (string path in candidates)
+            {
+                if (File.Exists(path))
+                {
+                    return JsonSerializer.Deserialize<FleetPriorsDocument>(File.ReadAllText(path), ReadOptions);
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
     /// <summary>
     /// Anti-poisoning sanitizer for remote Cloud Fleet ML priors.
     /// Rejects non-Ryzen keys, control/invisible characters, extreme outlier CO/voltage/clock values,
     /// and clamps every numeric metric into physically safe daily Ryzen bounds.
+    /// Accepts both full Ryzen names and canonical short Ryzen SKUs (e.g., 5500, 5600X, 5800X3D, 7800X3D, 9800X3D).
     /// </summary>
     public static CpuFleetPrior? SanitizeRemotePrior(CpuFleetPrior? raw, bool isLiveCommunity)
     {
         if (raw == null || string.IsNullOrWhiteSpace(raw.CpuKey) || raw.SampleCount <= 0) return null;
 
         string cleanKey = raw.CpuKey.Trim();
-        if (cleanKey.Length > 80) return null;
-        foreach (char c in cleanKey)
-        {
-            if (char.IsControl(c) || c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\u202E' || c == '\uFEFF')
-                return null;
-        }
-        if (!cleanKey.Contains("RYZEN", StringComparison.OrdinalIgnoreCase) &&
-            !cleanKey.Contains("THREADRIPPER", StringComparison.OrdinalIgnoreCase) &&
-            !cleanKey.Contains("EPYC", StringComparison.OrdinalIgnoreCase))
+        if (!IsValidRyzenCpuKey(cleanKey))
         {
             return null;
         }

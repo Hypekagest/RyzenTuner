@@ -544,7 +544,7 @@ public static class DramPresetLibrary
 
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.41 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
+        sb.AppendLine("  RYZENTUNER v5.1.42 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU Rilevata : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
         if (detectedStick != null && detectedStick.IsDetected)
@@ -753,7 +753,7 @@ public static class DramPresetLibrary
         var entries = BuildRyzenMasterEntries(p, topology, live);
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.41 — SCHEDA 1:1 PER AMD RYZEN MASTER (RAM -> Advanced)");
+        sb.AppendLine("  RYZENTUNER v5.1.42 — SCHEDA 1:1 PER AMD RYZEN MASTER (RAM -> Advanced)");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU    : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
         if (detectedStick != null && detectedStick.IsDetected)

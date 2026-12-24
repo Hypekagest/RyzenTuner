@@ -566,6 +566,13 @@ public partial class MainWindow : Window
 
     private void StopPerCoreGamingOc_Click(object sender, RoutedEventArgs e) => _vm.StopPerCoreGamingOc();
 
+    private async void StartSingleCoreTierOc_Click(object sender, RoutedEventArgs e)
+    {
+        await _vm.StartSingleCoreTierOcAsync();
+    }
+
+    private void StopSingleCoreTierOc_Click(object sender, RoutedEventArgs e) => _vm.StopSingleCoreTierOc();
+
     private void ApplyRecommendedCo_Click(object sender, RoutedEventArgs e) => _vm.ApplyRecommendedCoToProfile();
 
     private void BrowseExternalTool_Click(object sender, RoutedEventArgs e)

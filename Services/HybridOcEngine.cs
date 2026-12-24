@@ -13,15 +13,25 @@ public enum HybridOcState
 public sealed class HybridOcTransitionEventArgs : EventArgs
 {
     public HybridOcState NewState { get; init; }
+    public string ActiveTierName { get; init; } = string.Empty;
+    public int TargetFreqMHz { get; init; }
+    public int TargetVidMv { get; init; }
+    public bool IsManualTier { get; init; }
     public string Reason { get; init; } = string.Empty;
     public SmuApplyResult? ApplyResult { get; init; }
 }
 
 /// <summary>
-/// Dynamic Hybrid OC Engine (inspired by Hydra Hybrid OC):
-/// - P1 (Light/Gaming): PBO2 + Per-Core Curve Optimizer for peak single-core boost
-/// - P2 (Heavy All-Core): Safe All-Core Frequency + Undervolt VID when sustained load >= threshold
-/// - Watchdog: Automatically reverts to P1/Stock if Temperature > ThermalAbortC or WHEA fires.
+/// Dynamic Multi-Tier Hybrid OC Engine (Profiles Table Auto-Switcher):
+/// Automatically switches between calibrated Profiles Table tiers in real time based on live thread load,
+/// power/AVX2 signature, and active gaming state:
+///   - 1T-4T      (Light / Single-Core boost: highest clock & light-load voltage or PBO2 + CO)
+///   - 5T-8T      (Mid-thread workload / Gaming)
+///   - 9T-16T     (High-thread multi-core)
+///   - ALL (GAME) (Active game high-thread workload)
+///   - ALL (AVX2) (Heavy sustained AVX2 / high power all-core: cooler frequency + undervolt VID)
+///   - MANUAL OC  (Fallback heavy all-core if ALL (AVX2) is disabled)
+/// Watchdog: Immediately reverts to safe PBO Stock if Temperature >= ThermalAbortC or WHEA fires.
 /// </summary>
 public sealed class HybridOcEngine
 {
@@ -29,9 +39,16 @@ public sealed class HybridOcEngine
     private readonly CpuTopologyInfo _topology;
     private DateTime? _highLoadSinceUtc;
     private DateTime? _lowLoadSinceUtc;
-    private int _consecutiveNullTempTicksInP2;
+    private string? _pendingTierName;
+    private DateTime? _pendingTierSinceUtc;
+    private int _consecutiveNullTempTicksInHeavy;
 
     public HybridOcState CurrentState { get; private set; } = HybridOcState.Inactive;
+    public string ActiveTierName { get; private set; } = string.Empty;
+    public int ActiveTierTargetFreqMHz { get; private set; }
+    public int ActiveTierVidMv { get; private set; }
+    public bool ActiveTierIsManual { get; private set; }
+
     public event EventHandler<HybridOcTransitionEventArgs>? StateChanged;
 
     public HybridOcEngine(RyzenSmuBridge smuBridge, CpuTopologyInfo topology)
@@ -40,19 +57,28 @@ public sealed class HybridOcEngine
         _topology = topology;
     }
 
-    public void SetEnabled(bool enabled, TuningProfile activeProfile, HybridOcConfig config, ProfileTableRow? singleCoreTierRow = null)
+    public void SetEnabled(
+        bool enabled,
+        TuningProfile activeProfile,
+        HybridOcConfig config,
+        ProfileTableRow? singleCoreTierRow = null)
     {
         _highLoadSinceUtc = null;
         _lowLoadSinceUtc = null;
+        _pendingTierName = null;
+        _pendingTierSinceUtc = null;
 
         if (!enabled)
         {
-            bool wasInManualP2 = CurrentState == HybridOcState.ProfileP2HeavyAllCore;
+            bool wasManual = CurrentState == HybridOcState.ProfileP2HeavyAllCore || ActiveTierIsManual;
             CurrentState = HybridOcState.Inactive;
+            ActiveTierName = string.Empty;
+            ActiveTierTargetFreqMHz = 0;
+            ActiveTierVidMv = 0;
+            ActiveTierIsManual = false;
             SmuApplyResult? revertRes = null;
-            if (wasInManualP2)
+            if (wasManual)
             {
-                // Safely release Manual All-Core OC back to PBO2 + CO when Hybrid OC is switched OFF during P2
                 revertRes = _smuBridge.ApplyPboLimits(
                     activeProfile.PptWatts, activeProfile.TdcAmps, activeProfile.EdcAmps,
                     activeProfile.ThermalThrottleLimitC, activeProfile.PboScalar);
@@ -61,35 +87,114 @@ public sealed class HybridOcEngine
             StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
             {
                 NewState = CurrentState,
-                Reason = wasInManualP2
-                    ? "Hybrid OC disattivato (uscita sicura da P2 All-Core -> PBO2 + CO ripristinato)."
+                ActiveTierName = string.Empty,
+                Reason = wasManual
+                    ? "Hybrid OC disattivato (uscita sicura da frequenza manuale -> PBO2 + CO ripristinato)."
                     : "Hybrid OC disattivato.",
                 ApplyResult = revertRes
             });
             return;
         }
 
-        // Enter P1 safely first using the dedicated 1T-4T Single-Core tier when available
+        // Start cleanly in 1T-4T Single-Core / Light tier
         EnterP1(activeProfile, singleCoreTierRow,
             singleCoreTierRow != null && singleCoreTierRow.Enabled
-                ? $"Hybrid OC avviato in P1 • 1T-4T Single-Core Boost ({singleCoreTierRow.TargetFreqMHz} MHz PBO2 + CO)."
-                : "Hybrid OC avviato in stato P1 (Single-Core / Gaming PBO2 + CO).");
+                ? $"Hybrid OC Dinamico avviato in 1T-4T ({singleCoreTierRow.TargetFreqMHz} MHz @ {singleCoreTierRow.VidMv} mV • {(singleCoreTierRow.Dynamic ? "PBO2+CO" : "OC Attivo")})."
+                : "Hybrid OC Dinamico avviato in stato 1T-4T (Single-Core / Gaming PBO2 + CO).");
     }
 
-    public void Tick(
+    /// <summary>
+    /// Selects the exact enabled Profiles Table tier matching current CPU thread count, average load,
+    /// AVX2/high-power signature, and active gaming state.
+    /// </summary>
+    public static ProfileTableRow? SelectTargetTierRow(
         double averageCpuLoadPercent,
+        int activeLoadedThreads,
+        double? livePptWatts,
+        double? liveEdcAmps,
+        bool isGameRunning,
+        TuningProfile activeProfile,
+        HybridOcConfig config,
+        IReadOnlyList<ProfileTableRow> profilesTable)
+    {
+        if (profilesTable == null || profilesTable.Count == 0) return null;
+
+        ProfileTableRow? FindEnabled(string name) =>
+            profilesTable.FirstOrDefault(r => r.Enabled && r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+        int safeP2Enter = Math.Clamp(config.P2EnterLoadPercent, 25, 95);
+        int safeP1Return = Math.Clamp(config.P1ReturnLoadPercent, 10, Math.Max(10, safeP2Enter - 10));
+
+        double refPpt = Math.Max(45.0, activeProfile.PptWatts > 0 ? activeProfile.PptWatts : 88.0);
+        double refEdc = Math.Max(60.0, activeProfile.EdcAmps > 0 ? activeProfile.EdcAmps : 110.0);
+        bool highPowerAvxSignature =
+            (livePptWatts.HasValue && livePptWatts.Value >= refPpt * 0.85) ||
+            (liveEdcAmps.HasValue && liveEdcAmps.Value >= refEdc * 0.85) ||
+            averageCpuLoadPercent >= 88.0;
+
+        // 1. Heavy Sustained AVX2 / Full All-Core Load -> ALL (AVX2) (or MANUAL OC fallback)
+        if (averageCpuLoadPercent >= safeP2Enter && (highPowerAvxSignature || !isGameRunning))
+        {
+            return FindEnabled("ALL (AVX2)")
+                ?? FindEnabled("MANUAL OC")
+                ?? FindEnabled("9T-16T")
+                ?? FindEnabled("ALL (GAME)")
+                ?? FindEnabled("1T-4T");
+        }
+
+        // 2. Active Gaming Multi-Thread Load -> ALL (GAME) (or 5T-8T)
+        if (isGameRunning && (activeLoadedThreads >= 5 || averageCpuLoadPercent >= Math.Max(safeP1Return + 5, 35)))
+        {
+            return FindEnabled("ALL (GAME)")
+                ?? FindEnabled("5T-8T")
+                ?? FindEnabled("1T-4T");
+        }
+
+        // 3. Thread-Count Tiers: 9T-16T -> 5T-8T -> 1T-4T
+        if (activeLoadedThreads >= 9 && averageCpuLoadPercent > safeP1Return)
+        {
+            return FindEnabled("9T-16T")
+                ?? FindEnabled("ALL (AVX2)")
+                ?? FindEnabled("MANUAL OC")
+                ?? FindEnabled("5T-8T")
+                ?? FindEnabled("1T-4T");
+        }
+
+        if (activeLoadedThreads >= 5 && averageCpuLoadPercent > safeP1Return)
+        {
+            return FindEnabled("5T-8T")
+                ?? FindEnabled("ALL (GAME)")
+                ?? FindEnabled("1T-4T");
+        }
+
+        // 4. Light / Single-Core / 1T-4T Boost
+        return FindEnabled("1T-4T")
+            ?? FindEnabled("5T-8T")
+            ?? FindEnabled("ALL (GAME)");
+    }
+
+    /// <summary>
+    /// Full dynamic Profiles Table tick: automatically transitions across 1T-4T <-> 5T-8T <-> 9T-16T <-> ALL (GAME) <-> ALL (AVX2)
+    /// with anti-thrashing hysteresis and strict thermal / WHEA / null-sensor safety watchdogs!
+    /// </summary>
+    public void TickDynamicTable(
+        double averageCpuLoadPercent,
+        int activeLoadedThreads,
         double? liveTempC,
+        double? livePptWatts,
+        double? liveEdcAmps,
+        bool isGameRunning,
         int newWheaEventsCount,
         TuningProfile activeProfile,
         HybridOcConfig config,
-        ProfileTableRow? singleCoreTierRow = null)
+        IReadOnlyList<ProfileTableRow> profilesTable)
     {
         if (!config.Enabled || CurrentState is HybridOcState.Inactive or HybridOcState.SafetyReverted)
         {
             return;
         }
 
-        // 1. Hardware Safety Watchdog: Thermal Abort (clamped to valid range)
+        // 1. Hardware Safety Watchdog: Thermal Abort
         int safeThermalLimit = Math.Clamp(config.ThermalAbortC, 65, _topology.SafetyEnvelope.HardMaxThermalC);
         if (liveTempC.HasValue && liveTempC.Value >= safeThermalLimit)
         {
@@ -104,6 +209,176 @@ public sealed class HybridOcEngine
             return;
         }
 
+        var desired = SelectTargetTierRow(
+            averageCpuLoadPercent, activeLoadedThreads, livePptWatts, liveEdcAmps,
+            isGameRunning, activeProfile, config, profilesTable);
+
+        if (desired == null)
+        {
+            // Fallback to classic P1/P2 behavior if no Profiles Table rows are enabled
+            Tick(averageCpuLoadPercent, liveTempC, newWheaEventsCount, activeProfile, config, null);
+            return;
+        }
+
+        bool desiredIsHeavyManual = (!desired.Dynamic || desired.IsManualOcRow || desired.Name.Equals("ALL (AVX2)", StringComparison.OrdinalIgnoreCase))
+            && _topology.SafetyEnvelope.SupportsManualAllCoreOc;
+
+        // Refuse entering any heavy/manual frequency tier blind without a live temperature sensor!
+        if (desiredIsHeavyManual && !liveTempC.HasValue)
+        {
+            if (ActiveTierIsManual)
+            {
+                _consecutiveNullTempTicksInHeavy++;
+                if (_consecutiveNullTempTicksInHeavy >= 5)
+                {
+                    _consecutiveNullTempTicksInHeavy = 0;
+                    var safeRow = profilesTable.FirstOrDefault(r => r.Enabled && r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase));
+                    EnterP1(activeProfile, safeRow, "WATCHDOG SENSORE: temperatura non leggibile per 5s -> ritorno sicuro a 1T-4T PBO2.");
+                }
+            }
+            _pendingTierName = null;
+            _pendingTierSinceUtc = null;
+            return;
+        }
+
+        if (liveTempC.HasValue) _consecutiveNullTempTicksInHeavy = 0;
+
+        // Already running this exact tier? Clear pending switch timer.
+        if (desired.Name.Equals(ActiveTierName, StringComparison.OrdinalIgnoreCase))
+        {
+            _pendingTierName = null;
+            _pendingTierSinceUtc = null;
+            return;
+        }
+
+        int hysteresisSec = Math.Clamp(config.HysteresisSeconds, 1, 15);
+        DateTime now = DateTime.UtcNow;
+        if (!desired.Name.Equals(_pendingTierName, StringComparison.OrdinalIgnoreCase))
+        {
+            _pendingTierName = desired.Name;
+            _pendingTierSinceUtc = now;
+            return;
+        }
+
+        if (_pendingTierSinceUtc.HasValue && (now - _pendingTierSinceUtc.Value).TotalSeconds >= hysteresisSec)
+        {
+            _pendingTierName = null;
+            _pendingTierSinceUtc = null;
+            ApplyDynamicTierRow(desired, activeProfile, config, averageCpuLoadPercent, activeLoadedThreads, isGameRunning);
+        }
+    }
+
+    private void ApplyDynamicTierRow(
+        ProfileTableRow row,
+        TuningProfile activeProfile,
+        HybridOcConfig config,
+        double avgLoad,
+        int activeThreads,
+        bool isGameRunning)
+    {
+        bool isAvxOrManual = row.Name.Equals("ALL (AVX2)", StringComparison.OrdinalIgnoreCase) ||
+                             row.Name.Equals("MANUAL OC", StringComparison.OrdinalIgnoreCase) ||
+                             row.IsManualOcRow;
+
+        // Decide whether this tier executes as direct SMU frequency+voltage OC or PBO2 + Per-Core CO:
+        // - Locked X3D CPUs ALWAYS use PBO2 + CO (never manual all-core frequency lock!)
+        // - Non-X3D CPUs use direct SMU SafeAllCoreOc when row.Dynamic == false OR on ALL (AVX2)/MANUAL OC!
+        bool applyManualFreqVolt = _topology.SafetyEnvelope.SupportsManualAllCoreOc &&
+                                   (!row.Dynamic || isAvxOrManual) &&
+                                   row.TargetFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz &&
+                                   row.VidMv >= 850;
+
+        SmuApplyResult res;
+        if (applyManualFreqVolt)
+        {
+            double voltV = Math.Round(row.VidMv / 1000.0, 3);
+            res = _smuBridge.ApplySafeAllCoreOc(row.TargetFreqMHz, voltV);
+            if (res.Success)
+            {
+                CurrentState = isAvxOrManual ? HybridOcState.ProfileP2HeavyAllCore : HybridOcState.ProfileP1GamingPbo;
+                ActiveTierName = row.Name;
+                ActiveTierTargetFreqMHz = row.TargetFreqMHz;
+                ActiveTierVidMv = row.VidMv;
+                ActiveTierIsManual = true;
+            }
+        }
+        else
+        {
+            int ppt = row.PptWatts > 0 ? row.PptWatts : activeProfile.PptWatts;
+            int tdc = row.TdcAmps > 0 ? row.TdcAmps : activeProfile.TdcAmps;
+            int edc = row.EdcAmps > 0 ? row.EdcAmps : activeProfile.EdcAmps;
+            int thermal = row.ThermalLimitC >= 65 ? row.ThermalLimitC : activeProfile.ThermalThrottleLimitC;
+            int fmax = (!_topology.SafetyEnvelope.IsX3D && row.TargetFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz)
+                ? row.TargetFreqMHz
+                : 0;
+            var coMap = (row.PerCoreCo != null && row.PerCoreCo.Count > 0) ? row.PerCoreCo : activeProfile.PerCoreCoOffsets;
+
+            if (isAvxOrManual && !_topology.SafetyEnvelope.SupportsManualAllCoreOc)
+            {
+                ppt = Math.Max(65, (int)Math.Round(ppt * 0.85));
+                tdc = Math.Max(55, (int)Math.Round(tdc * 0.88));
+                edc = Math.Max(75, (int)Math.Round(edc * 0.88));
+            }
+
+            res = _smuBridge.ApplyPboLimits(ppt, tdc, edc, thermal, row.PboScalar > 0 ? row.PboScalar : activeProfile.PboScalar, targetFmaxMHz: fmax);
+            _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+
+            CurrentState = isAvxOrManual ? HybridOcState.ProfileP2HeavyAllCore : HybridOcState.ProfileP1GamingPbo;
+            ActiveTierName = row.Name;
+            ActiveTierTargetFreqMHz = row.TargetFreqMHz;
+            ActiveTierVidMv = row.VidMv;
+            ActiveTierIsManual = false;
+        }
+
+        string modeTag = applyManualFreqVolt
+            ? $"{row.TargetFreqMHz} MHz @ {row.VidMv / 1000.0:F3}V"
+            : $"{row.TargetFreqMHz} MHz PBO2+CO";
+        string ctx = isGameRunning ? "Gaming" : $"{activeThreads}T / {avgLoad:F0}%";
+        string reason = res.Success
+            ? $"Switch dinamico -> {row.Name} ({modeTag}) [{ctx}]"
+            : $"Switch a {row.Name} rifiutato ({res.Message})";
+
+        StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
+        {
+            NewState = CurrentState,
+            ActiveTierName = ActiveTierName,
+            TargetFreqMHz = ActiveTierTargetFreqMHz,
+            TargetVidMv = ActiveTierVidMv,
+            IsManualTier = ActiveTierIsManual,
+            Reason = reason,
+            ApplyResult = res
+        });
+    }
+
+    /// <summary>
+    /// Backwards-compatible classic P1 (1T-4T) <-> P2 (All-Core) tick method.
+    /// </summary>
+    public void Tick(
+        double averageCpuLoadPercent,
+        double? liveTempC,
+        int newWheaEventsCount,
+        TuningProfile activeProfile,
+        HybridOcConfig config,
+        ProfileTableRow? singleCoreTierRow = null)
+    {
+        if (!config.Enabled || CurrentState is HybridOcState.Inactive or HybridOcState.SafetyReverted)
+        {
+            return;
+        }
+
+        int safeThermalLimit = Math.Clamp(config.ThermalAbortC, 65, _topology.SafetyEnvelope.HardMaxThermalC);
+        if (liveTempC.HasValue && liveTempC.Value >= safeThermalLimit)
+        {
+            TriggerSafetyRevert($"WATCHDOG TERMICO: {liveTempC.Value:F1}°C >= limite sicuro {safeThermalLimit}°C -> ripristino PBO Stock!");
+            return;
+        }
+
+        if (config.RevertOnWhea && newWheaEventsCount > 0)
+        {
+            TriggerSafetyRevert($"WATCHDOG WHEA: rilevati {newWheaEventsCount} errori hardware -> Hybrid OC sospeso e ripristinato in sicurezza!");
+            return;
+        }
+
         int hysteresisSec = Math.Clamp(config.HysteresisSeconds, 1, 15);
         int safeP2Enter = Math.Clamp(config.P2EnterLoadPercent, 25, 95);
         int safeP1Return = Math.Clamp(config.P1ReturnLoadPercent, 10, Math.Max(10, safeP2Enter - 10));
@@ -111,8 +386,7 @@ public sealed class HybridOcEngine
 
         if (CurrentState == HybridOcState.ProfileP1GamingPbo)
         {
-            _consecutiveNullTempTicksInP2 = 0;
-            // Refuse entering P2 All-Core OC blind without a live temperature reading!
+            _consecutiveNullTempTicksInHeavy = 0;
             if (averageCpuLoadPercent >= safeP2Enter && liveTempC.HasValue)
             {
                 _highLoadSinceUtc ??= now;
@@ -129,20 +403,19 @@ public sealed class HybridOcEngine
         }
         else if (CurrentState == HybridOcState.ProfileP2HeavyAllCore)
         {
-            // Safety guard: if live temperature sensor drops out for 5 consecutive ticks while in P2, return safely to P1!
             if (!liveTempC.HasValue)
             {
-                _consecutiveNullTempTicksInP2++;
-                if (_consecutiveNullTempTicksInP2 >= 5)
+                _consecutiveNullTempTicksInHeavy++;
+                if (_consecutiveNullTempTicksInHeavy >= 5)
                 {
-                    _consecutiveNullTempTicksInP2 = 0;
+                    _consecutiveNullTempTicksInHeavy = 0;
                     EnterP1(activeProfile, singleCoreTierRow, "WATCHDOG SENSORE: temperatura CPU non leggibile per 5s in P2 -> ritorno sicuro a P1 1T-4T PBO2.");
                     return;
                 }
             }
             else
             {
-                _consecutiveNullTempTicksInP2 = 0;
+                _consecutiveNullTempTicksInHeavy = 0;
             }
 
             if (averageCpuLoadPercent <= safeP1Return)
@@ -164,24 +437,46 @@ public sealed class HybridOcEngine
     private void EnterP1(TuningProfile profile, ProfileTableRow? singleCoreTierRow, string reason)
     {
         CurrentState = HybridOcState.ProfileP1GamingPbo;
-        _consecutiveNullTempTicksInP2 = 0;
+        _consecutiveNullTempTicksInHeavy = 0;
 
         bool use1T = singleCoreTierRow != null && singleCoreTierRow.Enabled;
         int ppt = use1T && singleCoreTierRow!.PptWatts > 0 ? singleCoreTierRow.PptWatts : profile.PptWatts;
         int tdc = use1T && singleCoreTierRow!.TdcAmps > 0 ? singleCoreTierRow.TdcAmps : profile.TdcAmps;
         int edc = use1T && singleCoreTierRow!.EdcAmps > 0 ? singleCoreTierRow.EdcAmps : profile.EdcAmps;
         int thermal = use1T && singleCoreTierRow!.ThermalLimitC >= 65 ? singleCoreTierRow.ThermalLimitC : profile.ThermalThrottleLimitC;
+        int targetFreq = use1T && singleCoreTierRow!.TargetFreqMHz > 0 ? singleCoreTierRow.TargetFreqMHz : _topology.SafetyEnvelope.DefaultAllCoreFreqMHz + 150;
+        int vidMv = use1T && singleCoreTierRow!.VidMv >= 850 ? singleCoreTierRow.VidMv : (int)Math.Round(_topology.SafetyEnvelope.DefaultAllCoreVoltageV * 1000.0);
         var coMap = (use1T && singleCoreTierRow!.PerCoreCo != null && singleCoreTierRow.PerCoreCo.Count > 0)
             ? singleCoreTierRow.PerCoreCo
             : profile.PerCoreCoOffsets;
 
-        // ApplyPboLimits cleanly exits Manual OC mode so CPPC Preferred Cores boost freely in Single-Core 1T-4T!
-        var resPbo = _smuBridge.ApplyPboLimits(ppt, tdc, edc, thermal, profile.PboScalar);
-        _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+        SmuApplyResult resPbo;
+        if (use1T && !singleCoreTierRow!.Dynamic && _topology.SafetyEnvelope.SupportsManualAllCoreOc && targetFreq >= _topology.SafetyEnvelope.MinManualFreqMHz)
+        {
+            resPbo = _smuBridge.ApplySafeAllCoreOc(targetFreq, Math.Round(vidMv / 1000.0, 3));
+            ActiveTierIsManual = resPbo.Success;
+        }
+        else
+        {
+            int fmax = (!_topology.SafetyEnvelope.IsX3D && use1T && singleCoreTierRow!.TargetFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz)
+                ? singleCoreTierRow.TargetFreqMHz
+                : 0;
+            resPbo = _smuBridge.ApplyPboLimits(ppt, tdc, edc, thermal, profile.PboScalar, targetFmaxMHz: fmax);
+            _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+            ActiveTierIsManual = false;
+        }
+
+        ActiveTierName = "1T-4T";
+        ActiveTierTargetFreqMHz = targetFreq;
+        ActiveTierVidMv = vidMv;
 
         StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
         {
             NewState = CurrentState,
+            ActiveTierName = ActiveTierName,
+            TargetFreqMHz = ActiveTierTargetFreqMHz,
+            TargetVidMv = ActiveTierVidMv,
+            IsManualTier = ActiveTierIsManual,
             Reason = reason,
             ApplyResult = resPbo
         });
@@ -190,20 +485,19 @@ public sealed class HybridOcEngine
     private void EnterP2(TuningProfile profile, HybridOcConfig config, string reason)
     {
         SmuApplyResult res;
+        int targetFreq = config.P2AllCoreFreqMHz > 0
+            ? config.P2AllCoreFreqMHz
+            : (profile.ManualAllCoreFreqMHz > 0 ? profile.ManualAllCoreFreqMHz : _topology.SafetyEnvelope.DefaultAllCoreFreqMHz);
+        double targetVolt = config.P2TargetVoltageV > 0.5
+            ? config.P2TargetVoltageV
+            : (profile.ManualVoltageV > 0.5 ? profile.ManualVoltageV : _topology.SafetyEnvelope.DefaultAllCoreVoltageV);
 
         if (_topology.SafetyEnvelope.SupportsManualAllCoreOc)
         {
-            int targetFreq = config.P2AllCoreFreqMHz > 0
-                ? config.P2AllCoreFreqMHz
-                : (profile.ManualAllCoreFreqMHz > 0 ? profile.ManualAllCoreFreqMHz : _topology.SafetyEnvelope.DefaultAllCoreFreqMHz);
-            double targetVolt = config.P2TargetVoltageV > 0.5
-                ? config.P2TargetVoltageV
-                : (profile.ManualVoltageV > 0.5 ? profile.ManualVoltageV : _topology.SafetyEnvelope.DefaultAllCoreVoltageV);
             res = _smuBridge.ApplySafeAllCoreOc(targetFreq, targetVolt);
         }
         else
         {
-            // Locked 3D V-Cache CPUs (5800X3D / 7800X3D): keep CO active and apply cooler Eco PBO2 limits under heavy load
             int ecoPpt = Math.Max(65, (int)Math.Round(profile.PptWatts * 0.80));
             int ecoTdc = Math.Max(55, (int)Math.Round(profile.TdcAmps * 0.85));
             int ecoEdc = Math.Max(75, (int)Math.Round(profile.EdcAmps * 0.85));
@@ -213,12 +507,20 @@ public sealed class HybridOcEngine
         if (res.Success)
         {
             CurrentState = HybridOcState.ProfileP2HeavyAllCore;
-            _consecutiveNullTempTicksInP2 = 0;
+            ActiveTierName = "ALL (AVX2)";
+            ActiveTierTargetFreqMHz = targetFreq;
+            ActiveTierVidMv = (int)Math.Round(targetVolt * 1000.0);
+            ActiveTierIsManual = _topology.SafetyEnvelope.SupportsManualAllCoreOc;
+            _consecutiveNullTempTicksInHeavy = 0;
         }
 
         StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
         {
             NewState = CurrentState,
+            ActiveTierName = ActiveTierName,
+            TargetFreqMHz = ActiveTierTargetFreqMHz,
+            TargetVidMv = ActiveTierVidMv,
+            IsManualTier = ActiveTierIsManual,
             Reason = res.Success ? reason : $"Passaggio P2 rifiutato ({res.Message}) -> resta in P1.",
             ApplyResult = res
         });
@@ -227,10 +529,13 @@ public sealed class HybridOcEngine
     private void TriggerSafetyRevert(string reason)
     {
         CurrentState = HybridOcState.SafetyReverted;
+        ActiveTierName = string.Empty;
+        ActiveTierIsManual = false;
         var res = _smuBridge.RevertToSafeStock();
         StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
         {
             NewState = CurrentState,
+            ActiveTierName = string.Empty,
             Reason = reason,
             ApplyResult = res
         });

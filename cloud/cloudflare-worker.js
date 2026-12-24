@@ -117,7 +117,8 @@ export default {
       }
 
       const cleanCpu = sanitizeCleanText(data.CpuModel, 64).toUpperCase();
-      if (!/(RYZEN|THREADRIPPER|EPYC)/.test(cleanCpu)) {
+      const isShortRyzenSku = /^[1-9]\d{3}(X3D|XT|X|G|GE|GT|F|H|HS|HX|U|PRO)?$/.test(cleanCpu);
+      if (!/(RYZEN|THREADRIPPER|EPYC)/.test(cleanCpu) && !isShortRyzenSku) {
         return new Response(JSON.stringify({ error: "Unsupported CPU model" }), { status: 400, headers: cors });
       }
       // Reject unstable WHEA-error runs so crashed/unstable profiles never poison fleet ML priors

@@ -608,6 +608,38 @@ public partial class MainWindow : Window
     private void StopBenchmark_Click(object sender, RoutedEventArgs e) => _vm.StopBenchmark();
     private void SetBaseline_Click(object sender, RoutedEventArgs e) => _vm.SetSelectedBenchmarkAsBaseline();
 
+    private void DeleteSelectedBenchmark_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedBenchmark == null)
+        {
+            MessageBox.Show("Seleziona prima un benchmark dalla tabella da eliminare.", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        _vm.DeleteBenchmark(_vm.SelectedBenchmark);
+    }
+
+    private void DeleteBenchmarkRow_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is Services.BenchmarkResult row)
+        {
+            _vm.DeleteBenchmark(row);
+        }
+    }
+
+    private void ClearBenchmarks_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.BenchmarkHistory.Count == 0) return;
+        var res = MessageBox.Show(
+            $"Vuoi eliminare tutti i {_vm.BenchmarkHistory.Count} benchmark salvati nella cronologia?",
+            "Svuota Cronologia Benchmark",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (res == MessageBoxResult.Yes)
+        {
+            _vm.ClearBenchmarkHistory();
+        }
+    }
+
     private void SaveProfile_Click(object sender, RoutedEventArgs e)
     {
         _vm.SaveCurrentProfile();

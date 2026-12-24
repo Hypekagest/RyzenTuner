@@ -588,7 +588,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged();
                 if (SelectedProfile != null)
                 {
-                    _hybridOcEngine.SetEnabled(value, SelectedProfile, BuildHybridConfig());
+                    _hybridOcEngine.SetEnabled(value, SelectedProfile, BuildHybridConfig(), GetSingleCoreTierRow());
                 }
             }
         }
@@ -1118,7 +1118,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         // Tick Hybrid OC Watchdog if enabled (now receives REAL incremental WHEA count!)
         if (HybridOcEnabled && SelectedProfile != null)
         {
-            _hybridOcEngine.Tick(AverageLoadPercent, sensors.TctlTempC, newHybridWheaCount, SelectedProfile, BuildHybridConfig());
+            _hybridOcEngine.Tick(AverageLoadPercent, sensors.TctlTempC, newHybridWheaCount, SelectedProfile, BuildHybridConfig(), GetSingleCoreTierRow());
         }
 
         RamUsageText = $"{mem.UsedRamGB:F1} / {mem.TotalRamGB:F1} GB ({mem.MemoryLoadPercent}%)";
@@ -1926,12 +1926,44 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         foreach (var item in list) BenchmarkHistory.Add(item);
     }
 
+    public bool DeleteBenchmark(BenchmarkResult? item)
+    {
+        if (item == null || !BenchmarkHistory.Contains(item)) return false;
+        BenchmarkHistory.Remove(item);
+        var list = BenchmarkHistory.ToList();
+        if (list.Count > 0 && !list.Any(b => b.IsBaseline))
+        {
+            list[^1].IsBaseline = true;
+        }
+        _benchmarkService.SaveHistory(list);
+        BenchmarkHistory.Clear();
+        foreach (var b in list) BenchmarkHistory.Add(b);
+
+        if (BenchmarkHistory.Count > 0)
+        {
+            LatestSingleCoreScore = BenchmarkHistory[0].SingleCoreScore;
+            LatestMultiCoreScore = BenchmarkHistory[0].MultiCoreScore;
+        }
+        else
+        {
+            LatestSingleCoreScore = 0;
+            LatestMultiCoreScore = 0;
+        }
+        SelectedBenchmark = BenchmarkHistory.FirstOrDefault();
+        BenchmarkStatus = BenchmarkHistory.Count > 0
+            ? $"Benchmark eliminato ({BenchmarkHistory.Count} salvati in cronologia)."
+            : "Cronologia benchmark svuotata.";
+        return true;
+    }
+
     public void ClearBenchmarkHistory()
     {
         BenchmarkHistory.Clear();
+        SelectedBenchmark = null;
         _benchmarkService.SaveHistory(new List<BenchmarkResult>());
         LatestSingleCoreScore = 0;
         LatestMultiCoreScore = 0;
+        BenchmarkStatus = "Cronologia benchmark svuotata.";
     }
 
     public string BuildFullReport()
@@ -2751,15 +2783,38 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         RevertOnWhea = HybridRevertOnWhea
     };
 
+    private ProfileTableRow? GetSingleCoreTierRow() =>
+        ProfilesTable.FirstOrDefault(r => r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase) && r.Enabled);
+
     private void OnHybridOcStateChanged(object? sender, HybridOcTransitionEventArgs e)
     {
+        var scRow = GetSingleCoreTierRow();
         HybridOcStateBadge = e.NewState switch
         {
-            HybridOcState.ProfileP1GamingPbo => "P1 • Gaming (PBO2 + CO)",
+            HybridOcState.ProfileP1GamingPbo => scRow != null
+                ? $"P1 • 1T-4T Single-Core ({scRow.TargetFreqMHz} MHz PBO2+CO)"
+                : "P1 • 1T-4T Single-Core / Gaming (PBO2 + CO)",
             HybridOcState.ProfileP2HeavyAllCore => $"P2 • All-Core ({ActiveManualFreqMHz} MHz)",
             HybridOcState.SafetyReverted => "SAFETY REVERT (Stock)",
             _ => "Inattivo"
         };
+
+        // Live-highlight active tier in Profiles Table during Hybrid OC (1T-4T <-> MANUAL OC)
+        if (e.NewState is HybridOcState.ProfileP1GamingPbo or HybridOcState.ProfileP2HeavyAllCore)
+        {
+            string targetRowName = e.NewState == HybridOcState.ProfileP2HeavyAllCore ? "MANUAL OC" : "1T-4T";
+            if (ProfilesTable.Any(r => r.Name.Equals(targetRowName, StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var r in ProfilesTable)
+                {
+                    r.IsActive = r.Name.Equals(targetRowName, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+        }
+        else if (e.NewState == HybridOcState.Inactive)
+        {
+            SyncActiveRowHighlight();
+        }
 
         if (e.NewState == HybridOcState.SafetyReverted)
         {

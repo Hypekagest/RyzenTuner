@@ -40,7 +40,7 @@ public sealed class HybridOcEngine
         _topology = topology;
     }
 
-    public void SetEnabled(bool enabled, TuningProfile activeProfile, HybridOcConfig config)
+    public void SetEnabled(bool enabled, TuningProfile activeProfile, HybridOcConfig config, ProfileTableRow? singleCoreTierRow = null)
     {
         _highLoadSinceUtc = null;
         _lowLoadSinceUtc = null;
@@ -69,8 +69,11 @@ public sealed class HybridOcEngine
             return;
         }
 
-        // Enter P1 safely first
-        EnterP1(activeProfile, "Hybrid OC avviato in stato P1 (Gaming / PBO2 + CO).");
+        // Enter P1 safely first using the dedicated 1T-4T Single-Core tier when available
+        EnterP1(activeProfile, singleCoreTierRow,
+            singleCoreTierRow != null && singleCoreTierRow.Enabled
+                ? $"Hybrid OC avviato in P1 • 1T-4T Single-Core Boost ({singleCoreTierRow.TargetFreqMHz} MHz PBO2 + CO)."
+                : "Hybrid OC avviato in stato P1 (Single-Core / Gaming PBO2 + CO).");
     }
 
     public void Tick(
@@ -78,7 +81,8 @@ public sealed class HybridOcEngine
         double? liveTempC,
         int newWheaEventsCount,
         TuningProfile activeProfile,
-        HybridOcConfig config)
+        HybridOcConfig config,
+        ProfileTableRow? singleCoreTierRow = null)
     {
         if (!config.Enabled || CurrentState is HybridOcState.Inactive or HybridOcState.SafetyReverted)
         {
@@ -132,7 +136,7 @@ public sealed class HybridOcEngine
                 if (_consecutiveNullTempTicksInP2 >= 5)
                 {
                     _consecutiveNullTempTicksInP2 = 0;
-                    EnterP1(activeProfile, "WATCHDOG SENSORE: temperatura CPU non leggibile per 5s in P2 -> ritorno sicuro a P1 PBO2.");
+                    EnterP1(activeProfile, singleCoreTierRow, "WATCHDOG SENSORE: temperatura CPU non leggibile per 5s in P2 -> ritorno sicuro a P1 1T-4T PBO2.");
                     return;
                 }
             }
@@ -147,7 +151,7 @@ public sealed class HybridOcEngine
                 if ((now - _lowLoadSinceUtc.Value).TotalSeconds >= hysteresisSec)
                 {
                     _lowLoadSinceUtc = null;
-                    EnterP1(activeProfile, $"Carico sceso a {averageCpuLoadPercent:F0}% <= {safeP1Return}% -> ritorno a P1 Gaming/PBO2.");
+                    EnterP1(activeProfile, singleCoreTierRow, $"Carico sceso a {averageCpuLoadPercent:F0}% <= {safeP1Return}% -> ritorno a P1 1T-4T Single-Core/PBO2.");
                 }
             }
             else
@@ -157,15 +161,23 @@ public sealed class HybridOcEngine
         }
     }
 
-    private void EnterP1(TuningProfile profile, string reason)
+    private void EnterP1(TuningProfile profile, ProfileTableRow? singleCoreTierRow, string reason)
     {
         CurrentState = HybridOcState.ProfileP1GamingPbo;
         _consecutiveNullTempTicksInP2 = 0;
-        // ApplyPboLimits cleanly exits Manual OC mode without zeroing CO margins first
-        var resPbo = _smuBridge.ApplyPboLimits(
-            profile.PptWatts, profile.TdcAmps, profile.EdcAmps,
-            profile.ThermalThrottleLimitC, profile.PboScalar);
-        _smuBridge.ApplyPerCoreCurveOptimizer(profile.PerCoreCoOffsets);
+
+        bool use1T = singleCoreTierRow != null && singleCoreTierRow.Enabled;
+        int ppt = use1T && singleCoreTierRow!.PptWatts > 0 ? singleCoreTierRow.PptWatts : profile.PptWatts;
+        int tdc = use1T && singleCoreTierRow!.TdcAmps > 0 ? singleCoreTierRow.TdcAmps : profile.TdcAmps;
+        int edc = use1T && singleCoreTierRow!.EdcAmps > 0 ? singleCoreTierRow.EdcAmps : profile.EdcAmps;
+        int thermal = use1T && singleCoreTierRow!.ThermalLimitC >= 65 ? singleCoreTierRow.ThermalLimitC : profile.ThermalThrottleLimitC;
+        var coMap = (use1T && singleCoreTierRow!.PerCoreCo != null && singleCoreTierRow.PerCoreCo.Count > 0)
+            ? singleCoreTierRow.PerCoreCo
+            : profile.PerCoreCoOffsets;
+
+        // ApplyPboLimits cleanly exits Manual OC mode so CPPC Preferred Cores boost freely in Single-Core 1T-4T!
+        var resPbo = _smuBridge.ApplyPboLimits(ppt, tdc, edc, thermal, profile.PboScalar);
+        _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
 
         StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
         {

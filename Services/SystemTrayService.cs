@@ -2,7 +2,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace RyzenTuner.Services;
 
@@ -152,23 +154,46 @@ public sealed class SystemTrayService : IDisposable
         return IntPtr.Zero;
     }
 
+    private static readonly SolidColorBrush MenuBgBrush = FreezeBrush(0x18, 0x1C, 0x24);
+    private static readonly SolidColorBrush MenuBorderBrush = FreezeBrush(0x34, 0x3B, 0x4B);
+    private static readonly SolidColorBrush MenuTextBrush = FreezeBrush(0xED, 0xF1, 0xF7);
+    private static readonly SolidColorBrush MenuExitBrush = FreezeBrush(0xF2, 0x8B, 0x82);
+
+    private static SolidColorBrush FreezeBrush(byte r, byte g, byte b)
+    {
+        var br = new SolidColorBrush(Color.FromRgb(r, g, b));
+        br.Freeze();
+        return br;
+    }
+
     private ContextMenu BuildContextMenu()
     {
-        var menu = new ContextMenu();
-        AddItem(menu, "🖥  Apri RyzenTuner", () => RestoreRequested?.Invoke(this, EventArgs.Empty));
+        var menu = new ContextMenu
+        {
+            Background = MenuBgBrush,
+            BorderBrush = MenuBorderBrush,
+            Foreground = MenuTextBrush,
+            Placement = PlacementMode.MousePoint
+        };
+        AddItem(menu, "🖥  Apri RyzenTuner", () => RestoreRequested?.Invoke(this, EventArgs.Empty), isBold: true);
         menu.Items.Add(new Separator());
         AddItem(menu, "📊  Mostra / Nascondi Micro-HUD (Ctrl+Alt+H)", () => ToggleHudRequested?.Invoke(this, EventArgs.Empty));
         AddItem(menu, "⚡  Modalità PBO2 + CO", () => SwitchPbo2Requested?.Invoke(this, EventArgs.Empty));
         AddItem(menu, "🔥  Attiva Hybrid OC", () => SwitchHybridRequested?.Invoke(this, EventArgs.Empty));
         AddItem(menu, "🛡  Ripristina Stock Sicuro (Ctrl+Alt+S)", () => RevertStockRequested?.Invoke(this, EventArgs.Empty));
         menu.Items.Add(new Separator());
-        AddItem(menu, "✕  Esci completamente", () => ExitRequested?.Invoke(this, EventArgs.Empty));
+        AddItem(menu, "✕  Esci completamente", () => ExitRequested?.Invoke(this, EventArgs.Empty), foreground: MenuExitBrush, isBold: true);
         return menu;
     }
 
-    private static void AddItem(ContextMenu menu, string header, Action onClick)
+    private static void AddItem(ContextMenu menu, string header, Action onClick, SolidColorBrush? foreground = null, bool isBold = false)
     {
-        var item = new MenuItem { Header = header };
+        var item = new MenuItem
+        {
+            Header = header,
+            Foreground = foreground ?? MenuTextBrush,
+            FontWeight = isBold ? FontWeights.SemiBold : FontWeights.Normal
+        };
         item.Click += (_, _) => onClick();
         menu.Items.Add(item);
     }

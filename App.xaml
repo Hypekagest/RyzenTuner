@@ -27,13 +27,21 @@
             <Setter Property="FontWeight" Value="Normal" />
         </Style>
 
-        <!-- CheckBox -->
+        <!-- CheckBox (with automatic AccessText wrapping so long labels NEVER clip!) -->
         <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
             <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
-            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="Normal" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Top" />
+            <Style.Resources>
+                <Style TargetType="AccessText">
+                    <Setter Property="TextWrapping" Value="Wrap" />
+                </Style>
+                <Style TargetType="TextBlock">
+                    <Setter Property="TextWrapping" Value="Wrap" />
+                </Style>
+            </Style.Resources>
         </Style>
 
         <!-- Clean Dark Expander (for optional advanced settings) -->

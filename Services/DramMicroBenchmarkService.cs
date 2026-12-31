@@ -47,10 +47,10 @@ public sealed class DramMicroBenchmarkService
     {
         var totalSw = Stopwatch.StartNew();
 
-        // Size buffer at least 2x L3 cache (min 64 MB, max 192 MB) so pointer-chasing hits true physical DRAM
+        // Size buffer at least 2x L3 cache (min 64 MB, max 256 MB so even 128 MB L3 Dual-CCD X3D bypasses L3 completely!)
         int latencyBufferMB = overrideWorkingSetMB.HasValue
-            ? Math.Clamp(overrideWorkingSetMB.Value, 8, 192)
-            : Math.Clamp(Math.Max(64, l3CacheMB * 2), 64, 192);
+            ? Math.Clamp(overrideWorkingSetMB.Value, 8, 256)
+            : Math.Clamp(Math.Max(64, l3CacheMB * 2), 64, 256);
 
         progress?.Report(($"Allocazione buffer DRAM {latencyBufferMB} MB (anti-prefetcher Sattolo)...", 8));
         ct.ThrowIfCancellationRequested();

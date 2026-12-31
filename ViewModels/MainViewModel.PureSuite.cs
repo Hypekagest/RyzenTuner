@@ -23,6 +23,21 @@ public sealed partial class MainViewModel
     private readonly DramMicroBenchmarkService _dramMicroBench = new();
     private readonly IdleCStateVerifierService _idleCStateVerifier = new();
     private readonly HypeBoostBridgeService _hypeBoostBridge = new();
+    private readonly YCruncherIntegrationService _yCruncherService = new();
+
+    private YCruncherPresetOption _selectedYCruncherPreset = YCruncherIntegrationService.Presets[0];
+    private string _yCruncherDetectedPath = string.Empty;
+    private string _yCruncherStatusText = "Non rilevato: clicca 'Scarica y-cruncher' o 'Importa ZIP' per certificazione CoreCycler-class.";
+    private bool _isYCruncherDownloading;
+
+    // X3D Pro Optimizer state
+    private IReadOnlyList<X3dThermalBoostPreset> _x3dThermalPresets = Array.Empty<X3dThermalBoostPreset>();
+    private X3dThermalBoostPreset? _selectedX3dThermalPreset;
+    private X3dVsocFclkAdvice _x3dVsocAdvice = new();
+    private X3dPlatformHealthReport _x3dHealthReport = new();
+    private int _ccd0BulkCoValue = -20;
+    private int _ccd1BulkCoValue = -15;
+    private string _x3dActionStatusText = string.Empty;
 
     private CancellationTokenSource? _dramMicroBenchCts;
     private CancellationTokenSource? _idleCStateCts;
@@ -363,6 +378,8 @@ public sealed partial class MainViewModel
         _hypeBoostBridge.Enabled = _appSettings.HypeBoostBridgeEnabled;
         _powerResumeGuard.SystemResumed += OnSystemPowerResumed;
         _powerResumeGuard.Attach();
+        RefreshYCruncherDetection();
+        InitializeX3dProOptimizer();
         RebuildCcdHeatmapGroups();
         RefreshPendingHardwareDiffs();
     }
@@ -451,14 +468,19 @@ public sealed partial class MainViewModel
             .GroupBy(c => c.CcdIndex)
             .OrderBy(g => g.Key);
 
+        bool isDualCcdX3d = Safety.IsX3D && Topology.CcdCount >= 2;
         foreach (var grp in grouped)
         {
             var list = grp.OrderBy(c => c.CoreIndex).ToList();
             var gold = list.OrderBy(c => c.CppcRank > 0 ? c.CppcRank : int.MaxValue).FirstOrDefault();
             string goldHint = gold != null && gold.CppcRank > 0 ? $"Gold Core #{gold.CoreIndex}" : $"{list.Count} core fisici";
+            string roleBadge = isDualCcdX3d
+                ? (grp.Key == 0 ? "3D V-CACHE (96MB)" : "FREQUENCY")
+                : (Safety.IsX3D ? "3D V-CACHE" : string.Empty);
             CcdHeatmapGroups.Add(new CcdHeatmapGroup
             {
                 CcdIndex = grp.Key,
+                RoleBadge = roleBadge,
                 Summary = $"{list.Count} Core • {goldHint}",
                 Cores = list
             });
@@ -727,5 +749,240 @@ public sealed partial class MainViewModel
         ShareableProfileStatusText = result.Message;
         AppendLog($"[Shareable Profile] {result.Message}");
         return result;
+    }
+
+    // =========================================================================
+    // 9. 1-CLICK GUIDED Y-CRUNCHER INTEGRATION (CORECYCLER-CLASS CERTIFICATION)
+    // =========================================================================
+    public IReadOnlyList<YCruncherPresetOption> AvailableYCruncherPresets => YCruncherIntegrationService.Presets;
+
+    public YCruncherPresetOption SelectedYCruncherPreset
+    {
+        get => _selectedYCruncherPreset;
+        set
+        {
+            if (value != null && _selectedYCruncherPreset != value)
+            {
+                _selectedYCruncherPreset = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(SelectedYCruncherPresetDescription));
+                if (UseExternalStressTool && !string.IsNullOrWhiteSpace(_yCruncherDetectedPath))
+                {
+                    ExternalToolArgs = value.ArgumentsTemplate;
+                }
+            }
+        }
+    }
+
+    public string SelectedYCruncherPresetDescription => _selectedYCruncherPreset.Description;
+    public bool IsYCruncherInstalled => !string.IsNullOrWhiteSpace(_yCruncherDetectedPath) && File.Exists(_yCruncherDetectedPath);
+    public string YCruncherStatusBadge => IsYCruncherInstalled ? "✓ PRONTO" : "NON INSTALLATO";
+    public string YCruncherStatusBadgeColorHex => IsYCruncherInstalled ? "#43C481" : "#E5A93C";
+    public string YCruncherStatusText { get => _yCruncherStatusText; private set { _yCruncherStatusText = value; OnPropertyChanged(); } }
+    public bool IsYCruncherDownloading { get => _isYCruncherDownloading; private set { _isYCruncherDownloading = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanDownloadYCruncher)); } }
+    public bool CanDownloadYCruncher => !IsYCruncherDownloading;
+
+    public void RefreshYCruncherDetection()
+    {
+        string? detected = _yCruncherService.DetectInstalledExecutable();
+        _yCruncherDetectedPath = detected ?? string.Empty;
+        OnPropertyChanged(nameof(IsYCruncherInstalled));
+        OnPropertyChanged(nameof(YCruncherStatusBadge));
+        OnPropertyChanged(nameof(YCruncherStatusBadgeColorHex));
+
+        if (IsYCruncherInstalled)
+        {
+            YCruncherStatusText = $"Rilevato: {_yCruncherDetectedPath}";
+            if (string.IsNullOrWhiteSpace(ExternalToolPath))
+            {
+                ExternalToolPath = _yCruncherDetectedPath;
+                ExternalToolArgs = _selectedYCruncherPreset.ArgumentsTemplate;
+            }
+        }
+        else
+        {
+            YCruncherStatusText = "Non rilevato: clicca 'Scarica y-cruncher' o 'Importa ZIP' per certificazione CoreCycler-class (VT3/N63/BBP).";
+        }
+    }
+
+    public string ApplySelectedYCruncherPreset()
+    {
+        RefreshYCruncherDetection();
+        if (!IsYCruncherInstalled)
+        {
+            YCruncherStatusText = "Installa o importa prima y-cruncher (.zip) o seleziona y-cruncher.exe manualmente.";
+            return YCruncherStatusText;
+        }
+
+        ExternalToolPath = _yCruncherDetectedPath;
+        ExternalToolArgs = _selectedYCruncherPreset.ArgumentsTemplate;
+        UseExternalStressTool = true;
+        YCruncherStatusText = $"✓ Attivo preset y-cruncher '{_selectedYCruncherPreset.Id.ToUpperInvariant()}' ({ExternalToolArgs}) — pronto per avviare Auto-Tuner!";
+        AppendLog($"[y-cruncher] {YCruncherStatusText}");
+        return YCruncherStatusText;
+    }
+
+    public async Task<YCruncherInstallResult> DownloadOrOpenYCruncherAsync()
+    {
+        if (IsYCruncherDownloading) return new YCruncherInstallResult { Success = false, Message = "Operazione già in corso." };
+        IsYCruncherDownloading = true;
+        try
+        {
+            var progress = new Progress<string>(msg => YCruncherStatusText = msg);
+            var res = await _yCruncherService.TryDownloadOfficialAsync(progress, CancellationToken.None);
+            RefreshYCruncherDetection();
+            if (res.Success)
+            {
+                ApplySelectedYCruncherPreset();
+            }
+            else
+            {
+                YCruncherStatusText = res.Message;
+            }
+            AppendLog($"[y-cruncher] {res.Message}");
+            return res;
+        }
+        finally
+        {
+            IsYCruncherDownloading = false;
+        }
+    }
+
+    public YCruncherInstallResult ImportYCruncherZip(string zipPath)
+    {
+        var res = _yCruncherService.InstallFromLocalZip(zipPath);
+        RefreshYCruncherDetection();
+        if (res.Success)
+        {
+            ApplySelectedYCruncherPreset();
+        }
+        else
+        {
+            YCruncherStatusText = res.Message;
+        }
+        AppendLog($"[y-cruncher] {res.Message}");
+        return res;
+    }
+
+    // =========================================================================
+    // 10. RYZEN X3D PRO OPTIMIZER (5000X3D / 7000X3D / 9000X3D + VSOC/FCLK)
+    // =========================================================================
+    public bool IsX3dCpu => Safety.IsX3D;
+    public bool IsDualCcdCpu => Topology.CcdCount >= 2;
+    public IReadOnlyList<X3dThermalBoostPreset> X3dThermalPresets => _x3dThermalPresets;
+    public X3dThermalBoostPreset? SelectedX3dThermalPreset
+    {
+        get => _selectedX3dThermalPreset;
+        set { if (_selectedX3dThermalPreset != value) { _selectedX3dThermalPreset = value; OnPropertyChanged(); } }
+    }
+    public X3dVsocFclkAdvice X3dVsocAdvice { get => _x3dVsocAdvice; private set { _x3dVsocAdvice = value; OnPropertyChanged(); } }
+    public X3dPlatformHealthReport X3dHealthReport { get => _x3dHealthReport; private set { _x3dHealthReport = value; OnPropertyChanged(); } }
+    public int Ccd0BulkCoValue { get => _ccd0BulkCoValue; set { _ccd0BulkCoValue = Safety.ClampCo(value); OnPropertyChanged(); } }
+    public int Ccd1BulkCoValue { get => _ccd1BulkCoValue; set { _ccd1BulkCoValue = Safety.ClampCo(value); OnPropertyChanged(); } }
+    public string X3dActionStatusText { get => _x3dActionStatusText; private set { _x3dActionStatusText = value; OnPropertyChanged(); } }
+
+    private void InitializeX3dProOptimizer()
+    {
+        _x3dThermalPresets = X3dProOptimizerService.GetThermalBoostPresets(Topology);
+        _selectedX3dThermalPreset = _x3dThermalPresets.FirstOrDefault();
+        OnPropertyChanged(nameof(X3dThermalPresets));
+        OnPropertyChanged(nameof(SelectedX3dThermalPreset));
+        RefreshX3dPlatformHealth();
+        RefreshX3dLiveEfficiency(new LiveHardwareSensors());
+    }
+
+    public void RefreshX3dPlatformHealth()
+    {
+        X3dHealthReport = X3dProOptimizerService.EvaluatePlatformHealth(Topology, PowerPlans);
+    }
+
+    private void RefreshX3dLiveEfficiency(LiveHardwareSensors sensors)
+    {
+        double? vsoc = sensors.IsLiveSmuData && sensors.VsocVolts.HasValue && sensors.VsocVolts.Value > 0.3
+            ? sensors.VsocVolts.Value
+            : (double?)null;
+        double? fclk = sensors.FclkMHz is > 500 ? sensors.FclkMHz : (MemoryTimings.FclkMHz > 500 ? MemoryTimings.FclkMHz : null);
+        double? uclk = sensors.UclkMHz is > 500 ? sensors.UclkMHz : (MemoryTimings.UclkMHz > 500 ? MemoryTimings.UclkMHz : null);
+        double? mclk = sensors.MclkMHz is > 500 ? sensors.MclkMHz : (MemoryTimings.MclkMHz > 500 ? MemoryTimings.MclkMHz : null);
+
+        X3dVsocAdvice = X3dProOptimizerService.EvaluateVsocAndFclkEfficiency(Topology, vsoc, fclk, uclk, mclk);
+    }
+
+    public string ApplySelectedX3dThermalPreset()
+    {
+        if (SelectedProfile == null || SelectedX3dThermalPreset == null)
+            return "Nessun preset X3D selezionato.";
+
+        var p = SelectedX3dThermalPreset;
+        SelectedProfile.Mode = OperatingMode.Pbo2CurveOptimizer;
+        SelectedProfile.PptWatts = Safety.ClampPpt(p.PptWatts);
+        SelectedProfile.TdcAmps = Safety.ClampTdc(p.TdcAmps);
+        SelectedProfile.EdcAmps = Safety.ClampEdc(p.EdcAmps);
+        SelectedProfile.ThermalThrottleLimitC = Math.Clamp(p.ThermalLimitC, 65, Safety.HardMaxThermalC);
+        SelectedProfile.MaxBoostOverrideMHz = Safety.SupportsPboBoostOverride
+            ? Math.Clamp(p.BoostOverrideMHz, 0, 200)
+            : 0;
+
+        foreach (var core in Cores)
+        {
+            int targetCo = core.CcdIndex == 0 ? p.Ccd0SuggestedCo : p.Ccd1SuggestedCo;
+            int clamped = Safety.ClampCo(targetCo);
+            core.CurveOptimizerOffset = clamped;
+            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = clamped;
+        }
+
+        SaveCurrentProfile();
+        RaiseProfilePropertyChanges();
+        RefreshPendingHardwareDiffs();
+        var res = ApplyActiveModeToSmu(explicitUserResumeAutomations: false);
+
+        string fmaxNote = SelectedProfile.MaxBoostOverrideMHz > 0 ? $" • Fmax +{SelectedProfile.MaxBoostOverrideMHz} MHz" : string.Empty;
+        X3dActionStatusText = $"✓ Preset '{p.Name}' caricato ({SelectedProfile.PptWatts}W/{SelectedProfile.TdcAmps}A/{SelectedProfile.EdcAmps}A, {SelectedProfile.ThermalThrottleLimitC}°C{fmaxNote}) [{res.Status}].";
+        LastSmuActionBanner = X3dActionStatusText;
+        AppendLog($"[X3D Pro] {X3dActionStatusText}");
+        return X3dActionStatusText;
+    }
+
+    public string ApplyCcdBulkCo(int ccdIndex, int coOffset)
+    {
+        if (SelectedProfile == null) return "Nessun profilo attivo.";
+        int clamped = Safety.ClampCo(coOffset);
+        int count = 0;
+        foreach (var core in Cores.Where(c => c.CcdIndex == ccdIndex))
+        {
+            core.CurveOptimizerOffset = clamped;
+            SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = clamped;
+            count++;
+        }
+        if (count > 0)
+        {
+            SaveCurrentProfile();
+            RefreshPendingHardwareDiffs();
+            string role = (IsDualCcdX3d && ccdIndex == 0) ? " (3D V-Cache)" : (IsDualCcdX3d ? " (Frequency)" : string.Empty);
+            X3dActionStatusText = $"✓ CO {clamped:+#;-#;0} applicato a tutti i {count} core di CCD {ccdIndex}{role}. Clicca 'Applica Live (SMU)' per attivare.";
+            LastSmuActionBanner = X3dActionStatusText;
+            AppendLog($"[CCD CO] {X3dActionStatusText}");
+        }
+        return X3dActionStatusText;
+    }
+
+    public string FixBalancedPowerPlanForX3d()
+    {
+        var balanced = PowerPlans.FirstOrDefault(p =>
+            p.SchemeGuid == new Guid("381b4222-f694-41f0-9685-ff5bb260df2e") ||
+            p.Name.Contains("Bilanciato", StringComparison.OrdinalIgnoreCase) ||
+            p.Name.Contains("Balanced", StringComparison.OrdinalIgnoreCase));
+
+        if (balanced == null)
+            return "Piano energetico 'Bilanciato' non trovato nel sistema.";
+
+        bool ok = _powerPlanService.SetActivePowerPlan(balanced.SchemeGuid);
+        RefreshPowerPlans();
+        RefreshX3dPlatformHealth();
+        X3dActionStatusText = ok
+            ? $"✓ Piano energetico impostato su '{balanced.Name}' (AMD 3D V-Cache Core Parking abilitato)."
+            : "Impossibile cambiare il piano energetico Windows.";
+        AppendLog($"[X3D Pro] {X3dActionStatusText}");
+        return X3dActionStatusText;
     }
 }

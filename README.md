@@ -1,4 +1,4 @@
-# RyzenTuner v5.2.1 — Pure Hardware Edition (by Hypekagest © 2026)
+# RyzenTuner v5.2.2 — Pure Hardware Edition (by Hypekagest © 2026)
 
 > **Copyright © 2026 Hypekagest — Tutti i diritti riservati. È vietata la distribuzione, copia o modifica senza il consenso scritto dell'autore.**
 
@@ -7,6 +7,23 @@ Applicazione desktop Windows (WPF / .NET 10) sviluppata da zero (*clean-room*) d
 > Clean-room Windows Pure-Silicon hardware tuning & stability suite for **AMD Ryzen 3000 / 5000 / 7000 / 9000**, **DDR4 / DDR5 DRAM**, **AMD Radeon RX 6000 / 7000 / 9000 (RDNA 2 / 3 / 4)** and **NVIDIA GeForce GTX 1000 → RTX 5000** — with zero vulnerable kernel drivers (`WinRing0`).
 
 ---
+
+## Novità Principali — v5.2.2 (CO Auto-Tuner Multi-Regime + GamingSim v2 + y-cruncher)
+
+- **CO Auto-Tuner Multi-Regime 3-Fasi (CoreCycler-Pro)**:
+  - **Fix definitivo anti-`-30`**: eliminato il bug off-by-one dell'ultimo ciclo — nessun core viene mai salvato su uno step CO non testato; margine extra automatico (`+2`) sui **CPPC Gold Core (#1/#2)** che raggiungono i bin boost 1T più alti.
+  - **3 Regimi su ogni core**: `1T Peak-Boost Sniper` (SMT OFF, FFT + SQRT/Div al clock 1T massimo) → `Heavy FMA3 8-Accumulatori + Cache L2/L3 16 MB` → `Idle C0↔C6 Transients` (2–12 ms burst ↔ C6 sleep).
+  - **Anti-Clock Stretching in tempo reale**: misura il throughput reale *durante* lo stress pesante e blocca/arretra automaticamente il CO se la resa cala di `≥ 3.5%` (anche con 0 errori WHEA).
+- **GamingSim v2 ad alta sensibilità**:
+  - Kernel parallelo **FMA3/AVX2 a 8 accumulatori** (satura entrambe le porte FMA 256-bit di Zen 3/4/5) + **FFT complessa 1024-pt forward/inverse roundtrip** (tolleranza `< 1e-9`) + **16 MB L2/L3 Cache & Branch thrashing** + micro-transitori rapidi.
+- **Integrazione Guidata 1-Click `y-cruncher` (VT3 / N63 / BBP / KAG)**:
+  - Auto-rilevamento, download/importazione ZIP protetta contro Zip-Slip e preset pronti (`VT3`, `N63`, `BBP`, `KAG`, `Mix 24/7`) con affinità per-core automatica senza configurare righe di comando.
+- **Pacchetto Ryzen X3D Pro Completo (5000X3D / 7000X3D / 9000X3D)**:
+  - **Sblocco `+200 MHz` PBO Boost Override su Zen 5 X3D** (`9800X3D / 9900X3D / 9950X3D`) mantenendo la protezione sui 5000X3D/7000X3D.
+  - **Preset X3D Thermal-Boost (`PPT/TDC/EDC`)**: sweet-spot anti-throttle V-Cache (es. `100W/70A/100A` su 5800X3D, `85W/68A/100A` su 7800X3D, `+200 MHz` su 9800X3D).
+  - **X3D `VSoC` & `FCLK` Efficiency Advisor live**: rileva tensione VSoC eccessiva in Auto BIOS stimando i Watt PPT recuperabili verso i core CPU + guida `UCLK=MCLK 1:1` e `FCLK 2133–2200 MHz`.
+  - **Dual-CCD X3D (`7900X3D / 7950X3D / 9900X3D / 9950X3D`)**: etichette `CCD0 • 3D V-CACHE (96MB)` vs `CCD1 • FREQUENCY` nella Heatmap, CO asimmetrico per-CCD, **X3D Platform Health Check** (servizio `amd3dvcacheSvc`, Piano Bilanciato Core Parking, Game Mode) e buffer `256 MB` nel Micro-Benchmark DRAM per superare i `128 MB` di L3.
+- **Fix leggibilità Auto-Tuner CO**: wrapping automatico su tutte le checkbox e divisore trascinabile (`GridSplitter`) per ridimensionare liberamente il pannello sinistro.
 
 ## Novità Principali — v5.2.1 Pure Hardware Edition
 

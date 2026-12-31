@@ -1799,4 +1799,49 @@ public partial class MainWindow : Window
                 res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
     }
+
+    private async void DownloadYCruncher_Click(object sender, RoutedEventArgs e)
+    {
+        var res = await _vm.DownloadOrOpenYCruncherAsync();
+        MessageBox.Show(res.Message, "RyzenTuner — y-cruncher", MessageBoxButton.OK,
+            res.Success ? MessageBoxImage.Information : MessageBoxImage.Information);
+    }
+
+    private void ImportYCruncherZip_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Seleziona archivio ufficiale y-cruncher (.zip)",
+            Filter = "Archivio ZIP (*.zip)|*.zip"
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            var res = _vm.ImportYCruncherZip(dialog.FileName);
+            MessageBox.Show(res.Message, "RyzenTuner — Importa y-cruncher", MessageBoxButton.OK,
+                res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+    }
+
+    private void ApplyYCruncherPreset_Click(object sender, RoutedEventArgs e)
+    {
+        string msg = _vm.ApplySelectedYCruncherPreset();
+        MessageBox.Show(msg, "RyzenTuner — Preset y-cruncher", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void ApplyX3dThermalPreset_Click(object sender, RoutedEventArgs e)
+    {
+        string msg = _vm.ApplySelectedX3dThermalPreset();
+        MessageBox.Show(msg, "RyzenTuner — X3D Pro Optimizer", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void RefreshX3dHealth_Click(object sender, RoutedEventArgs e) => _vm.RefreshX3dPlatformHealth();
+
+    private void FixX3dBalancedPlan_Click(object sender, RoutedEventArgs e)
+    {
+        string msg = _vm.FixBalancedPowerPlanForX3d();
+        MessageBox.Show(msg, "RyzenTuner — X3D Core Parking", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void ApplyCcd0Co_Click(object sender, RoutedEventArgs e) => _vm.ApplyCcdBulkCo(0, _vm.Ccd0BulkCoValue);
+    private void ApplyCcd1Co_Click(object sender, RoutedEventArgs e) => _vm.ApplyCcdBulkCo(1, _vm.Ccd1BulkCoValue);
 }

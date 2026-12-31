@@ -61,6 +61,8 @@ public sealed class RyzenSafetyEnvelope
     public bool SupportsManualAllCoreOc { get; init; }
     public bool SupportsCurveOptimizer { get; init; }
     public bool SupportsCurveShaper { get; init; }
+    /// <summary>True on all non-X3D CPUs AND on Zen 5 X3D (9800X3D/9900X3D/9950X3D) where AMD unlocked +200 MHz PBO Boost Override.</summary>
+    public bool SupportsPboBoostOverride => !IsX3D || Generation == RyzenGeneration.Zen5GraniteRidge;
     public string X3DProtectionNote { get; init; } = string.Empty;
 
     public double MinSafeVoltageV { get; init; } = 0.900;
@@ -1123,7 +1125,8 @@ public sealed class SiliconCertificateData
 public sealed class CcdHeatmapGroup
 {
     public int CcdIndex { get; init; }
-    public string Header => $"CCD {CcdIndex}";
+    public string RoleBadge { get; init; } = string.Empty;
+    public string Header => string.IsNullOrEmpty(RoleBadge) ? $"CCD {CcdIndex}" : $"CCD {CcdIndex} • {RoleBadge}";
     public string Summary { get; init; } = string.Empty;
     public List<CoreTelemetry> Cores { get; init; } = new();
 }

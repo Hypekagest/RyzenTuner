@@ -386,7 +386,7 @@ public sealed class HybridOcEngine
             }
             else
             {
-                int fmax = !_topology.SafetyEnvelope.IsX3D ? _topology.SafetyEnvelope.ClampFrequencyMHz(safeBaseAllCore + 200) : 0;
+                int fmax = _topology.SafetyEnvelope.SupportsPboBoostOverride ? _topology.SafetyEnvelope.ClampFrequencyMHz(safeBaseAllCore + 200) : 0;
                 var coMap = (row.PerCoreCo != null && row.PerCoreCo.Count > 0) ? row.PerCoreCo : activeProfile.PerCoreCoOffsets;
                 res = _smuBridge.ApplyPboLimits(row.PptWatts > 0 ? row.PptWatts : activeProfile.PptWatts,
                     row.TdcAmps > 0 ? row.TdcAmps : activeProfile.TdcAmps,

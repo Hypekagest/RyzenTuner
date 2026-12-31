@@ -79,6 +79,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private int _secondsPerCore = 20;
     private int _diagnosticPasses = 3;
     private bool _autoApplyCoBetweenPasses = true;
+    private bool _enableMultiRegimeCoStress = true;
     private bool _coreCycler247Mode;
     private bool _suppressProfilesTableSave;
     private int _telemetryTickInFlight;
@@ -572,6 +573,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public int SecondsPerCore { get => _secondsPerCore; set { _secondsPerCore = Math.Clamp(value, 5, 3600); OnPropertyChanged(); } }
     public int DiagnosticPasses { get => _diagnosticPasses; set { _diagnosticPasses = Math.Clamp(value, 1, 10); OnPropertyChanged(); } }
     public bool AutoApplyCoBetweenPasses { get => _autoApplyCoBetweenPasses; set { _autoApplyCoBetweenPasses = value; OnPropertyChanged(); } }
+    public bool EnableMultiRegimeCoStress { get => _enableMultiRegimeCoStress; set { _enableMultiRegimeCoStress = value; OnPropertyChanged(); } }
     public WorkloadMode SelectedWorkload { get => _selectedWorkload; set { _selectedWorkload = value; OnPropertyChanged(); } }
     public bool UseBothSmtThreads { get => _useBothSmtThreads; set { _useBothSmtThreads = value; OnPropertyChanged(); } }
     public bool StopOnFirstError { get => _stopOnFirstError; set { _stopOnFirstError = value; OnPropertyChanged(); } }
@@ -1223,6 +1225,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         tickSw.Stop();
         _watchdog.RecordTickPerformance(tickSw.Elapsed.TotalMilliseconds);
         TickDiagnosticWatchdog();
+        RefreshX3dLiveEfficiency(sensors);
         PublishHypeBoostBridgeTick();
         if (IsEasyMode && !IsWindowHiddenInTray) RefreshEzModeProperties();
 
@@ -1634,6 +1637,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             Passes = DiagnosticPasses,
             CoreCycler247Mode = CoreCycler247Mode,
             AutoApplyCoBetweenPasses = AutoApplyCoBetweenPasses,
+            EnableMultiRegimeCoStress = EnableMultiRegimeCoStress,
             WorkloadMode = SelectedWorkload,
             UseBothSmtThreads = UseBothSmtThreads,
             StopOnFirstError = StopOnFirstError,
@@ -1651,10 +1655,30 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             // Stage 0: Capture TRUE Stock (CO=0) per-core + all-core AVX2 IPC baseline BEFORE going negative!
             await CaptureAutoTunerStockIpcBaselinesAsync(targets, _diagnosticCts.Token);
 
-            // P1-03: Capture actual diagnostic results to distinguish complete vs partial/failed runs!
+            // P1-03 & v5.2.2: Skip already-converged cores on later passes so verified limits stay locked!
             var diagResults = await _stressEngine.RunDiagnosticAsync(
                 Topology, targets, options, _diagnosticCts.Token,
-                onCoreCompletedAsync: HandleCoreTestCompletedAsync);
+                onCoreCompletedAsync: HandleCoreTestCompletedAsync,
+                shouldSkipCore: coreIdx => _coSearchStates.TryGetValue(coreIdx, out var st) && st.HasConverged);
+
+            // v5.2.2 ANTI-"-30" GUARANTEE: Lock every tested core strictly to its VERIFIED safe CO
+            // (never leaving any core on an untested NextTestOffset!) and push final safe CO map to SMU.
+            var finalSafeCoMap = new Dictionary<int, int>();
+            foreach (var c in targets)
+            {
+                _coSearchStates.TryGetValue(c.CoreIndex, out var st);
+                bool isGold = c.CppcRank is 1 or 2;
+                int finalSafe = CurveOptimizerAdvisor.ResolveFinalVerifiedSafeOffset(st, c.CurveOptimizerOffset, Safety, isGold);
+                c.CurveOptimizerOffset = finalSafe;
+                c.RecommendedCoOffset = finalSafe;
+                if (SelectedProfile != null) SelectedProfile.PerCoreCoOffsets[c.CoreIndex] = finalSafe;
+                finalSafeCoMap[c.CoreIndex] = finalSafe;
+            }
+            if (finalSafeCoMap.Count > 0 && _smuBridge.LiveSmuWriteReady && Safety.SupportsCurveOptimizer)
+            {
+                await Task.Run(() => _smuBridge.ApplyPerCoreCurveOptimizer(finalSafeCoMap), _diagnosticCts.Token);
+            }
+            RefreshPendingHardwareDiffs();
 
             int testedCoreIds = diagResults.Select(r => r.PhysicalCoreIndex).Distinct().Count();
             bool anyUnresolvedError = targets.Any(c => c.DiagnosticState is CoreDiagnosticState.Unstable or CoreDiagnosticState.WheaDetected);
@@ -2901,7 +2925,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         else
         {
             // Safe PBO2 + Per-Core CO (+ optional FMax on non-X3D if 1T-4T), NEVER global all-core static OC!
-            int fmax = (!Safety.IsX3D && effectiveScope is ProfileRowScope.SingleCoreOnly or ProfileRowScope.PerCore &&
+            int fmax = (Safety.SupportsPboBoostOverride && effectiveScope is ProfileRowScope.SingleCoreOnly or ProfileRowScope.PerCore &&
                         safeFreq >= Safety.MinManualFreqMHz)
                 ? safeFreq
                 : 0;
@@ -3010,7 +3034,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         else
         {
-            int fmax = (!Safety.IsX3D && effectiveScope is ProfileRowScope.SingleCoreOnly or ProfileRowScope.PerCore &&
+            int fmax = (Safety.SupportsPboBoostOverride && effectiveScope is ProfileRowScope.SingleCoreOnly or ProfileRowScope.PerCore &&
                         safeFreq >= Safety.MinManualFreqMHz)
                 ? safeFreq
                 : 0;
@@ -3492,6 +3516,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             }
 
             int testedCo = capturedTestedCo;
+            bool isFinalPass = result.PassNumber >= Math.Max(1, result.TotalPasses);
+            bool isGoldCore = core.CppcRank is 1 or 2;
 
             var decision = CurveOptimizerAdvisor.EvaluateStep(
                 testedCo,
@@ -3499,11 +3525,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 searchState,
                 Safety,
                 coarseStep: CoStepForward,
-                fineBackoffOnWhea: CoStepBack);
+                fineBackoffOnWhea: CoStepBack,
+                isFinalPass: isFinalPass,
+                isCppcGoldCore: isGoldCore);
 
-            if (result.Passed && preMeasuredIpcOps > 0)
+            if (!decision.ClockStretchingDetected && result.Passed && preMeasuredIpcOps > 0)
             {
-                EvaluatePreMeasuredIpcStretchOnCore(core, testedCo, preMeasuredIpcOps, ref decision);
+                if (EvaluatePreMeasuredIpcStretchOnCore(core, testedCo, preMeasuredIpcOps, ref decision))
+                {
+                    searchState.HitClockStretching = true;
+                    searchState.HasConverged = true;
+                }
             }
 
             core.RecommendedCoOffset = decision.RecommendedFinalOffset;
@@ -3512,13 +3544,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
             if (AutoApplyCoBetweenPasses)
             {
-                core.CurveOptimizerOffset = decision.NextTestOffset;
+                // v5.2.2 ANTI-"-30" FIX: On final pass or convergence, apply RecommendedFinalOffset (VERIFIED!), never an untested probe!
+                int targetToApply = (isFinalPass || decision.Converged)
+                    ? decision.RecommendedFinalOffset
+                    : decision.NextTestOffset;
+                core.CurveOptimizerOffset = targetToApply;
                 if (SelectedProfile != null)
                 {
                     // Explicitly sync into SelectedProfile even while IsDiagnosticRunning == true!
-                    SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = decision.NextTestOffset;
+                    SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = targetToApply;
                 }
-                nextCoToApply = decision.NextTestOffset;
+                nextCoToApply = targetToApply;
             }
 
             if (result.Passed)

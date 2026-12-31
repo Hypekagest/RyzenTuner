@@ -592,6 +592,20 @@
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
 
+                                <!-- Dual-CCD Asymmetric Per-CCD CO Strip (CCD0 3D V-Cache vs CCD1 Frequency) -->
+                                <Border Visibility="{Binding IsDualCcdCpu, Converter={StaticResource BoolToVis}}"
+                                        Background="#141A24" BorderBrush="#2E384B" BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,10">
+                                    <WrapPanel VerticalAlignment="Center">
+                                        <TextBlock Text="🧬 CO ASIMMETRICO PER-CCD:" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                        <TextBlock Text="CCD0 (V-Cache):" FontSize="11" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                        <TextBox Text="{Binding Ccd0BulkCoValue, UpdateSourceTrigger=LostFocus}" Width="46" Margin="0,0,5,0" />
+                                        <Button Content="Applica CCD0" Style="{StaticResource MiniButton}" Click="ApplyCcd0Co_Click" Margin="0,0,14,0" />
+                                        <TextBlock Text="CCD1 (Freq):" FontSize="11" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                        <TextBox Text="{Binding Ccd1BulkCoValue, UpdateSourceTrigger=LostFocus}" Width="46" Margin="0,0,5,0" />
+                                        <Button Content="Applica CCD1" Style="{StaticResource MiniButton}" Click="ApplyCcd1Co_Click" />
+                                    </WrapPanel>
+                                </Border>
+
                                 <ItemsControl ItemsSource="{Binding Cores}">
                                 <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
@@ -777,16 +791,17 @@
             </Grid>
 
             <!-- ========================================================= -->
-            <!-- VIEW 1 (SPLIT): AUTO-TUNER CO ADATTIVO                    -->
+            <!-- VIEW 1 (SPLIT): AUTO-TUNER CO ADATTIVO (RESIZABLE PANEL)  -->
             <!-- ========================================================= -->
             <Grid Grid.Row="2" Visibility="{Binding IsAutoTunerSplitView, Converter={StaticResource BoolToVis}}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="385" />
-                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="420" MinWidth="340" MaxWidth="600" />
+                    <ColumnDefinition Width="10" />
+                    <ColumnDefinition Width="*" MinWidth="420" />
                 </Grid.ColumnDefinitions>
 
-                <Border Grid.Column="0" Style="{StaticResource CardBorder}" Margin="0,0,12,0">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel>
                             <TextBlock Text="AUTO-TUNER CURVE OPTIMIZER" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,6" />
                             <TextBlock Text="Scende a passi adattivi (-5 / -10) finché stabile, poi affina automaticamente su WHEA con margine 24/7." FontSize="12.5" LineHeight="19" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12" />
@@ -823,28 +838,62 @@
                                 </StackPanel>
                             </Grid>
 
-                            <CheckBox Content="Usa entrambi i thread SMT del core" IsChecked="{Binding UseBothSmtThreads}" Margin="0,0,0,6" />
-                            <CheckBox Content="Auto-avanza CO tra i cicli (ricerca limite)" IsChecked="{Binding AutoApplyCoBetweenPasses}" Margin="0,0,0,6" />
-                            <CheckBox Content="🔄 Modalità CoreCycler 24/7 (alterna Carico ↔ DCFR Idle 1T)" IsChecked="{Binding CoreCycler247Mode}" ToolTip="Alterna cicli di carico gaming/stress e transizioni C-State 1T (stile CoreCycler) per certificare stabilità 24/7 senza crash in idle" Margin="0,0,0,6" />
-                            <CheckBox Content="⚡ Sequenza Completa: Max Clock ogni core + All-Core + AVX2 → Hybrid OC" IsChecked="{Binding AutoCalibrateProfilesTableAndEnableHybrid}" Foreground="{StaticResource AccentCyan}" ToolTip="Al termine dell'Auto-Tuner CO testa il clock massimo 1T di ogni singolo core uno per uno, esegue la scalata All-Core/GAME + verifica ALL (AVX2), compila la Profiles Table e attiva Hybrid OC Dinamico (deseleziona per test rapido solo CO)" Margin="0,0,0,6" />
-                            <CheckBox Content="Arresta al primo errore WHEA" IsChecked="{Binding StopOnFirstError}" Margin="0,0,0,12" />
+                            <CheckBox IsChecked="{Binding EnableMultiRegimeCoStress}" Margin="0,0,0,7" ToolTip="Esegue automaticamente su ogni core: 1T Peak-Boost (SMT OFF, FFT+SQRT) → FMA3 8-Acc + Cache 16MB → Transitori Idle C0↔C6. Impedisce falsi -30!">
+                                <TextBlock Text="🛡 Multi-Regime 3-Fasi (1T Peak Boost + GamingSim v2 FMA3/FFT/16MB + Idle C6)" TextWrapping="Wrap" Foreground="{StaticResource AccentGreen}" FontSize="12" />
+                            </CheckBox>
+                            <CheckBox IsChecked="{Binding IpcClockStretchGuardEnabled}" Margin="0,0,0,7" ToolTip="Misura il throughput reale durante lo stress pesante e blocca automaticamente la discesa del CO se compare Clock Stretching silenzioso">
+                                <TextBlock Text="⚡ Anti-Clock Stretching (blocca CO se throughput reale cala ≥ 3.5%)" TextWrapping="Wrap" Foreground="{StaticResource AccentCyan}" FontSize="12" />
+                            </CheckBox>
+                            <CheckBox IsChecked="{Binding UseBothSmtThreads}" Margin="0,0,0,7">
+                                <TextBlock Text="Usa entrambi i thread SMT del core (nella fase Heavy)" TextWrapping="Wrap" FontSize="12" />
+                            </CheckBox>
+                            <CheckBox IsChecked="{Binding AutoApplyCoBetweenPasses}" Margin="0,0,0,7">
+                                <TextBlock Text="Auto-avanza CO tra i cicli (ricerca limite • mai non testati)" TextWrapping="Wrap" FontSize="12" />
+                            </CheckBox>
+                            <CheckBox IsChecked="{Binding CoreCycler247Mode}" Margin="0,0,0,7" ToolTip="Alterna cicli di carico gaming/stress e transizioni C-State 1T (stile CoreCycler) per certificare stabilità 24/7 senza crash in idle">
+                                <TextBlock Text="🔄 Modalità CoreCycler 24/7 (alterna Carico ↔ DCFR Idle 1T)" TextWrapping="Wrap" FontSize="12" />
+                            </CheckBox>
+                            <CheckBox IsChecked="{Binding AutoCalibrateProfilesTableAndEnableHybrid}" Margin="0,0,0,7" ToolTip="Al termine dell'Auto-Tuner CO testa il clock massimo 1T di ogni singolo core uno per uno, esegue la scalata All-Core/GAME + verifica ALL (AVX2), compila la Profiles Table e attiva Hybrid OC Dinamico (deseleziona per test rapido solo CO)">
+                                <TextBlock Text="⚡ Sequenza Completa: Max Clock ogni core + All-Core + AVX2 → Hybrid OC" TextWrapping="Wrap" Foreground="{StaticResource AccentCyan}" FontSize="12" />
+                            </CheckBox>
+                            <CheckBox IsChecked="{Binding StopOnFirstError}" Margin="0,0,0,10">
+                                <TextBlock Text="Arresta al primo errore WHEA" TextWrapping="Wrap" FontSize="12" />
+                            </CheckBox>
 
-                            <Expander Header="⚙ Tool Esterno (y-cruncher / Prime95)" IsExpanded="False" Margin="0,0,0,12">
+                            <Expander IsExpanded="False" Margin="0,0,0,12">
+                                <Expander.Header>
+                                    <TextBlock Text="🔥 Certificazione Estrema y-cruncher (VT3 / N63 / BBP)" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextPrimary}" />
+                                </Expander.Header>
                                 <StackPanel Margin="0,8,0,0">
-                                    <CheckBox Content="Usa eseguibile esterno" IsChecked="{Binding UseExternalStressTool}" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,6" />
+                                    <DockPanel Margin="0,0,0,6">
+                                        <CheckBox IsChecked="{Binding UseExternalStressTool}" VerticalAlignment="Center">
+                                            <TextBlock Text="Usa y-cruncher / Tool Esterno" TextWrapping="Wrap" Foreground="{StaticResource AccentOrange}" FontSize="12" />
+                                        </CheckBox>
+                                        <Border Background="#1B2230" BorderBrush="{Binding YCruncherStatusBadgeColorHex}" BorderThickness="1" CornerRadius="4" Padding="6,2" HorizontalAlignment="Right">
+                                            <TextBlock Text="{Binding YCruncherStatusBadge}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding YCruncherStatusBadgeColorHex}" />
+                                        </Border>
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding YCruncherStatusText}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,6" />
+
+                                    <TextBlock Text="Preset y-cruncher guidato:" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                    <ComboBox ItemsSource="{Binding AvailableYCruncherPresets}" SelectedItem="{Binding SelectedYCruncherPreset}" DisplayMemberPath="DisplayName" FontSize="11.5" Margin="0,0,0,4" />
+                                    <TextBlock Text="{Binding SelectedYCruncherPresetDescription}" FontSize="10" Foreground="#7B8494" TextWrapping="Wrap" Margin="0,0,0,8" />
+
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <Button Content="⬇ Scarica y-cruncher" Style="{StaticResource PrimaryButton}" Padding="8,4" FontSize="11" IsEnabled="{Binding CanDownloadYCruncher}" Click="DownloadYCruncher_Click" Margin="0,0,5,4" />
+                                        <Button Content="📦 Importa ZIP" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11" Click="ImportYCruncherZip_Click" Margin="0,0,5,4" />
+                                        <Button Content="🎯 Attiva Preset" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11" Click="ApplyYCruncherPreset_Click" Margin="0,0,0,4" />
+                                    </WrapPanel>
+
                                     <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBox Grid.Column="0" Text="{Binding ExternalToolPath, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,6,0" />
-                                        <Button Grid.Column="1" Content="Sfoglia" Style="{StaticResource SecondaryButton}" Click="BrowseExternalTool_Click" />
+                                        <TextBox Grid.Column="0" Text="{Binding ExternalToolPath, UpdateSourceTrigger=PropertyChanged}" FontSize="11" Margin="0,0,6,0" />
+                                        <Button Grid.Column="1" Content="Sfoglia" Style="{StaticResource SecondaryButton}" Padding="8,3" FontSize="11" Click="BrowseExternalTool_Click" />
                                     </Grid>
-                                    <DockPanel Margin="0,0,0,4">
-                                        <TextBlock Text="Argomenti:" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-                                        <Button Content="Preset y-cruncher" Style="{StaticResource MiniButton}" HorizontalAlignment="Right" Click="PresetYCruncher_Click" />
-                                    </DockPanel>
-                                    <TextBox Text="{Binding ExternalToolArgs, UpdateSourceTrigger=PropertyChanged}" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                                    <TextBox Text="{Binding ExternalToolArgs, UpdateSourceTrigger=PropertyChanged}" FontFamily="Cascadia Mono, Consolas" FontSize="11" />
                                 </StackPanel>
                             </Expander>
 
@@ -884,8 +933,12 @@
                     </ScrollViewer>
                 </Border>
 
+                <!-- Draggable Column Resizer -->
+                <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                              Background="#252933" Cursor="SizeWE" ResizeDirection="Columns" ToolTip="Trascina per allargare o restringere il pannello di sinistra" />
+
                 <!-- Right Side: Progress -> LARGE CONSOLE EVENTI ON TOP -> Resizable GridSplitter -> CORES & TARGETS BELOW -->
-                <Grid Grid.Column="1">
+                <Grid Grid.Column="2">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="1.15*" MinHeight="180" />
@@ -1200,17 +1253,20 @@
                     </Grid>
                 </Border>
 
-                <!-- MAIN UNIFIED BODY: Left Controls + Right Live Profiles Table & Console/Cores -->
+                <!-- MAIN UNIFIED BODY: Resizable Left Controls + Right Live Profiles Table & Console/Cores -->
                 <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="385" />
-                        <ColumnDefinition Width="12" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="420" MinWidth="340" MaxWidth="600" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="*" MinWidth="420" />
                     </Grid.ColumnDefinitions>
+
+                    <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                                  Background="#252933" Cursor="SizeWE" ResizeDirection="Columns" ToolTip="Trascina per allargare o restringere il pannello di sinistra" />
 
                     <!-- Left Unified Controls -->
                     <Border Grid.Column="0" Style="{StaticResource CardBorder}">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel>
                                 <TextBlock Text="CONFIGURAZIONE AUTO-TUNER CO &amp; OC" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentOrange}" Margin="0,0,0,8" />
                                 <UniformGrid Columns="3" Margin="0,0,0,10">
@@ -1523,11 +1579,77 @@
                                 </Grid>
 
                                 <!-- S3 Sleep / Hibernate Resume SMU Guard Status Card -->
-                                <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6">
+                                <Border Style="{StaticResource CardBorder}" BorderBrush="#56C2D6" Margin="0,0,0,10">
                                     <StackPanel>
                                         <TextBlock Text="💤  S3 SLEEP / RESUME SMU GUARD" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" Margin="0,0,0,4" />
                                         <CheckBox Content="Verifica automaticamente lo SMU dopo sospensione/ibernazione Windows e riapplica in sicurezza CO/PBO2 se azzerati" IsChecked="{Binding SleepResumeGuardEnabled}" Margin="0,0,0,6" />
                                         <TextBlock Text="{Binding PowerResumeStatusText}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- X3D PRO OPTIMIZER & VSOC/FCLK EFFICIENCY ADVISOR -->
+                                <Border Style="{StaticResource CardBorder}" BorderBrush="#43C481">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Background="#18222C" BorderBrush="{Binding X3dVsocAdvice.StatusColorHex}" BorderThickness="1" CornerRadius="4" Padding="7,2" Margin="0,0,8,0">
+                                                    <TextBlock Text="{Binding X3dVsocAdvice.StatusBadge}" FontSize="10" FontWeight="SemiBold" Foreground="{Binding X3dVsocAdvice.StatusColorHex}" />
+                                                </Border>
+                                                <Button Content="🔄 Ricontrolla X3D" Style="{StaticResource MiniButton}" Click="RefreshX3dHealth_Click" />
+                                            </StackPanel>
+                                            <TextBlock Text="🧬  RYZEN X3D PRO OPTIMIZER &amp; VSOC / FCLK EFFICIENCY ADVISOR" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" VerticalAlignment="Center" />
+                                        </DockPanel>
+
+                                        <!-- Live VSoC & FCLK Efficiency Strip -->
+                                        <Border Background="#131822" BorderBrush="#263144" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,8">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding X3dVsocAdvice.VsocHeadline}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" Margin="0,0,0,2" />
+                                                <TextBlock Text="{Binding X3dVsocAdvice.FclkRecommendation}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- X3D Thermal-Boost Presets (shown prominently on X3D CPUs) -->
+                                        <Border Visibility="{Binding IsX3dCpu, Converter={StaticResource BoolToVis}}"
+                                                Background="#151D1A" BorderBrush="#2D4A3A" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,8">
+                                            <StackPanel>
+                                                <TextBlock Text="❄ PRESET X3D THERMAL-BOOST &amp; ZEN 5 X3D +200 MHz FMAX" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" Margin="0,0,0,5" />
+                                                <Grid Margin="0,0,0,4">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <ComboBox Grid.Column="0" ItemsSource="{Binding X3dThermalPresets}" SelectedItem="{Binding SelectedX3dThermalPreset}" DisplayMemberPath="Name" Margin="0,0,8,0" />
+                                                    <Button Grid.Column="1" Content="⚡ Applica Preset X3D" Style="{StaticResource PrimaryButton}" Padding="10,5" FontSize="11.5" Click="ApplyX3dThermalPreset_Click" />
+                                                </Grid>
+                                                <TextBlock Text="{Binding SelectedX3dThermalPreset.Description}" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- X3D Platform Health Check Items -->
+                                        <DockPanel Margin="0,0,0,4">
+                                            <Button DockPanel.Dock="Right" Content="⚖ Imposta Piano Bilanciato (X3D Core Parking)" Style="{StaticResource PrimaryButton}" Padding="9,4" FontSize="11"
+                                                    Visibility="{Binding X3dHealthReport.NeedsBalancedPowerPlanFix, Converter={StaticResource BoolToVis}}"
+                                                    Click="FixX3dBalancedPlan_Click" />
+                                            <TextBlock Text="{Binding X3dHealthReport.Summary}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentCyan}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                        <ItemsControl ItemsSource="{Binding X3dHealthReport.Items}" Margin="0,4,0,0">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="#13161E" BorderBrush="#242B38" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,0,0,4">
+                                                        <DockPanel>
+                                                            <Border DockPanel.Dock="Left" Background="#1D2230" BorderBrush="{Binding ColorHex}" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding Status}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding ColorHex}" />
+                                                            </Border>
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding Name}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                                                                <TextBlock Text="{Binding Detail}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock Text="{Binding X3dActionStatusText}" FontSize="11" Foreground="{StaticResource AccentGreen}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

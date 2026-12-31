@@ -25,10 +25,11 @@ $channelUpper = $Channel.ToUpperInvariant()
 $tempSrc = Join-Path $env:TEMP ("RyzenTuner_SetupProgram_" + [Guid]::NewGuid().ToString('N') + ".cs")
 $origCode = Get-Content $srcFile -Raw -Encoding UTF8
 $code = $origCode
+$asmVer = if (($Version -split '\.').Count -ge 4) { $Version } else { "$Version.0" }
 $code = $code -replace 'public const string AppVersion = "[^"]+";', "public const string AppVersion = `"$Version`";"
 $code = $code -replace 'public const string BuildChannel = "[^"]+";', "public const string BuildChannel = `"$channelUpper`";"
-$code = $code -replace 'AssemblyVersion\("[^"]+"\)', "AssemblyVersion(`"$Version.0`")"
-$code = $code -replace 'AssemblyFileVersion\("[^"]+"\)', "AssemblyFileVersion(`"$Version.0`")"
+$code = $code -replace 'AssemblyVersion\("[^"]+"\)', "AssemblyVersion(`"$asmVer`")"
+$code = $code -replace 'AssemblyFileVersion\("[^"]+"\)', "AssemblyFileVersion(`"$asmVer`")"
 [System.IO.File]::WriteAllText($tempSrc, $code, (New-Object System.Text.UTF8Encoding($false)))
 
 try {

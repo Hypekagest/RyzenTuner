@@ -1595,9 +1595,9 @@
                                                 <Border Background="#18222C" BorderBrush="{Binding X3dVsocAdvice.StatusColorHex}" BorderThickness="1" CornerRadius="4" Padding="7,2" Margin="0,0,8,0">
                                                     <TextBlock Text="{Binding X3dVsocAdvice.StatusBadge}" FontSize="10" FontWeight="SemiBold" Foreground="{Binding X3dVsocAdvice.StatusColorHex}" />
                                                 </Border>
-                                                <Button Content="🔄 Ricontrolla X3D" Style="{StaticResource MiniButton}" Click="RefreshX3dHealth_Click" />
+                                                <Button Content="{Binding SiliconRefreshBtnLabel}" Style="{StaticResource MiniButton}" Click="RefreshX3dHealth_Click" />
                                             </StackPanel>
-                                            <TextBlock Text="🧬  RYZEN X3D PRO OPTIMIZER &amp; VSOC / FCLK EFFICIENCY ADVISOR" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding SiliconEfficiencyCardTitle}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" VerticalAlignment="Center" />
                                         </DockPanel>
 
                                         <!-- Live VSoC & FCLK Efficiency Strip -->

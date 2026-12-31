@@ -275,20 +275,40 @@ public static class X3dProOptimizerService
         bool? overrideGameModeEnabled = null)
     {
         ArgumentNullException.ThrowIfNull(topology);
-        bool isX3d = topology.SafetyEnvelope.IsX3D;
+        var env = topology.SafetyEnvelope;
+        bool isX3d = env.IsX3D;
         bool isDualCcdX3d = isX3d && topology.CcdCount >= 2;
         var items = new List<X3dHealthCheckItem>();
         bool needsBalancedFix = false;
 
-        // 1. PBO Boost Override / Silicon Capability check
-        items.Add(new X3dHealthCheckItem
+        // 1. Hardware-aware silicon capability item (NEVER label a non-X3D CPU as "X3D: OK" or claim Zen 5 Curve Shaper on Zen 3/4!)
+        if (isX3d)
         {
-            Name = "Capacità Silicio X3D",
-            Status = "OK",
-            Detail = topology.SafetyEnvelope.SupportsPboBoostOverride
-                ? $"{topology.SafetyEnvelope.Codename}: PBO +200 MHz Fmax sbloccato + Curve Optimizer + Curve Shaper 15-punti attivi."
-                : $"{topology.SafetyEnvelope.Codename}: Curve Optimizer per-core + PPT/TDC/EDC Thermal-Boost attivi (OC manuale Vcore protetto)."
-        });
+            string shaperPart = env.SupportsCurveShaper ? " + Curve Shaper 15-punti" : string.Empty;
+            string detail = env.SupportsPboBoostOverride
+                ? $"{env.Codename}: PBO +200 MHz Fmax sbloccato + Curve Optimizer{shaperPart} attivi."
+                : $"{env.Codename}: Curve Optimizer per-core + PPT/TDC/EDC Thermal-Boost attivi (OC manuale Vcore protetto).";
+            items.Add(new X3dHealthCheckItem
+            {
+                Name = "Capacità Silicio 3D V-Cache",
+                Status = "OK",
+                Detail = detail
+            });
+        }
+        else
+        {
+            var caps = new List<string>();
+            if (env.SupportsCurveOptimizer) caps.Add("Curve Optimizer");
+            if (env.SupportsPboBoostOverride) caps.Add("PBO +200 MHz");
+            if (env.SupportsManualAllCoreOc) caps.Add("Manual/Hybrid OC");
+            if (env.SupportsCurveShaper) caps.Add("Curve Shaper 15-punti");
+            items.Add(new X3dHealthCheckItem
+            {
+                Name = "Architettura CPU Standard (Non-X3D)",
+                Status = "INFO",
+                Detail = $"{env.Codename}: nessuna 3D V-Cache presente (funzioni X3D nascoste). Attivi: {(caps.Count > 0 ? string.Join(" • ", caps) : "Modalità sicura")}."
+            });
+        }
 
         // 2. Windows Power Plan check (Balanced is MANDATORY on Dual-CCD X3D for AMD Core Parking!)
         var activePlan = powerPlans?.FirstOrDefault(p => p.IsActive);
@@ -307,7 +327,7 @@ public static class X3dProOptimizerService
                     Detail = $"Piano attivo '{activePlan.Name}': sui Dual-CCD X3D disattiva il Core Parking di CCD1 (-15/25% FPS)! Imposta 'Bilanciato'."
                 });
             }
-            else
+            else if (isX3d)
             {
                 items.Add(new X3dHealthCheckItem
                 {
@@ -348,7 +368,7 @@ public static class X3dProOptimizerService
         int fails = items.Count(i => i.Status == "FAIL");
         int warns = items.Count(i => i.Status == "WARN");
         string summary = !isX3d
-            ? "CPU non-X3D rilevata: controlli specifici 3D V-Cache informativi (puoi comunque usare VSoC/FCLK Efficiency Advisor)."
+            ? "CPU Ryzen standard (non-X3D): controlli 3D V-Cache disattivati automaticamente • VSoC & FCLK Efficiency Advisor attivo."
             : fails > 0
                 ? $"⚠ {fails} problema critico rilevato sulla configurazione X3D (possibile perdita FPS su Dual-CCD)!"
                 : warns > 0

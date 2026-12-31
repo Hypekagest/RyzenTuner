@@ -869,6 +869,10 @@ public sealed partial class MainViewModel
     // =========================================================================
     public bool IsX3dCpu => Safety.IsX3D;
     public bool IsDualCcdCpu => Topology.CcdCount >= 2;
+    public string SiliconEfficiencyCardTitle => IsX3dCpu
+        ? "🧬  RYZEN X3D PRO OPTIMIZER & VSOC / FCLK EFFICIENCY ADVISOR"
+        : "⚡  VSOC & INFINITY FABRIC (FCLK) EFFICIENCY ADVISOR";
+    public string SiliconRefreshBtnLabel => IsX3dCpu ? "🔄 Ricontrolla X3D" : "🔄 Aggiorna Stato";
     public IReadOnlyList<X3dThermalBoostPreset> X3dThermalPresets => _x3dThermalPresets;
     public X3dThermalBoostPreset? SelectedX3dThermalPreset
     {

@@ -1,4 +1,4 @@
-﻿namespace RyzenTuner.Services;
+namespace RyzenTuner.Services;
 
 /// <summary>
 /// Compile-time UI variant switch:

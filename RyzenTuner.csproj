@@ -11,8 +11,9 @@
     <RootNamespace>RyzenTuner</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
-    <Version>5.1.45</Version>
+    <DebugType>portable</DebugType>
+    <DebugSymbols>true</DebugSymbols>
+    <Version>5.2.1</Version>
     <Authors>Hypekagest</Authors>
     <Company>Hypekagest</Company>
     <Product>RyzenTuner by Hypekagest</Product>
@@ -27,16 +28,31 @@
     <None Remove="Installer\**" />
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\app_icon.png" />
+    <None Include="Config\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="BuildSmuHost" AfterTargets="Build">
-    <Exec Command="&quot;$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319\csc.exe&quot; /nologo /target:exe /platform:x64 /optimize+ /out:&quot;$(TargetDir)RyzenTuner.SmuHost.exe&quot; &quot;$(MSBuildProjectDirectory)\SmuHost\Program.cs&quot;" />
+    <PropertyGroup>
+      <SmuHostConfig Condition="'$(Configuration)' == 'Debug'">Debug</SmuHostConfig>
+      <SmuHostConfig Condition="'$(SmuHostConfig)' == ''">Release</SmuHostConfig>
+      <SmuHostOutDir>$(MSBuildProjectDirectory)\SmuHost\bin\$(SmuHostConfig)\</SmuHostOutDir>
+    </PropertyGroup>
+    <Exec Command="&quot;$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319\MSBuild.exe&quot; &quot;$(MSBuildProjectDirectory)\SmuHost\SmuHost.csproj&quot; /nologo /v:minimal /t:Build /p:Configuration=$(SmuHostConfig) /p:Platform=x64" />
+    <Copy SourceFiles="$(SmuHostOutDir)RyzenTuner.SmuHost.exe" DestinationFiles="$(TargetDir)RyzenTuner.SmuHost.exe" OverwriteReadOnlyFiles="true" />
+    <Copy SourceFiles="$(SmuHostOutDir)RyzenTuner.SmuHost.pdb" DestinationFiles="$(TargetDir)RyzenTuner.SmuHost.pdb" OverwriteReadOnlyFiles="true" Condition="Exists('$(SmuHostOutDir)RyzenTuner.SmuHost.pdb')" />
     <Copy SourceFiles="$(MSBuildProjectDirectory)\SmuHost\RyzenTuner.SmuHost.exe.config" DestinationFiles="$(TargetDir)RyzenTuner.SmuHost.exe.config" OverwriteReadOnlyFiles="true" />
   </Target>
 
   <Target Name="CopySmuHostOnPublish" AfterTargets="Publish">
+    <PropertyGroup>
+      <SymbolsDir>$(MSBuildProjectDirectory)\symbols\$(Configuration)\</SymbolsDir>
+    </PropertyGroup>
     <Copy SourceFiles="$(TargetDir)RyzenTuner.SmuHost.exe" DestinationFiles="$(PublishDir)RyzenTuner.SmuHost.exe" OverwriteReadOnlyFiles="true" Condition="Exists('$(TargetDir)RyzenTuner.SmuHost.exe')" />
     <Copy SourceFiles="$(MSBuildProjectDirectory)\SmuHost\RyzenTuner.SmuHost.exe.config" DestinationFiles="$(PublishDir)RyzenTuner.SmuHost.exe.config" OverwriteReadOnlyFiles="true" />
+    <MakeDir Directories="$(SymbolsDir)" />
+    <Copy SourceFiles="$(TargetDir)RyzenTuner.pdb" DestinationFiles="$(SymbolsDir)RyzenTuner.pdb" OverwriteReadOnlyFiles="true" Condition="Exists('$(TargetDir)RyzenTuner.pdb')" />
+    <Copy SourceFiles="$(TargetDir)RyzenTuner.SmuHost.pdb" DestinationFiles="$(SymbolsDir)RyzenTuner.SmuHost.pdb" OverwriteReadOnlyFiles="true" Condition="Exists('$(TargetDir)RyzenTuner.SmuHost.pdb')" />
+    <Delete Files="$(PublishDir)RyzenTuner.pdb;$(PublishDir)RyzenTuner.SmuHost.pdb" />
   </Target>
 
 </Project>

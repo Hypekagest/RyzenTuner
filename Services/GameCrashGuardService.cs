@@ -26,6 +26,7 @@ public sealed class GameCrashGuardService
     private DateTime _lastCpuCheckUtc = DateTime.UtcNow;
     private DateTime _lastGpuHealUtc = DateTime.MinValue;
     private DateTime _lastCpuHealUtc = DateTime.MinValue;
+    private readonly HashSet<string> _handledWheaEventKeys = new(StringComparer.Ordinal);
 
     public int TotalGpuAutoHeals { get; private set; }
     public int TotalCpuAutoHeals { get; private set; }
@@ -163,14 +164,50 @@ public sealed class GameCrashGuardService
         mlEngine.ObserveGpuTest(bridge.DetectedGpu, currentProfile, passed: false, hotspotC: currentHotspotC > 10 ? currentHotspotC : 80.0, driverReadback: bridge.LastDriverReadback);
 
         var (healed, details) = HealGpuProfileAfterTdr(currentProfile, bridge.DetectedGpu.Safety, bridge.LastDriverReadback);
-        bridge.ApplyProfileLive(healed);
+        // P1-17: Check real apply/reset result instead of unconditionally flagging HealedGpu = true!
+        var resetRes = bridge.ResetGpuToStockLive();
 
         return new CrashGuardHealEvent
         {
-            HealedGpu = true,
+            HealedGpu = resetRes.Success,
             HealedGpuProfile = healed,
-            Summary = $"🛡 Game Crash Guard: rilevato crash driver GPU (TDR 4101) in gioco! Auto-stabilizzato: {details} — Radeon AI aggiornata automaticamente."
+            Summary = resetRes.Success
+                ? $"🛡 Game Crash Guard: rilevato TDR 4101 su {bridge.DetectedGpu.AdapterName}! GPU riportata a Stock verificato e profilo suggerito stabilizzato ({details})."
+                : $"⚠ Game Crash Guard: rilevato TDR 4101 su {bridge.DetectedGpu.AdapterName}, ma reset Stock non verificato ({resetRes.Message})."
         };
+    }
+
+    private readonly Dictionary<string, DateTime> _handledWheaEventTimestamps = new(StringComparer.Ordinal);
+    public int TotalUniqueWheaEventsObserved { get; private set; }
+
+    /// <summary>
+    /// N06 FIX: Separates monotonic WHEA collection &amp; expiring deduplication from automatic healing cooldown.
+    /// Captures ALL distinct new WHEA events (even across different cores within 20s and >128 events) without losing them!
+    /// </summary>
+    public List<WheaEventEntry> CollectNewUniqueWheaEvents(IReadOnlyList<WheaEventEntry> queriedEvents, DateTime nowUtc)
+    {
+        var fresh = new List<WheaEventEntry>();
+        // Expire old dedup keys (> 30 min) instead of wiping the entire set at 128 entries (N06)!
+        if (_handledWheaEventTimestamps.Count > 128)
+        {
+            var expired = _handledWheaEventTimestamps
+                .Where(kv => (nowUtc - kv.Value).TotalMinutes > 30)
+                .Select(kv => kv.Key)
+                .ToList();
+            foreach (string k in expired) _handledWheaEventTimestamps.Remove(k);
+        }
+
+        foreach (var ev in queriedEvents)
+        {
+            string key = $"{ev.Timestamp.Ticks}|{ev.ApicId}|{ev.ErrorType}|{ev.EventId}";
+            if (!_handledWheaEventTimestamps.ContainsKey(key))
+            {
+                _handledWheaEventTimestamps[key] = nowUtc;
+                TotalUniqueWheaEventsObserved++;
+                fresh.Add(ev);
+            }
+        }
+        return fresh;
     }
 
     /// <summary>
@@ -182,12 +219,14 @@ public sealed class GameCrashGuardService
         DateTime since = _lastCpuCheckUtc;
         _lastCpuCheckUtc = now;
 
+        // Always collect & deduplicate ALL events monotonically BEFORE checking action cooldown (N06)!
+        var recent = wheaService.QueryRecentWheaEvents(topology, since.AddSeconds(-2), 16);
+        var uniqueNew = CollectNewUniqueWheaEvents(recent, now);
+        if (uniqueNew.Count == 0) return null;
+
         if ((now - _lastCpuHealUtc).TotalSeconds < 20) return null;
 
-        var recent = wheaService.QueryRecentWheaEvents(topology, since.AddSeconds(-2), 5);
-        var hit = recent.FirstOrDefault();
-        if (hit == null) return null;
-
+        var hit = uniqueNew[0];
         _lastCpuHealUtc = now;
         TotalCpuAutoHeals++;
         // Never falsely blame Core #0 when WHEA has no APIC ID (e.g. PCIe/memory/Northbridge WHEA): return -1 for global handling!

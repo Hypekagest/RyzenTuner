@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Text.Json;
-using System.Windows.Media.Imaging;
 using RyzenTuner.Models;
 using RyzenTuner.Services;
 
@@ -320,7 +319,7 @@ public sealed partial class MainViewModel
     {
         var basePreset = SelectedDramPreset;
         bool isDdr5 = basePreset?.IsDdr5 ?? Capabilities.IsDdr5Platform;
-        return new DramOcPreset
+        var raw = new DramOcPreset
         {
             Id = _hasManualDramEdits ? "manual_custom_bios" : (basePreset?.Id ?? "manual_custom_bios"),
             Name = _hasManualDramEdits
@@ -371,6 +370,8 @@ public sealed partial class MainViewModel
                 ? $"Timing personalizzati manualmente dall'utente (base: {basePreset?.Name ?? "Custom"}). Tensioni protette entro limiti sicuri daily."
                 : (basePreset?.Notes ?? string.Empty)
         };
+        // P2-06: Apply the exact same unified platform clamping rules shared by Catalog, Guide and ML!
+        return DramPresetLibrary.NormalizeAndClampPreset(raw, Topology);
     }
 
     public DramMlPrediction DramMlPrediction { get => _dramMlPrediction; private set { _dramMlPrediction = value; OnPropertyChanged(); } }
@@ -399,8 +400,8 @@ public sealed partial class MainViewModel
 
     public IReadOnlyList<DramPresetLibrary.RyzenMasterDramEntry> GetActiveRyzenMasterEntries()
         => DramPresetLibrary.BuildRyzenMasterEntries(BuildActiveDramConfigPreset(), Topology, MemoryTimings);
-    public bool IsDramTestRunning { get => _isDramTestRunning; private set { _isDramTestRunning = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanRunDramTest)); } }
-    public bool CanRunDramTest => !IsDramTestRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+    public bool IsDramTestRunning { get => _isDramTestRunning; private set { _isDramTestRunning = value; OnPropertyChanged(); NotifyAllOperationGuardsChanged(); } }
+    public bool CanRunDramTest => !IsAnyExclusiveOperationRunning;
     public int DramTestDurationSec { get => _dramTestDurationSec; set { _dramTestDurationSec = Math.Clamp(value, 5, 60); OnPropertyChanged(); } }
     public string DramTestStatus { get => _dramTestStatus; private set { _dramTestStatus = value; OnPropertyChanged(); } }
     public DramStabilityTestResult? LastDramTestResult { get => _lastDramTestResult; private set { _lastDramTestResult = value; OnPropertyChanged(); } }
@@ -441,10 +442,10 @@ public sealed partial class MainViewModel
     public bool IsRadeonTestRunning
     {
         get => _isRadeonTestRunning;
-        private set { _isRadeonTestRunning = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanRunRadeonTest)); }
+        private set { _isRadeonTestRunning = value; OnPropertyChanged(); NotifyAllOperationGuardsChanged(); }
     }
 
-    public bool CanRunRadeonTest => IsRadeonGpuSupported && !IsRadeonTestRunning;
+    public bool CanRunRadeonTest => IsRadeonGpuSupported && !IsAnyExclusiveOperationRunning;
     public string RadeonTestStatus { get => _radeonTestStatus; private set { _radeonTestStatus = value; OnPropertyChanged(); } }
 
     // --- AMD RADEON GPU LAB STATE (EXCLUSIVELY RX 6000 / 7000 / 9000) ---
@@ -821,53 +822,6 @@ public sealed partial class MainViewModel
         RefreshRadeonXmlPreview();
     }
 
-    // --- IN-APP VISUAL GUIDE SCREENSHOTS ---
-    public BitmapImage? GuideImgControlCenter => LoadGuideScreenshot("01_control_center.png");
-    public BitmapImage? GuideImgAutoTuner => LoadGuideScreenshot("02_autotuner_co.png");
-    public BitmapImage? GuideImgHybridOc => LoadGuideScreenshot("03_hybrid_manual_oc.png");
-    public BitmapImage? GuideImgBenchmark => LoadGuideScreenshot("04_benchmark_grafici.png");
-    public BitmapImage? GuideImgBios => LoadGuideScreenshot("05_bios_profili.png");
-    public BitmapImage? GuideImgPawnIo => LoadGuideScreenshot("06_pawnio_power_whea.png");
-    public BitmapImage? GuideImgAiCloud => LoadGuideScreenshot("07_ryzenpilot_ai_cloud.png");
-    public BitmapImage? GuideImgEnthusiast => LoadGuideScreenshot("08b_enthusiast_lab.png");
-    public BitmapImage? GuideImgDramLab => LoadGuideScreenshot("10_dram_oc_lab.png");
-    public BitmapImage? GuideImgRadeonLab => LoadGuideScreenshot("11_radeon_gpu_lab.png");
-    public BitmapImage? GuideImgHudSettings => LoadGuideScreenshot("12_impostazioni_hud.png");
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, BitmapImage?> GuideImageCache = new(StringComparer.OrdinalIgnoreCase);
-
-    private static BitmapImage? LoadGuideScreenshot(string fileName)
-    {
-        return GuideImageCache.GetOrAdd(fileName, static name =>
-        {
-            try
-            {
-                string[] candidates =
-                {
-                    Path.Combine(AppContext.BaseDirectory, "docs", "screenshots", name),
-                    Path.Combine(AppContext.BaseDirectory, "..", "docs", "screenshots", name),
-                    Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "docs", "screenshots", name)
-                };
-
-                string? found = candidates.FirstOrDefault(File.Exists);
-                if (found == null) return null;
-
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.UriSource = new Uri(Path.GetFullPath(found), UriKind.Absolute);
-                bmp.DecodePixelWidth = 1340;
-                bmp.EndInit();
-                bmp.Freeze();
-                return bmp;
-            }
-            catch
-            {
-                return null;
-            }
-        });
-    }
-
     private void InitializeDramAndRadeonLabs()
     {
         _dramMlEngine = new DramMlEngine(_profileService.ProfilesDirectory);
@@ -994,6 +948,7 @@ public sealed partial class MainViewModel
         if (DramStick.IsDetected) AppendLog($"[DRAM SPD] {DramStick.Summary}");
         AppendLog($"[Radeon GPU Lab] {RadeonGpu.CompatibilityNotice}");
         InitializeNvidiaCompareAndLoc();
+        InitializeVramMonitor();
     }
 
     public void DetectPhysicalRamStickAndRecommendPreset(bool autoSelectPreset = true)
@@ -1152,6 +1107,8 @@ public sealed partial class MainViewModel
         RadeonDriverReadback = _radeonBridge.LastDriverReadback;
         _crashGuard.ArmBaselineNow();
         PersistRadeonProfile();
+        if (res.Success) RecordVerifiedRadeonSnapshot();
+        RefreshPendingHardwareDiffs();
         RadeonStatusText = res.Message;
         LastSmuActionBanner = res.Message;
         AppendLog($"[Radeon GPU Lab] {res.Message}");
@@ -1257,6 +1214,7 @@ public sealed partial class MainViewModel
     private void PersistRadeonProfile()
     {
         if (_suppressGpuPersist || _isInitializing || _appSettings == null || _settingsService == null || _radeonProfile == null) return;
+        RefreshPendingHardwareDiffs();
         var snap = CloneRadeonProfile(_radeonProfile);
         if (string.IsNullOrWhiteSpace(snap.Name)) snap.Name = "🎮 Profilo Personale";
 
@@ -1332,8 +1290,15 @@ public sealed partial class MainViewModel
     public async Task RunRadeonLiveStressAndTrainAiAsync()
     {
         if (_radeonBridge == null || _radeonMlEngine == null || !CanRunRadeonTest) return;
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.GpuTuning, "Radeon Live Stress", out var opLease, out string reject))
+        {
+            RadeonTestStatus = reject;
+            return;
+        }
         IsRadeonTestRunning = true;
         _radeonTestCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_radeonTestCts);
+        using var leaseScope = opLease;
         AppendLog($"[Radeon GPU Lab] Avvio applicazione LIVE + test stabilità GPU ({GpuStressDurationSec}s) con addestramento AI automatico...");
 
         try
@@ -1381,14 +1346,33 @@ public sealed partial class MainViewModel
             return;
         }
 
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.GpuTuning, "Radeon Undervolt Auto-Tuner", out var opLease, out string reject))
+        {
+            RadeonTestStatus = reject;
+            return;
+        }
+
         IsRadeonTestRunning = true;
         _radeonTestCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_radeonTestCts);
+        using var leaseScope = opLease;
         var env = RadeonGpu.Safety;
-        int bestStableVolt = RadeonVoltageMv;
-        int currentVolt = RadeonVoltageMv;
+        // P1-12: Work strictly on CLONED trial profiles so user's saved profile is NEVER mutated mid-sweep!
+        var origSnapshot = CloneRadeonProfile(RadeonProfile);
+        int origVolt = origSnapshot.CoreVoltageOrOffsetMv;
+        int? bestStableVolt = null; // NEVER assume initial voltage is certified before a real pass!
+        int currentVolt = origVolt;
         int stepSec = Math.Clamp(GpuStressDurationSec, 20, 60);
+        bool committedFinal = false;
 
-        AppendLog($"[Radeon Auto-Tuner] Avvio ricerca automatica undervolt su {RadeonGpu.AdapterName} (partenza {currentVolt} mV, step -15 mV)...");
+        RadeonTuningProfile BuildVoltTrial(int mv)
+        {
+            var t = CloneRadeonProfile(origSnapshot);
+            t.CoreVoltageOrOffsetMv = mv;
+            return t;
+        }
+
+        AppendLog($"[Radeon Auto-Tuner] Avvio ricerca automatica undervolt su {RadeonGpu.AdapterName} (partenza {currentVolt} mV, step -15 mV su cloni sicuri)...");
 
         try
         {
@@ -1396,13 +1380,12 @@ public sealed partial class MainViewModel
             for (int step = 0; step < 6; step++)
             {
                 _radeonTestCts.Token.ThrowIfCancellationRequested();
-                RadeonVoltageMv = currentVolt;
                 RadeonTestStatus = $"Auto-Tuner GPU Step {step + 1}: test LIVE a {currentVolt} mV ({stepSec}s)...";
 
                 var res = await _radeonStressTuner.RunExternalGpuStressAsync(
                     _radeonBridge,
                     _radeonMlEngine,
-                    RadeonProfile,
+                    BuildVoltTrial(currentVolt),
                     SelectedGpuToolKind,
                     GpuToolExecutablePath,
                     stepSec,
@@ -1437,24 +1420,68 @@ public sealed partial class MainViewModel
                 }
             }
 
-            // Universal Real-Gaming Anti-Transient Safety Margin (+30 mV above benchmark edge!)
-            // Prevents DX12 / Unreal Engine transient spikes from crashing real games even when short benchmarks pass.
-            int gamingSafeVolt = RadeonGpuBridge.SafeClamp(bestStableVolt + 30, RadeonSliderVoltLo, RadeonSliderVoltHi);
-            RadeonVoltageMv = gamingSafeVolt;
-            var applySafe = _radeonBridge.ApplyProfileLive(RadeonProfile);
+            if (!bestStableVolt.HasValue)
+            {
+                RadeonTestStatus = $"⚠ Auto-Tuner GPU inconcludente: nessuno step ha superato la verifica (fallito già a {currentVolt} mV) — ripristino profilo iniziale {origVolt} mV.";
+                AppendLog($"[Radeon Auto-Tuner] {RadeonTestStatus}");
+                return;
+            }
+
+            // P1-12: Re-test the final candidate with +30 mV Gaming margin BEFORE committing & persisting!
+            int gamingSafeVolt = RadeonGpuBridge.SafeClamp(bestStableVolt.Value + 30, RadeonSliderVoltLo, RadeonSliderVoltHi);
+            var finalTrial = BuildVoltTrial(gamingSafeVolt);
+            RadeonTestStatus = $"🧪 Verifica finale candidato +{30} mV ({gamingSafeVolt} mV)...";
+            var verifyFinal = await _radeonStressTuner.RunExternalGpuStressAsync(
+                _radeonBridge,
+                _radeonMlEngine,
+                finalTrial,
+                SelectedGpuToolKind,
+                GpuToolExecutablePath,
+                Math.Clamp(stepSec / 2, 15, 30),
+                msg => RadeonTestStatus = $"[Verifica Finale @ {gamingSafeVolt} mV] {msg}",
+                _radeonTestCts.Token);
+
+            if (!verifyFinal.Passed)
+            {
+                RadeonTestStatus = $"⚠ Verifica finale a {gamingSafeVolt} mV non superata ({verifyFinal.Summary}) — profilo originale conservato.";
+                AppendLog($"[Radeon Auto-Tuner] {RadeonTestStatus}");
+                return;
+            }
+
+            var applySafe = _radeonBridge.ApplyProfileLive(finalTrial);
             RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+            if (!applySafe.Success)
+            {
+                RadeonTestStatus = $"⚠ Candidato {gamingSafeVolt} mV superato, ma applicazione ADLX finale non verificata ({applySafe.Message}) — profilo originale conservato.";
+                AppendLog($"[Radeon Auto-Tuner] {RadeonTestStatus}");
+                return;
+            }
+
+            // Commit & persist ONLY after final candidate passed AND ADLX confirmed!
+            RadeonVoltageMv = gamingSafeVolt;
+            committedFinal = true;
             _crashGuard.ArmBaselineNow();
             RadeonTestStatus = hitInstability
-                ? $"🛡 Instabilità trovata a {currentVolt} mV → margine Gaming anti-transitori (+30 mV) applicato LIVE a {gamingSafeVolt} mV! (Radeon AI aggiornata)"
-                : $"✓ Auto-Tuner completato: bordo benchmark {bestStableVolt} mV → applicato LIVE con margine Gaming +30 mV a {gamingSafeVolt} mV!";
+                ? $"🛡 Instabilità trovata a {currentVolt} mV → margine Gaming (+30 mV) verificato e applicato LIVE a {gamingSafeVolt} mV!"
+                : $"✓ Auto-Tuner completato: candidato finale {gamingSafeVolt} mV verificato e applicato LIVE!";
             AppendLog($"[Radeon Auto-Tuner] {RadeonTestStatus}");
         }
         catch (OperationCanceledException)
         {
-            RadeonTestStatus = "Auto-Tuner GPU annullato.";
+            RadeonTestStatus = "Auto-Tuner GPU annullato — ripristino stato originale in corso.";
         }
         finally
         {
+            if (!committedFinal && _hwCoordinator.CurrentState is not (HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown))
+            {
+                var restoreRes = _radeonBridge.ApplyProfileLive(origSnapshot);
+                RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+                if (!restoreRes.Success)
+                {
+                    RadeonTestStatus += $" [⚠ Ripristino profilo GPU originale non verificato: {restoreRes.Message}]";
+                    AppendLog($"[Radeon Auto-Tuner] ⚠ Ripristino profilo originale fallito: {restoreRes.Message}");
+                }
+            }
             IsRadeonTestRunning = false;
             _radeonTestCts?.Dispose();
             _radeonTestCts = null;
@@ -1580,9 +1607,19 @@ public sealed partial class MainViewModel
     public async Task RunDramStabilityTestAsync()
     {
         if (!CanRunDramTest) return;
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.MemoryTesting, "DRAM Stability Test", out var opLease, out string reject))
+        {
+            DramTestStatus = reject;
+            return;
+        }
         IsDramTestRunning = true;
         _dramTestCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_dramTestCts);
+        using var leaseScope = opLease;
         AppendLog($"[DRAM OC Lab] Avvio test stabilità + benchmark banda/latenza DRAM ({DramTestDurationSec}s)...");
+
+        // P1-24: Capture immutable DRAM preset snapshot AT TEST START so mid-test editor changes NEVER contaminate ML!
+        var testedDramSnapshot = BuildActiveDramConfigPreset();
 
         try
         {
@@ -1598,9 +1635,9 @@ public sealed partial class MainViewModel
             LastSmuActionBanner = res.Summary;
             AppendLog($"[DRAM OC Lab] {res.Summary}");
 
-            if (_dramMlEngine != null)
+            if (_dramMlEngine != null && !_dramTestCts.IsCancellationRequested && res.PassesCompleted > 0)
             {
-                _dramMlEngine.ObserveStabilityTest(BuildActiveDramConfigPreset(), res);
+                _dramMlEngine.ObserveStabilityTest(testedDramSnapshot, res);
                 RefreshDramMlAndBiosPreview();
             }
         }
@@ -1774,28 +1811,32 @@ public sealed partial class MainViewModel
     private void TickRadeonTelemetry()
     {
         _radeonTickCounter++;
-        if (_radeonBridge != null && IsRadeonGpuSupported && (IsRadeonGpuView || IsEasyMode || IsFpsAdvisorView || GamingOverlayEnabled || _radeonTickCounter % 5 == 0))
+        if (_radeonBridge != null && IsRadeonGpuSupported && (IsRadeonGpuView || IsEasyMode || _radeonTickCounter % 5 == 0))
         {
             RadeonTelemetry = _radeonBridge.ReadLiveTelemetry();
         }
         TickNvidiaTelemetry();
 
-        // Universal Background Game Crash Guard (polls every 4 ticks when no controlled stress test is running)
-        if (GameCrashGuardEnabled && _radeonTickCounter % 4 == 0 && !IsRadeonTestRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning)
+        // Universal Background Game Crash Guard (polls every 4 ticks when no exclusive operation is active via Coordinator — P0-04)
+        if (GameCrashGuardEnabled && _radeonTickCounter % 4 == 0 && !_hwCoordinator.IsBusy && _hwCoordinator.CanRunBackgroundAutomation)
         {
             if (_radeonBridge != null && _radeonMlEngine != null && IsRadeonGpuSupported)
             {
                 var gpuHeal = _crashGuard.PollGpuTdrAndHeal(_radeonBridge, _radeonMlEngine, RadeonProfile, RadeonTelemetry.HotspotTempC);
-                if (gpuHeal?.HealedGpu == true && gpuHeal.HealedGpuProfile != null)
+                if (gpuHeal != null)
                 {
-                    // On real GPU driver crash (TDR 4101), reset saved GPU profile back to safe factory default so next boot is clean!
-                    ResetRadeonProfileAfterSystemOrDriverCrash("Crash driver GPU (TDR 4101) in gioco");
+                    // P1-17: Single unified recovery per TDR event — clear saved profile & align UI without double-applying conflicting profiles!
+                    _appSettings.SavedRadeonProfile = null;
+                    _appSettings.LastRadeonProfileSavedUtc = null;
+                    _settingsService.Save(_appSettings);
+                    RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+                    if (RadeonDriverReadback.IsAvailable) SyncRadeonFromDriverLive();
                     OnPropertyChanged(nameof(RadeonMlSamples));
                     OnPropertyChanged(nameof(RadeonLearnedLimitsSummary));
-                    GameCrashGuardStatus = gpuHeal.Summary + " • Impostazioni GPU salvate resettate a default.";
+                    GameCrashGuardStatus = gpuHeal.Summary + (gpuHeal.HealedGpu ? " • Profilo GPU salvato messo in quarantena/azzerato." : "");
                     LastSmuActionBanner = GameCrashGuardStatus;
                     AppendLog(GameCrashGuardStatus);
-                    _watchdog.RecordIssue("ERROR", "GPU_TDR", "GPU_TDR:4101_RESET_DEFAULT", $"{RadeonGpu.AdapterName}: {GameCrashGuardStatus}", minIntervalSeconds: 30);
+                    _watchdog.RecordIssue("ERROR", "GPU_TDR", "GPU_TDR:4101_RECOVERY", $"{RadeonGpu.AdapterName}: {GameCrashGuardStatus}", minIntervalSeconds: 30);
                 }
             }
 
@@ -1812,19 +1853,31 @@ public sealed partial class MainViewModel
         string coreTag = failingCoreIdx >= 0 ? $"CORE_{failingCoreIdx}" : "UNMAPPED_BUS_OR_OC";
         _watchdog.RecordIssue("ERROR", "CPU_WHEA", $"CPU_WHEA:{coreTag}", $"WHEA detected ({coreTag}, mode={ActiveMode}) on {Safety.Codename}", minIntervalSeconds: 30);
 
+        // P0-06: NEVER automatically increase voltage after a WHEA event, and NEVER modify unrelated profiles
+        // or guess a core when failingCoreIdx < 0 (unmapped PCIe/RAM/bus WHEA)!
+        if (failingCoreIdx < 0)
+        {
+            if (ActiveMode == OperatingMode.ManualAllCoreOc || HybridOcEnabled)
+            {
+                RevertToSafeStockInternal("GameCrashGuard:UnmappedWHEA");
+            }
+            string unmappedMsg = "🛡 Game Crash Guard: rilevato evento WHEA senza core identificato (possibile RAM/FCLK/PCIe). Nessun aumento automatico di tensione eseguito; OC manuale sospeso e riportato a Stock sicuro.";
+            GameCrashGuardStatus = unmappedMsg;
+            LastSmuActionBanner = unmappedMsg;
+            AppendLog(unmappedMsg);
+            return;
+        }
+
         if (ActiveMode == OperatingMode.ManualAllCoreOc && Safety.SupportsManualAllCoreOc)
         {
             int oldFreq = ActiveManualFreqMHz;
-            double oldVolt = ActiveManualVoltageV;
             ActiveManualFreqMHz = Safety.ClampFrequencyMHz(oldFreq - 25);
-            ActiveManualVoltageV = Safety.ClampVoltage(oldVolt + 0.015);
             SaveCurrentProfile();
-            HealProfilesTableAfterCrash(isManualFreqCrash: true, crashedFreqMHz: oldFreq, isIdleCoCrash: false);
             if (_smuBridge.LiveSmuWriteReady)
             {
                 _smuBridge.ApplySafeAllCoreOc(ActiveManualFreqMHz, ActiveManualVoltageV);
             }
-            string msg = $"🛡 Game Crash Guard: WHEA durante Manual OC! Auto-stabilizzato {oldFreq} → {ActiveManualFreqMHz} MHz ({ActiveManualVoltageV:F3}V).";
+            string msg = $"🛡 Game Crash Guard: WHEA su Core #{failingCoreIdx} durante Manual OC! Ridotta solo la frequenza {oldFreq} → {ActiveManualFreqMHz} MHz (tensione mantenuta invariata a {ActiveManualVoltageV:F3}V; rivalida prima di confermare).";
             GameCrashGuardStatus = msg;
             LastSmuActionBanner = msg;
             AppendLog(msg);
@@ -1863,8 +1916,343 @@ public sealed partial class MainViewModel
         }
     }
 
+    // ═══════════════════════════════════════════════════════════════════════════════
+    // VRAM SPILLOVER MONITOR (PDH/DXGI) & PERFORMANCE-FIRST VRAM AUTO-TUNER (GPU LAB)
+    // ═══════════════════════════════════════════════════════════════════════════════
+
+    private VramSpilloverMonitorService? _vramSpilloverMonitor;
+    private CancellationTokenSource? _vramEccCts;
+    private VramSpilloverSnapshot _vramSpillover = new();
+    private bool _isVramEccTuning;
+    private string _vramEccStatus = "Pronto: avvia un benchmark 3D / gioco (es. Superposition), poi avvia il VRAM Performance-First Tuner (misura FPS ADLX + Hotspot/Core Clock e si ferma prima di errori ECC o throttling).";
+
+    public VramSpilloverSnapshot VramSpillover
+    {
+        get => _vramSpillover;
+        private set { _vramSpillover = value; OnPropertyChanged(); }
+    }
+
+    public bool IsVramEccTuning
+    {
+        get => _isVramEccTuning;
+        private set { _isVramEccTuning = value; OnPropertyChanged(); NotifyAllOperationGuardsChanged(); }
+    }
+
+    public bool CanStartVramEccTuning => !IsAnyExclusiveOperationRunning && (IsRadeonGpuSupported || IsNvidiaGpuSupported);
+
+    public string VramEccStatus
+    {
+        get => _vramEccStatus;
+        private set { _vramEccStatus = value; OnPropertyChanged(); }
+    }
+
+    private void InitializeVramMonitor()
+    {
+        string? prefGpu = IsRadeonGpuSupported ? RadeonGpu.AdapterName : (IsNvidiaGpuSupported ? NvidiaGpu.AdapterName : null);
+        _vramSpilloverMonitor = new VramSpilloverMonitorService(prefGpu);
+        SampleVramSpillover();
+    }
+
+    private void SampleVramSpillover()
+    {
+        if (_vramSpilloverMonitor == null) return;
+        var unifiedGpu = GetUnifiedLiveGpuTelemetry();
+        double totalVramGB = IsRadeonGpuSupported ? RadeonGpu.VramTotalGB : (IsNvidiaGpuSupported ? NvidiaGpu.VramTotalGB : 0);
+        VramSpillover = _vramSpilloverMonitor.Sample(unifiedGpu.VramUsedMB, totalVramGB, 0);
+    }
+
+    public async Task RunVramAntiEccAutoTunerAsync()
+    {
+        if (!CanStartVramEccTuning) return;
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.GpuTuning, "VRAM Performance Auto-Tuner", out var opLease, out string reject))
+        {
+            VramEccStatus = reject;
+            return;
+        }
+
+        _vramEccCts?.Cancel();
+        _vramEccCts?.Dispose();
+        _vramEccCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_vramEccCts);
+        using var leaseScope = opLease;
+        var ct = _vramEccCts.Token;
+        IsVramEccTuning = true;
+
+        try
+        {
+            VramEccStatus = "📏 Fase 0: rilevamento carico 3D live (FPS driver ADLX + Core Clock + Hotspot) per baseline VRAM Stock...";
+            double SampleLive3DFps(out int coreClkOut, out double hotspotOut)
+            {
+                var gpu = GetUnifiedLiveGpuTelemetry();
+                coreClkOut = gpu.CoreClockMHz;
+                hotspotOut = gpu.HotspotTempC > 10 ? gpu.HotspotTempC : gpu.EdgeTempC;
+                return gpu.CurrentFps >= 12 ? gpu.CurrentFps : 0;
+            }
+
+            async Task<(double AvgFps, int AvgCoreClk, double PeakHotspot)> MeasureStepFpsAsync(int seconds)
+            {
+                var fpsList = new List<double>();
+                var clkList = new List<int>();
+                double peakHot = 0;
+                await Task.Delay(2000, ct);
+                for (int s = 0; s < seconds; s++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    await Task.Delay(1000, ct);
+                    double f = SampleLive3DFps(out int clk, out double hot);
+                    if (f >= 12)
+                    {
+                        fpsList.Add(f);
+                        if (clk > 200) clkList.Add(clk);
+                        if (hot > peakHot) peakHot = hot;
+                    }
+                }
+                return fpsList.Count >= 3
+                    ? (fpsList.Average(), clkList.Count > 0 ? (int)Math.Round(clkList.Average()) : 0, peakHot)
+                    : (0, 0, peakHot);
+            }
+
+            if (IsRadeonGpuSupported && _radeonBridge != null)
+            {
+                int floorVram = RadeonSliderVramLo;
+                int ceilVram = RadeonSliderVramHi;
+                int startVram = RadeonGpuBridge.SafeClamp(RadeonGpu.Safety.DefaultVramClockMHz, floorVram, ceilVram);
+                var origSnapshot = CloneRadeonProfile(RadeonProfile);
+                bool committedFinal = false;
+
+                RadeonTuningProfile BuildTrial(int vramMHz, bool fastTiming)
+                {
+                    var trial = CloneRadeonProfile(origSnapshot);
+                    trial.VramClockMHz = vramMHz;
+                    trial.VramFastTiming = fastTiming;
+                    return trial;
+                }
+
+                try
+                {
+                    var baseApply = _radeonBridge.ApplyProfileLive(BuildTrial(startVram, false));
+                    if (!baseApply.Success)
+                    {
+                        VramEccStatus = $"⚠ Test VRAM interrotto: applicazione baseline non verificata ({baseApply.Message}).";
+                        return;
+                    }
+
+                    var (baseFps, baseCoreClk, baseHot) = await MeasureStepFpsAsync(6);
+                    if (baseFps < 12)
+                    {
+                        VramEccStatus = "⚠ Nessun carico 3D attivo rilevato (< 12 FPS driver): avvia prima un benchmark 3D (Superposition/FurMark) o un gioco e riprova!";
+                        AppendLog($"[VRAM Tuner] {VramEccStatus}");
+                        return;
+                    }
+
+                    var analyzer = new VramAntiEccAnalyzer(startVram, false, backoffStepMHz: 25);
+                    analyzer.RecordBaseline(startVram, false, baseFps, baseCoreClk);
+                    VramEccStatus = $"📏 Baseline Stock {startVram} MHz = {baseFps:F1} FPS (Core {baseCoreClk} MHz, Hotspot {baseHot:F0}°C). Inizio sweep +25 MHz...";
+                    AppendLog($"[VRAM Tuner] {VramEccStatus}");
+
+                    int safeBestVram = startVram;
+                    bool safeBestFast = false;
+                    bool stoppedForFaultOrConfound = false;
+                    var testedRealClocks = new HashSet<int> { startVram };
+
+                    for (int tryClk = startVram + 25; tryClk <= ceilVram; tryClk += 25)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var apply = _radeonBridge.ApplyProfileLive(BuildTrial(tryClk, false));
+                        if (!apply.Success) { stoppedForFaultOrConfound = true; break; }
+
+                        int actualVram = _radeonBridge.LastDriverReadback.HasVramReadback
+                            ? _radeonBridge.LastDriverReadback.VramClockMHz
+                            : -1;
+                        if (actualVram <= 0 || !testedRealClocks.Add(actualVram))
+                        {
+                            AppendLog($"[VRAM Tuner] Step {tryClk} MHz saltato: readback driver assente o duplicato ({actualVram} MHz).");
+                            break;
+                        }
+
+                        VramEccStatus = $"🧪 Test VRAM {actualVram} MHz (Fast Timing OFF) — misurazione FPS live + Core Clock/Hotspot...";
+                        var (stepFps, stepCoreClk, stepHot) = await MeasureStepFpsAsync(6);
+                        if (stepFps < 12)
+                        {
+                            stoppedForFaultOrConfound = true;
+                            VramEccStatus = $"⚠ Carico 3D interrotto durante il test a {actualVram} MHz → ritorno al miglior step sicuro {safeBestVram} MHz.";
+                            break;
+                        }
+
+                        var eval = analyzer.EvaluateStep(actualVram, false, stepFps, 0, floorVram, stepCoreClk, stepHot, requireLiveSensors: true);
+                        VramEccStatus = eval.VerdictMessage;
+                        AppendLog($"[VRAM Tuner] {eval.VerdictMessage}");
+                        safeBestVram = eval.RecommendedSafeVramMHz;
+                        safeBestFast = eval.RecommendedFastTiming;
+                        if (eval.ShouldStop)
+                        {
+                            stoppedForFaultOrConfound = eval.EccRegressionDetected || !eval.PlateauReached;
+                            break;
+                        }
+                    }
+
+                    if (!ct.IsCancellationRequested && !stoppedForFaultOrConfound)
+                    {
+                        var ftApply = _radeonBridge.ApplyProfileLive(BuildTrial(safeBestVram, true));
+                        if (ftApply.Success && _radeonBridge.LastDriverReadback.HasVramReadback)
+                        {
+                            int actualAppliedVram = _radeonBridge.LastDriverReadback.VramClockMHz;
+                            VramEccStatus = $"🧪 Verifica Fast Timing ON a {actualAppliedVram} MHz...";
+                            var (ftFps, ftCoreClk, ftHot) = await MeasureStepFpsAsync(6);
+                            var policy = ConfigCatalogService.Hardware.AutoTunerPolicy;
+                            bool stableTempAndClock = ftHot > 10 && ftHot < policy.VramThermalThrottleHotspotC &&
+                                ftCoreClk >= 500 && (baseCoreClk < 500 || (baseCoreClk - ftCoreClk) < policy.VramCoreClockDropConfoundMHz);
+                            if (stableTempAndClock && ftFps >= analyzer.BestFps * 1.005)
+                            {
+                                safeBestVram = actualAppliedVram;
+                                safeBestFast = true;
+                                VramEccStatus = $"🏆 Picco FPS VRAM verificato: {safeBestVram} MHz + Fast Timing ON ({ftFps:F1} FPS, +{((ftFps - baseFps) / baseFps) * 100.0:F1}% vs Stock).";
+                            }
+                            else
+                            {
+                                safeBestFast = false;
+                                VramEccStatus = $"🏆 Picco FPS VRAM verificato: {safeBestVram} MHz (Fast Timing OFF • {analyzer.BestFps:F1} FPS, +{((analyzer.BestFps - baseFps) / baseFps) * 100.0:F1}% vs Stock).";
+                            }
+                        }
+                    }
+
+                    var finalApply = _radeonBridge.ApplyProfileLive(BuildTrial(safeBestVram, safeBestFast));
+                    RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+                    if (finalApply.Success)
+                    {
+                        _suppressGpuPersist = true;
+                        try
+                        {
+                            RadeonVramClockMHz = safeBestVram;
+                            RadeonVramFastTiming = safeBestFast;
+                        }
+                        finally { _suppressGpuPersist = false; }
+                        PersistRadeonProfile();
+                        committedFinal = true;
+                    }
+                    else
+                    {
+                        VramEccStatus = $"⚠ Applicazione VRAM finale non verificata ({finalApply.Message}) — ripristino profilo precedente.";
+                    }
+                    LastSmuActionBanner = VramEccStatus;
+                    AppendLog($"[VRAM Tuner] {VramEccStatus}");
+                }
+                finally
+                {
+                    if (!committedFinal)
+                    {
+                        var rbRes = _radeonBridge.ApplyProfileLive(origSnapshot);
+                        RadeonDriverReadback = _radeonBridge.LastDriverReadback;
+                        if (!rbRes.Success)
+                        {
+                            VramEccStatus += $" [⚠ Ripristino VRAM originale fallito: {rbRes.Message}]";
+                            AppendLog($"[VRAM Tuner] ⚠ Ripristino profilo GPU originale fallito: {rbRes.Message}");
+                        }
+                    }
+                }
+            }
+            else if (IsNvidiaGpuSupported && _nvidiaBridge != null)
+            {
+                int origOff = NvidiaVramOffsetMHz;
+                int ceilOff = NvidiaVramOffsetHi;
+                var origNv = CloneNvidiaProfile(NvidiaProfile);
+                bool committedNv = false;
+
+                NvidiaTuningProfile BuildNvTrial(int vramOff)
+                {
+                    var trial = CloneNvidiaProfile(origNv);
+                    trial.VramClockOffsetMHz = vramOff;
+                    return trial;
+                }
+
+                try
+                {
+                    if (!_nvidiaBridge.ApplyProfileLive(BuildNvTrial(0)).Success)
+                    {
+                        VramEccStatus = "⚠ Test NVIDIA VRAM interrotto: applicazione baseline 0 MHz non verificata.";
+                        return;
+                    }
+
+                    var (baseFps, baseCoreClk, _) = await MeasureStepFpsAsync(6);
+                    if (baseFps < 12)
+                    {
+                        VramEccStatus = "⚠ Nessun carico 3D attivo rilevato (< 12 FPS driver): avvia prima un benchmark 3D o usa lo slider VRAM in GPU Lab + HypeBoost A/B.";
+                        return;
+                    }
+
+                    var analyzer = new VramAntiEccAnalyzer(0, false, backoffStepMHz: 100);
+                    analyzer.RecordBaseline(0, false, baseFps, baseCoreClk);
+                    int safeBestOff = 0;
+
+                    for (int tryOff = 100; tryOff <= ceilOff; tryOff += 100)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (!_nvidiaBridge.ApplyProfileLive(BuildNvTrial(tryOff)).Success) break;
+
+                        VramEccStatus = $"🧪 Test NVIDIA VRAM +{tryOff} MHz — misurazione FPS + Core Clock/Temp...";
+                        var (stepFps, stepCoreClk, stepHot) = await MeasureStepFpsAsync(6);
+                        if (stepFps < 12) break;
+
+                        var eval = analyzer.EvaluateStep(tryOff, false, stepFps, 0, 0, stepCoreClk, stepHot);
+                        VramEccStatus = eval.VerdictMessage;
+                        AppendLog($"[NVIDIA VRAM Tuner] {eval.VerdictMessage}");
+                        safeBestOff = eval.RecommendedSafeVramMHz;
+                        if (eval.ShouldStop) break;
+                    }
+
+                    var finalNvApply = _nvidiaBridge.ApplyProfileLive(BuildNvTrial(safeBestOff));
+                    if (finalNvApply.Success && finalNvApply.Status == HardwareApplyStatus.Verified)
+                    {
+                        NvidiaVramOffsetMHz = safeBestOff;
+                        committedNv = true;
+                        VramEccStatus = $"🏆 NVIDIA VRAM verificato: +{safeBestOff} MHz ({analyzer.BestFps:F1} FPS).";
+                    }
+                    else
+                    {
+                        VramEccStatus = $"⚠ Applicazione NVIDIA VRAM finale fallita/parziale ({finalNvApply.Message}) — ripristino offset originale +{origOff} MHz.";
+                    }
+                    LastSmuActionBanner = VramEccStatus;
+                    AppendLog($"[NVIDIA VRAM Tuner] {VramEccStatus}");
+                }
+                finally
+                {
+                    if (!committedNv)
+                    {
+                        var rbNv = _nvidiaBridge.ApplyProfileLive(origNv);
+                        if (!rbNv.Success)
+                        {
+                            VramEccStatus += $" [⚠ Ripristino NVIDIA VRAM originale fallito: {rbNv.Message}]";
+                            AppendLog($"[NVIDIA VRAM Tuner] ⚠ Ripristino profilo originale fallito: {rbNv.Message}");
+                        }
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            VramEccStatus = "Auto-Tuner VRAM Anti-ECC annullato dall'utente.";
+        }
+        catch (Exception ex)
+        {
+            VramEccStatus = $"Errore Auto-Tuner VRAM Anti-ECC: {ex.Message}";
+            AppendLog($"[VRAM Anti-ECC] {VramEccStatus}");
+        }
+        finally
+        {
+            IsVramEccTuning = false;
+        }
+    }
+
+    public void CancelVramAntiEccAutoTuner()
+    {
+        _vramEccCts?.Cancel();
+    }
+
     private void DisposeDramAndRadeonLabs()
     {
+        _vramEccCts?.Cancel();
+        _vramEccCts?.Dispose();
+        _vramSpilloverMonitor?.Dispose();
         _dramTestCts?.Cancel();
         _dramTestCts?.Dispose();
         _radeonTestCts?.Cancel();

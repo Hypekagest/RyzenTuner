@@ -113,12 +113,13 @@ public sealed class ProTelemetryAnalyzer
         // 2. Real SVI2 Vdroop (mV) + VRM Load-Line Impedance (mOhm) + LLC Classification
         // Real VRM Vdroop only occurs under meaningful sustained load! In PBO2+CO idle/light gaming,
         // (RequestedVID - SVI2_Vcore) includes Curve Optimizer offset & C-state power saving, NOT VRM droop.
+        var telCfg = ConfigCatalogService.AdvisorTelemetry.ProTelemetry;
         double vdroopMv = 0;
         bool hasVdroopSensor = false;
         string vdroopSource = "SVI2";
         bool underVrmLoad = activeMode == OperatingMode.ManualAllCoreOc
-            ? avgLoadPct >= 40.0
-            : (avgLoadPct >= 65.0 || (sensors.PackagePowerWatts.HasValue && sensors.PackagePowerWatts.Value >= 45.0) || (sensors.TdcAmps.HasValue && sensors.TdcAmps.Value >= 30.0));
+            ? avgLoadPct >= telCfg.VdroopManualMinLoadPct
+            : (avgLoadPct >= telCfg.VdroopPboMinLoadPct || (sensors.PackagePowerWatts.HasValue && sensors.PackagePowerWatts.Value >= telCfg.VdroopPboMinPowerW) || (sensors.TdcAmps.HasValue && sensors.TdcAmps.Value >= telCfg.VdroopPboMinTdcA));
 
         if (sensors.VcoreIsActual && sensors.VcoreVolts.HasValue && sensors.VcoreVolts.Value > 0.5)
         {
@@ -160,14 +161,14 @@ public sealed class ProTelemetryAnalyzer
         }
 
         string llcGrade = !hasVdroopSensor ? (smuLiveReady ? "Sensore SVI2 N/D" : "Richiede PawnIO")
-            : _peakVdroopMv <= 15.0 ? "LLC Aggressivo"
-            : _peakVdroopMv <= 45.0 ? "LLC Ottimale"
-            : _peakVdroopMv <= 80.0 ? "Moderato (Alza LLC)"
+            : _peakVdroopMv <= telCfg.VdroopAggressiveMv ? "LLC Aggressivo"
+            : _peakVdroopMv <= telCfg.VdroopOptimalMv ? "LLC Ottimale"
+            : _peakVdroopMv <= telCfg.VdroopModerateMv ? "Moderato (Alza LLC)"
             : "Vdroop Elevato";
 
         string vdroopColor = !hasVdroopSensor ? "#98A2B3"
-            : (!underVrmLoad || vdroopMv <= 45.0) ? "#43C481"
-            : vdroopMv <= 80.0 ? "#E5A93C"
+            : (!underVrmLoad || vdroopMv <= telCfg.VdroopOptimalMv) ? "#43C481"
+            : vdroopMv <= telCfg.VdroopModerateMv ? "#E5A93C"
             : "#E05D66";
 
         bool en = LocalizationService.IsEnglishGlobal;
@@ -192,8 +193,8 @@ public sealed class ProTelemetryAnalyzer
             activeEffectiveClockMHz.Value < activeCoreClockMHz.Value)
         {
             double delta = activeCoreClockMHz.Value - activeEffectiveClockMHz.Value;
-            // Small < 75 MHz delta is normal polling jitter between OS PDH and SMU effective clock
-            if (delta > 75.0)
+            // Small < jitter MHz delta is normal polling jitter between OS PDH and SMU effective clock
+            if (delta > telCfg.ClockStretchJitterMHz)
             {
                 stretchMHz = delta;
                 stretchPct = Math.Clamp((delta / activeCoreClockMHz.Value) * 100.0, 0.0, 50.0);
@@ -204,7 +205,7 @@ public sealed class ProTelemetryAnalyzer
                  avgLoadPct >= 85.0 && avgClockMHz > 500 && avgClockMHz < targetManualFreqMHz)
         {
             double delta = targetManualFreqMHz - avgClockMHz;
-            if (delta > 75.0)
+            if (delta > telCfg.ClockStretchJitterMHz)
             {
                 stretchMHz = delta;
                 stretchPct = Math.Clamp((delta / targetManualFreqMHz) * 100.0, 0.0, 50.0);
@@ -212,11 +213,11 @@ public sealed class ProTelemetryAnalyzer
             }
         }
 
-        string stretchColor = stretchPct <= 3.5 ? "#43C481"
-            : stretchPct <= 8.0 ? "#E5A93C"
+        string stretchColor = stretchPct <= telCfg.ClockStretchNormalPct ? "#43C481"
+            : stretchPct <= telCfg.ClockStretchWarningPct ? "#E5A93C"
             : "#E05D66";
-        string stretchLabel = stretchPct <= 3.5 ? (en ? "None (100% eff.)" : "Nessuno (100% eff.)")
-            : stretchPct <= 8.0 ? (en ? "Mild (near limit)" : "Lieve (vicino limite)")
+        string stretchLabel = stretchPct <= telCfg.ClockStretchNormalPct ? (en ? "None (100% eff.)" : "Nessuno (100% eff.)")
+            : stretchPct <= telCfg.ClockStretchWarningPct ? (en ? "Mild (near limit)" : "Lieve (vicino limite)")
             : (en ? "STRETCHING ACTIVE!" : "STRETCHING ATTIVO!");
         string stretchDisplay = $"{stretchPct:F1}%";
         string stretchSub = en
@@ -233,8 +234,8 @@ public sealed class ProTelemetryAnalyzer
         }
 
         string headroomColor = !headroomC.HasValue ? "#98A2B3"
-            : headroomC.Value >= 15.0 ? "#43C481"
-            : headroomC.Value >= 6.0 ? "#E5A93C"
+            : headroomC.Value >= telCfg.ThermalHeadroomGreenC ? "#43C481"
+            : headroomC.Value >= telCfg.ThermalHeadroomWarnC ? "#E5A93C"
             : "#E05D66";
         string headroomDisplay = headroomC.HasValue ? $"{headroomC.Value:+0.0;-0.0;0.0} °C" : "N/D";
         string vrmTempNote = sensors.VrmTempC.HasValue ? $" • VRM {sensors.VrmTempC.Value:F0}°C" : "";
@@ -256,32 +257,32 @@ public sealed class ProTelemetryAnalyzer
             ? $"PPT {pptPct:F0}% • TDC {tdcPct:F0}% • EDC {edcPct:F0}%"
             : (en ? "Load within limits" : "Carico entro i limiti");
 
-        if (headroomC.HasValue && headroomC.Value <= 3.0)
+        if (headroomC.HasValue && headroomC.Value <= telCfg.ThermalLimiterHeadroomC)
         {
             limiterLabel = "LIMITE TERMICO";
             limiterColor = "#E05D66";
         }
-        else if (underVrmLoad && avgLoadPct >= (activeMode == OperatingMode.ManualAllCoreOc ? 60.0 : 75.0) && vdroopMv > 85.0)
+        else if (underVrmLoad && avgLoadPct >= (activeMode == OperatingMode.ManualAllCoreOc ? 60.0 : 75.0) && vdroopMv > telCfg.VdroopCriticalMv)
         {
             limiterLabel = "VDROOP CRITICO";
             limiterColor = "#E05D66";
         }
-        else if (stretchPct > 8.0)
+        else if (stretchPct > telCfg.ClockStretchWarningPct)
         {
             limiterLabel = "CLOCK STRETCH";
             limiterColor = "#E5A93C";
         }
-        else if (edcPct >= 95.0)
+        else if (edcPct >= telCfg.PboLimiterPct)
         {
             limiterLabel = "LIMITE EDC";
             limiterColor = "#E5A93C";
         }
-        else if (tdcPct >= 95.0)
+        else if (tdcPct >= telCfg.PboLimiterPct)
         {
             limiterLabel = "LIMITE TDC";
             limiterColor = "#E5A93C";
         }
-        else if (pptPct >= 95.0)
+        else if (pptPct >= telCfg.PboLimiterPct)
         {
             limiterLabel = "LIMITE PPT";
             limiterColor = "#E5A93C";
@@ -296,8 +297,8 @@ public sealed class ProTelemetryAnalyzer
         bool isVsocDanger = false;
         string vsocGuardMsg = string.Empty;
         bool isAm5Platform = safety.Generation is RyzenGeneration.Zen4Raphael or RyzenGeneration.Zen5GraniteRidge;
-        double am5WarnLimit = safety.IsX3D ? 1.22 : 1.25;
-        double am4WarnLimit = 1.18;
+        double am5WarnLimit = safety.IsX3D ? telCfg.Am5X3dVsocWarnV : telCfg.Am5VsocWarnV;
+        double am4WarnLimit = telCfg.Am4VsocWarnV;
 
         if (sensors.VsocVolts.HasValue || sensors.FclkMHz.HasValue)
         {

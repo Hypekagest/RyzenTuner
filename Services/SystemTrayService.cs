@@ -75,7 +75,6 @@ public sealed class SystemTrayService : IDisposable
     private ContextMenu? _contextMenu;
 
     public event EventHandler? RestoreRequested;
-    public event EventHandler? ToggleHudRequested;
     public event EventHandler? SwitchPbo2Requested;
     public event EventHandler? SwitchHybridRequested;
     public event EventHandler? RevertStockRequested;
@@ -177,7 +176,6 @@ public sealed class SystemTrayService : IDisposable
         };
         AddItem(menu, "🖥  Apri RyzenTuner", () => RestoreRequested?.Invoke(this, EventArgs.Empty), isBold: true);
         menu.Items.Add(new Separator());
-        AddItem(menu, "📊  Mostra / Nascondi Micro-HUD (Ctrl+Alt+H)", () => ToggleHudRequested?.Invoke(this, EventArgs.Empty));
         AddItem(menu, "⚡  Modalità PBO2 + CO", () => SwitchPbo2Requested?.Invoke(this, EventArgs.Empty));
         AddItem(menu, "🔥  Attiva Hybrid OC", () => SwitchHybridRequested?.Invoke(this, EventArgs.Empty));
         AddItem(menu, "🛡  Ripristina Stock Sicuro (Ctrl+Alt+S)", () => RevertStockRequested?.Invoke(this, EventArgs.Empty));

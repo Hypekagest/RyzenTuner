@@ -77,11 +77,6 @@ public sealed partial class MainViewModel
 
         RefreshCompareReport();
         RefreshEzModeProperties();
-        RefreshFpsAdvisorSessionNow();
-        if (refreshLiveAudit && _fpsAdvisorAuditInitialized && !IsFpsAuditRunning)
-        {
-            _ = RunFpsSystemAuditAsync();
-        }
 
         OnPropertyChanged(nameof(CopyrightNotice));
         OnPropertyChanged(nameof(ActiveProfileDisplay));
@@ -99,8 +94,6 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(SafetyLimitsSummary));
         OnPropertyChanged(nameof(SmuStatusBadge));
         OnPropertyChanged(nameof(WheaSubText));
-        OnPropertyChanged(nameof(AdvisorGpuHeadroomText));
-        OnPropertyChanged(nameof(AdvisorLiveFpsText));
     }
 
     // --- NVIDIA GPU PROPERTIES ---
@@ -246,7 +239,7 @@ public sealed partial class MainViewModel
         private set { _isCompareMeasuring = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanMeasureCompare)); }
     }
 
-    public bool CanMeasureCompare => !IsCompareMeasuring && !IsBenchmarkRunning;
+    public bool CanMeasureCompare => !IsCompareMeasuring && !IsAnyExclusiveOperationRunning;
 
     private void InitializeNvidiaCompareAndLoc()
     {
@@ -338,7 +331,7 @@ public sealed partial class MainViewModel
     private void TickNvidiaTelemetry()
     {
         if (_nvidiaBridge == null || !IsNvidiaGpuDetected) return;
-        if (IsRadeonGpuView || IsFpsAdvisorView || IsEasyMode || GamingOverlayEnabled || _radeonTickCounter % 3 == 0)
+        if (IsRadeonGpuView || IsEasyMode || _radeonTickCounter % 3 == 0)
         {
             NvidiaTelemetry = _nvidiaBridge.ReadLiveTelemetry();
         }
@@ -567,8 +560,8 @@ public sealed partial class MainViewModel
                 CpuPowerW = Math.Round(_lastSensorsForEnthusiast?.PackagePowerWatts ?? 0, 1),
                 GpuTempC = Math.Round(gpu.EdgeTempC, 1),
                 GpuPowerW = Math.Round(gpu.BoardPowerWatts, 1),
-                AverageFps = _lastFrametimeSnapshot.IsLive ? _lastFrametimeSnapshot.AverageFps : (SessionSummary.HasData ? SessionSummary.AvgFps : 0),
-                OnePercentLowFps = _lastFrametimeSnapshot.IsLive ? _lastFrametimeSnapshot.OnePercentLowFps : (SessionSummary.HasData ? SessionSummary.AvgOnePercentLowFps : 0),
+                AverageFps = gpu.CurrentFps >= 5 ? gpu.CurrentFps : 0,
+                OnePercentLowFps = 0,
                 BenchSingleCore = bench.SingleCoreScore,
                 BenchMultiCore = bench.MultiCoreScore,
                 AverageCoOffset = Cores.Count > 0 ? Math.Round(Cores.Average(c => c.CurveOptimizerOffset), 1) : 0

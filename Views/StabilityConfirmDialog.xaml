@@ -1,0 +1,55 @@
+<Window x:Class="RyzenTuner.Views.StabilityConfirmDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Conferma Stabilità Hardware — Dead-Man Switch"
+        Width="520"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        WindowStyle="None"
+        AllowsTransparency="False"
+        Topmost="True"
+        Background="#16181D"
+        Foreground="#E4E7EC">
+    <Border Background="#16181D" BorderBrush="#E87635" BorderThickness="1.5" CornerRadius="8" Padding="20">
+        <StackPanel>
+            <DockPanel Margin="0,0,0,10">
+                <Border Background="#2D1B12" BorderBrush="#E87635" BorderThickness="1" CornerRadius="5" Padding="8,3" Margin="0,0,10,0">
+                    <TextBlock Text="🛡 DEAD-MAN SWITCH" FontSize="10.5" FontWeight="SemiBold" Foreground="#E87635" />
+                </Border>
+                <TextBlock x:Name="TitleText" Text="Conferma Stabilità Hardware" FontSize="15.5" FontWeight="SemiBold" Foreground="#E4E7EC" VerticalAlignment="Center" />
+            </DockPanel>
+
+            <TextBlock x:Name="SubtitleText"
+                       Text="Le modifiche hardware sono state applicate. Se lo schermo resta stabile e il sistema risponde normalmente, conferma entro il conto alla rovescia; in caso contrario verrà eseguito automaticamente il ripristino sicuro."
+                       TextWrapping="Wrap"
+                       FontSize="12"
+                       LineHeight="18"
+                       Foreground="#98A2B3"
+                       Margin="0,0,0,12" />
+
+            <Border Background="#11141B" BorderBrush="#2E3340" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="MODIFICHE APPLICATE:" FontSize="10" FontWeight="SemiBold" Foreground="#56C2D6" Margin="0,0,0,3" />
+                    <TextBlock x:Name="DiffSummaryText" Text="-" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="#E4E7EC" />
+                </StackPanel>
+            </Border>
+
+            <DockPanel Margin="0,0,0,6">
+                <TextBlock x:Name="CountdownLabel" Text="Ripristino automatico tra 15 s..." FontSize="12.5" FontWeight="SemiBold" Foreground="#E5A93C" />
+                <TextBlock x:Name="SecondsBadge" Text="15s" FontSize="14" FontWeight="Bold" Foreground="#E87635" HorizontalAlignment="Right" />
+            </DockPanel>
+            <ProgressBar x:Name="CountdownBar" Minimum="0" Maximum="15" Value="15" Height="7" Background="#252933" Foreground="#E87635" BorderThickness="0" Margin="0,0,0,16" />
+
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="10" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Button Grid.Column="0" Content="↺ Ripristina Subito" Style="{StaticResource SecondaryButton}" Click="RevertNow_Click" Padding="12,9" />
+                <Button Grid.Column="2" Content="✓ Conferma e Mantieni" Style="{StaticResource PrimaryButton}" Click="ConfirmKeep_Click" Padding="12,9" IsDefault="True" />
+            </Grid>
+        </StackPanel>
+    </Border>
+</Window>

@@ -6,8 +6,8 @@ namespace RyzenTuner.Services;
 
 /// <summary>
 /// Global Win32 Hotkey manager (RegisterHotKey / UnregisterHotKey):
-/// - Ctrl + Alt + H: Toggle Gaming Micro-HUD Overlay (even while in-game!)
 /// - Ctrl + Alt + S: Emergency Safe Stock Revert
+/// (Ctrl + Alt + H is intentionally reserved for companion HypeBoost Micro-HUD!)
 /// </summary>
 public sealed class GlobalHotkeyService : IDisposable
 {
@@ -15,10 +15,8 @@ public sealed class GlobalHotkeyService : IDisposable
     private const uint ModAlt = 0x0001;
     private const uint ModControl = 0x0002;
     private const uint ModNoRepeat = 0x4000;
-    private const uint VkH = 0x48;
     private const uint VkS = 0x53;
 
-    public const int HotkeyIdToggleHud = 0x7101;
     public const int HotkeyIdEmergencyStock = 0x7102;
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -29,12 +27,10 @@ public sealed class GlobalHotkeyService : IDisposable
 
     private HwndSource? _hwndSource;
     private IntPtr _hwnd;
-    private bool _registeredHud;
     private bool _registeredStock;
 
-    public event EventHandler? ToggleHudPressed;
     public event EventHandler? EmergencyStockPressed;
-    public bool IsHudHotkeyActive => _registeredHud;
+    public bool IsEmergencyHotkeyActive => _registeredStock;
 
     public void Attach(Window window, bool enableHotkeys)
     {
@@ -48,7 +44,6 @@ public sealed class GlobalHotkeyService : IDisposable
         _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
 
-        _registeredHud = RegisterHotKey(_hwnd, HotkeyIdToggleHud, ModControl | ModAlt | ModNoRepeat, VkH);
         _registeredStock = RegisterHotKey(_hwnd, HotkeyIdEmergencyStock, ModControl | ModAlt | ModNoRepeat, VkS);
     }
 
@@ -56,7 +51,6 @@ public sealed class GlobalHotkeyService : IDisposable
     {
         if (_hwnd != IntPtr.Zero)
         {
-            if (_registeredHud) { try { UnregisterHotKey(_hwnd, HotkeyIdToggleHud); } catch { } _registeredHud = false; }
             if (_registeredStock) { try { UnregisterHotKey(_hwnd, HotkeyIdEmergencyStock); } catch { } _registeredStock = false; }
         }
         if (_hwndSource != null)
@@ -72,12 +66,7 @@ public sealed class GlobalHotkeyService : IDisposable
         if (msg == WmHotKey)
         {
             int id = unchecked((int)wParam.ToInt64());
-            if (id == HotkeyIdToggleHud)
-            {
-                ToggleHudPressed?.Invoke(this, EventArgs.Empty);
-                handled = true;
-            }
-            else if (id == HotkeyIdEmergencyStock)
+            if (id == HotkeyIdEmergencyStock)
             {
                 EmergencyStockPressed?.Invoke(this, EventArgs.Empty);
                 handled = true;

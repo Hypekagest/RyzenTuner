@@ -66,12 +66,13 @@ public sealed class ClockStretchingIpcDetector
     /// Runs a deterministic AVX2/FMA + Integer single-core micro-benchmark pinned to the given logical thread
     /// (median of 3 bursts to cancel OS jitter) to trigger real current draw and expose Clock Stretching.
     /// </summary>
-    public double MeasureCoreIpcThroughput(int logicalThreadIndex, int durationMs = 240)
+    public double MeasureCoreIpcThroughput(int logicalThreadIndex, int durationMs = 240, CancellationToken ct = default)
     {
         int burstMs = Math.Clamp(durationMs / 3, 55, 160);
         var samples = new List<double>(3);
         for (int b = 0; b < 3; b++)
         {
+            if (ct.IsCancellationRequested) return 0;
             double s = RunSingleAvx2CoreBurst(logicalThreadIndex, burstMs);
             if (s > 0) samples.Add(s);
         }
@@ -79,6 +80,12 @@ public sealed class ClockStretchingIpcDetector
         samples.Sort();
         return Math.Round(samples[samples.Count / 2], 0);
     }
+
+    /// <summary>
+    /// P1-06: Non-blocking async wrapper so WPF UI Dispatcher never freezes during IPC measurement.
+    /// </summary>
+    public Task<double> MeasureCoreIpcThroughputAsync(int logicalThreadIndex, int durationMs = 240, CancellationToken ct = default)
+        => Task.Run(() => MeasureCoreIpcThroughput(logicalThreadIndex, durationMs, ct), ct);
 
     private static double RunSingleAvx2CoreBurst(int logicalThreadIndex, int durationMs)
     {

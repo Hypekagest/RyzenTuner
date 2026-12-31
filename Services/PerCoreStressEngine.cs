@@ -173,6 +173,7 @@ public sealed class PerCoreStressEngine
     {
         using var coreCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         int mismatchFlag = 0;
+        int affinityFailedFlag = 0;
         long totalIterations = 0;
         var workerTasks = new List<Task>();
 
@@ -187,6 +188,16 @@ public sealed class PerCoreStressEngine
                 {
                     UIntPtr mask = new UIntPtr(1UL << targetLogical);
                     prevMask = SetThreadAffinityMask(threadHandle, mask);
+                    if (prevMask == UIntPtr.Zero)
+                    {
+                        Interlocked.Exchange(ref affinityFailedFlag, 1);
+                        return;
+                    }
+                }
+                else
+                {
+                    Interlocked.Exchange(ref affinityFailedFlag, 1);
+                    return;
                 }
 
                 try
@@ -249,19 +260,28 @@ public sealed class PerCoreStressEngine
         }
 
         sw.Stop();
+        string? workerFault = PerCoreOcAutoTuner.ExtractNonCancellationWorkerError(workerTasks);
+        bool affinityFailed = Volatile.Read(ref affinityFailedFlag) != 0;
         bool computationMismatch = Volatile.Read(ref mismatchFlag) != 0;
-        bool passed = !computationMismatch && detectedWhea.Count == 0 && !cancellationToken.IsCancellationRequested;
-        string message = passed
+        bool completedEnough = totalIterations > 0 && sw.ElapsedMilliseconds >= (long)(durationMs * 0.70);
+        var verdict = EvaluateCoreExecutionOutcome(
+            cancellationToken.IsCancellationRequested,
+            affinityFailed,
+            computationMismatch,
+            detectedWhea.Count,
+            workerFault,
+            completedEnough,
+            prematureExternalExit: false);
+
+        string message = verdict.Passed
             ? $"Superato ({totalIterations:N0} cicli, 0 errori WHEA)"
-            : (detectedWhea.Count > 0
-                ? $"Fallito: {detectedWhea.Count} eventi WHEA rilevati"
-                : "Fallito: errore aritmetico/cache (checksum mismatch)");
+            : verdict.Message;
 
         return new CoreTestResult
         {
             PhysicalCoreIndex = core.CoreIndex,
-            Passed = passed,
-            ComputationMismatch = computationMismatch,
+            Passed = verdict.Passed,
+            ComputationMismatch = computationMismatch || workerFault != null,
             DetectedWheaEvents = detectedWhea,
             Duration = sw.Elapsed,
             IterationsCompleted = totalIterations,
@@ -342,19 +362,26 @@ public sealed class PerCoreStressEngine
         proc.Start();
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
+        bool affinityAssigned = false;
         try
         {
             proc.ProcessorAffinity = new IntPtr(unchecked((long)maskValue));
+            affinityAssigned = true;
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore affinity assignment issues on restricted processes
+            errorDetail = $"Affinità core non applicabile: {ex.Message}";
         }
 
         int durationMs = Math.Max(1000, options.SecondsPerCore * 1000);
+        bool prematureExit = false;
         try
         {
-            while (sw.ElapsedMilliseconds < durationMs && !proc.HasExited && !cancellationToken.IsCancellationRequested)
+            if (!affinityAssigned)
+            {
+                Interlocked.Exchange(ref externalErrorFlag, 1);
+            }
+            while (affinityAssigned && sw.ElapsedMilliseconds < durationMs && !proc.HasExited && !cancellationToken.IsCancellationRequested)
             {
                 await Task.Delay(500, cancellationToken);
                 double pct = Math.Min(100.0, (sw.ElapsedMilliseconds / (double)durationMs) * 100.0);
@@ -386,6 +413,12 @@ public sealed class PerCoreStressEngine
                 Interlocked.Exchange(ref externalErrorFlag, 1);
                 errorDetail = $"ExitCode={proc.ExitCode}";
             }
+            else if (proc.HasExited && !cancellationToken.IsCancellationRequested && sw.ElapsedMilliseconds < (long)(durationMs * 0.70))
+            {
+                // P1-02 (T11): Process exiting early with code 0 is INCOMPLETE, never Passed!
+                prematureExit = true;
+                errorDetail = $"Terminato prematuramente dopo {sw.Elapsed.TotalSeconds:F1}s/{options.SecondsPerCore}s (ExitCode={proc.ExitCode})";
+            }
         }
         finally
         {
@@ -398,22 +431,50 @@ public sealed class PerCoreStressEngine
 
         sw.Stop();
         bool processError = Volatile.Read(ref externalErrorFlag) != 0;
-        bool passed = !processError && detectedWhea.Count == 0 && !cancellationToken.IsCancellationRequested;
-        string message = passed
+        var extVerdict = EvaluateCoreExecutionOutcome(
+            cancellationToken.IsCancellationRequested,
+            !affinityAssigned,
+            processError,
+            detectedWhea.Count,
+            null,
+            completedEnough: !prematureExit,
+            prematureExternalExit: prematureExit);
+
+        string message = extVerdict.Passed
             ? $"Tool esterno superato ({sw.Elapsed.TotalSeconds:F0}s, 0 errori WHEA)"
-            : (detectedWhea.Count > 0
-                ? $"Fallito: {detectedWhea.Count} eventi WHEA rilevati"
-                : $"Fallito: errore tool esterno ({errorDetail})");
+            : (string.IsNullOrWhiteSpace(errorDetail) ? extVerdict.Message : $"{extVerdict.Message} ({errorDetail})");
 
         return new CoreTestResult
         {
             PhysicalCoreIndex = core.CoreIndex,
-            Passed = passed,
+            Passed = extVerdict.Passed,
             ComputationMismatch = processError,
             DetectedWheaEvents = detectedWhea,
             Duration = sw.Elapsed,
             Message = message
         };
+    }
+
+    /// <summary>
+    /// P1-02 Deterministic outcome classifier (unit-testable for T10 affinity failure &amp; T11 premature exit).
+    /// Clearly separates Passed, Failed, Incomplete and Cancelled!
+    /// </summary>
+    public static (bool Passed, string Status, string Message) EvaluateCoreExecutionOutcome(
+        bool cancelled,
+        bool affinityFailed,
+        bool computationMismatch,
+        int wheaCount,
+        string? workerFault,
+        bool completedEnough,
+        bool prematureExternalExit)
+    {
+        if (cancelled) return (false, "Cancelled", "Annullato dall'utente");
+        if (affinityFailed) return (false, "Incomplete", "Inconcludente: impossibile fissare l'affinità sul core richiesto");
+        if (wheaCount > 0) return (false, "Failed", $"Fallito: {wheaCount} eventi WHEA rilevati");
+        if (!string.IsNullOrWhiteSpace(workerFault)) return (false, "Failed", $"Fallito: eccezione worker ({workerFault})");
+        if (computationMismatch) return (false, "Failed", "Fallito: errore aritmetico/cache (checksum mismatch)");
+        if (prematureExternalExit || !completedEnough) return (false, "Incomplete", "Incompleto: stress test terminato prematuramente o 0 iterazioni completate");
+        return (true, "Passed", "Superato");
     }
 
     public static (long Iterations, bool VerificationPassed) ExecuteWorkload(

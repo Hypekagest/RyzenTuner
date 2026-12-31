@@ -1,4 +1,5 @@
 using RyzenTuner.Models;
+using RyzenTuner.Services;
 
 namespace RyzenTuner.ViewModels;
 
@@ -26,7 +27,6 @@ public sealed partial class MainViewModel
                 OnPropertyChanged(nameof(UiModeSwitchLabel));
                 OnPropertyChanged(nameof(UiModeBadgeText));
                 UiModeChanged?.Invoke(this, value);
-                if (value) EnsureFpsAdvisorAuditLoaded();
                 AppendLog($"[UI] Modalità interfaccia cambiata in {(value ? "EZ Mode (Semplificata)" : "Advanced Mode (Completa)")}.");
             }
         }
@@ -95,41 +95,13 @@ public sealed partial class MainViewModel
         ? "#E05D66"
         : (RecentWheaCount == 0 ? "#43C481" : "#E5A93C");
 
-    public string EzAdvisorQuickTitle
-    {
-        get
-        {
-            if (SystemAuditItems.Count == 0) return Loc.IsEnglish ? "Scan ready" : "Scansione pronta";
-            int issues = SystemAuditItems.Count(i => i.Severity is AuditSeverity.Critical or AuditSeverity.Warning);
-            return issues == 0
-                ? (Loc.IsEnglish ? "System Optimal ✔" : "Sistema Ottimale ✔")
-                : (Loc.IsEnglish ? $"{issues} FPS bottlenecks found" : $"{issues} freni FPS trovati");
-        }
-    }
+    public string EzAdvisorQuickTitle => $"{SiliconScore}/100 • {SiliconTierLabel}";
 
-    public string EzAdvisorQuickSub
-    {
-        get
-        {
-            if (SystemAuditItems.Count == 0) return Loc.IsEnglish ? "Checks SAM/ReBAR, RAM 1:1, VBS & GPU" : "Controlla SAM/ReBAR, RAM 1:1, VBS e GPU";
-            var first = SystemAuditItems.FirstOrDefault(i => i.Severity is AuditSeverity.Critical or AuditSeverity.Warning);
-            return first != null
-                ? (Loc.IsEnglish ? $"Priority: {first.Title} ({first.EstimatedGainBadge})" : $"Priorità: {first.Title} ({first.EstimatedGainBadge})")
-                : (Loc.IsEnglish ? "SAM/ReBAR, RAM, Windows & GPU are already aligned!" : "SAM/ReBAR, RAM, Windows e GPU risultano già allineati!");
-        }
-    }
+    public string EzAdvisorQuickSub => Loc.IsEnglish
+        ? $"DRAM {MemoryTimings.SyncRatioLabel} • Pure Silicon Tuning (FPS/HUD/OS in HypeBoost)"
+        : $"DRAM {MemoryTimings.SyncRatioLabel} • Tuning Silicio Puro (FPS/HUD/OS in HypeBoost)";
 
-    public string EzAdvisorQuickColorHex
-    {
-        get
-        {
-            if (SystemAuditItems.Count == 0) return "#56C2D6";
-            int crit = SystemAuditItems.Count(i => i.Severity == AuditSeverity.Critical);
-            if (crit > 0) return "#E05D66";
-            int warn = SystemAuditItems.Count(i => i.Severity == AuditSeverity.Warning);
-            return warn > 0 ? "#E5A93C" : "#43C481";
-        }
-    }
+    public string EzAdvisorQuickColorHex => SiliconScore >= 75 ? "#43C481" : (SiliconScore >= 50 ? "#56C2D6" : "#E5A93C");
 
     public void ToggleUiMode()
     {
@@ -220,26 +192,59 @@ public sealed partial class MainViewModel
         EzStatusBanner = "Controllo diretto GPU disponibile per AMD Radeon RX 6000–9000 e NVIDIA GeForce GTX 1000–RTX 5000.";
     }
 
+    /// <summary>
+    /// N05 &amp; P0-07: Aggregates per-device reset results honestly — NEVER declares global CPU+GPU success
+    /// from CPU alone when any supported GPU reset failed, returned Partial/Unsupported/Unknown, or was not verified.
+    /// </summary>
+    public static (bool AllDevicesVerified, string Summary) BuildCompositeStockResetSummary(
+        SmuApplyResult cpuRes,
+        SmuApplyResult? radeonRes,
+        SmuApplyResult? nvidiaRes)
+    {
+        var lines = new List<string>();
+        bool cpuOk = cpuRes.IsFullyVerified;
+        lines.Add($"CPU: {(cpuOk ? "✓ Verificato" : $"⚠ {cpuRes.Status}")}");
+
+        bool allOk = cpuOk;
+        if (radeonRes != null)
+        {
+            bool radOk = radeonRes.IsFullyVerified || (radeonRes.Success && !radeonRes.SimulatedOnly && radeonRes.Status == HardwareApplyStatus.Verified);
+            lines.Add($"Radeon: {(radOk ? "✓ Verificato" : $"⚠ {radeonRes.Status}")}");
+            if (!radOk) allOk = false;
+        }
+        if (nvidiaRes != null)
+        {
+            bool nvOk = nvidiaRes.IsFullyVerified || (nvidiaRes.Success && !nvidiaRes.SimulatedOnly && nvidiaRes.Status == HardwareApplyStatus.Verified);
+            lines.Add($"NVIDIA: {(nvOk ? "✓ Verificato" : $"⚠ {nvidiaRes.Status}")}");
+            if (!nvOk) allOk = false;
+        }
+
+        bool hasAnyGpu = radeonRes != null || nvidiaRes != null;
+        string scopeLabel = hasAnyGpu ? "CPU + GPU" : "CPU";
+        string joined = string.Join(" | ", lines);
+        string summary = allOk
+            ? $"↩ Ripristino Stock verificato ({scopeLabel}): {joined}."
+            : $"⚠ Ripristino Stock NON completamente verificato ({joined}).";
+        return (allOk, summary);
+    }
+
     public void RestoreEverythingToStockFromEz()
     {
-        HybridOcEnabled = false;
-        RevertToSafeStock();
-        if (IsRadeonGpuSupported)
-        {
-            ResetRadeonToStockLive();
-        }
-        if (IsNvidiaGpuDetected)
-        {
-            ResetNvidiaToStockLive();
-        }
-        EzStatusBanner = "↩ Tutto ripristinato ai valori Stock sicuri di fabbrica (CPU + GPU).";
+        var cpuRes = RevertToSafeStock();
+        SmuApplyResult? radeonRes = IsRadeonGpuSupported ? ResetRadeonToStockLive() : null;
+        SmuApplyResult? nvidiaRes = IsNvidiaGpuDetected ? ResetNvidiaToStockLive() : null;
+
+        var (_, summary) = BuildCompositeStockResetSummary(cpuRes, radeonRes, nvidiaRes);
+        EzStatusBanner = summary;
+        LastSmuActionBanner = summary;
+        AppendLog($"[EZ Mode Reset] {summary}");
         RefreshEzModeProperties();
     }
 
-    public void OpenAdvisorFromEz()
+    public void OpenGpuLabFromEz()
     {
         IsEasyMode = false;
-        ActiveNavIndex = 13;
+        ActiveNavIndex = 11;
     }
 
     private void RefreshEzModeProperties()

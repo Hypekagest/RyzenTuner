@@ -26,7 +26,7 @@ public sealed class AnonymousFleetSubmission
     public int WheaCount { get; set; }
     public int BenchmarkSc { get; set; }
     public int BenchmarkMc { get; set; }
-    public string AppVersion { get; set; } = "5.1.45";
+    public string AppVersion { get; set; } = AutoUpdateService.GetCurrentAppVersion();
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -288,6 +288,26 @@ public sealed class CloudFleetService
         }
     }
 
+    public static bool IsServerIgnoredResponse(string? responseBody)
+    {
+        if (string.IsNullOrWhiteSpace(responseBody)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(responseBody);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (doc.RootElement.TryGetProperty("ignored", out var ign) && ign.ValueKind == JsonValueKind.True)
+                return true;
+            if (doc.RootElement.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String &&
+                string.Equals(st.GetString(), "ignored", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        catch
+        {
+            return responseBody.Contains("\"ignored\"", StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
+    }
+
     public async Task<(bool Success, string Message)> UploadAnonymousSessionAsync(
         AnonymousFleetSubmission payload,
         string? collectorUrl,
@@ -303,8 +323,15 @@ public sealed class CloudFleetService
             {
                 using var content = new StringContent(json, Encoding.UTF8, "application/json");
                 using var resp = await Http.PostAsync(uri, content);
+                string respBody = string.Empty;
+                try { respBody = await resp.Content.ReadAsStringAsync(); } catch { }
                 if (resp.IsSuccessStatusCode)
                 {
+                    // P2-03: Distinguish accepted vs ignored responses (e.g. Cloudflare Worker returning {"status":"ignored"})!
+                    if (IsServerIgnoredResponse(respBody))
+                    {
+                        return (false, "Telemetria ricevuta ma ignorata dal server Cloud Fleet (non contabilizzata come campione stabile).");
+                    }
                     return (true, "Telemetria anonima sincronizzata con RyzenPilot Cloud Fleet.");
                 }
                 return (false, $"Servizio Cloud Fleet temporaneamente occupato (HTTP {(int)resp.StatusCode}).");

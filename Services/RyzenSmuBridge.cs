@@ -23,14 +23,30 @@ public sealed class LiveHardwareSensors
     public double? VrmTempC { get; init; }
     public bool VcoreIsActual { get; init; } = true;
     public bool IsCachedFallback { get; init; }
+    public DateTime SampledAtUtc { get; init; } = DateTime.UtcNow;
+    public TelemetryQuality Quality { get; init; } = TelemetryQuality.Unavailable;
     public string SourceLabel { get; init; } = "Native Windows";
+}
+
+public sealed class ParameterApplyOutcome
+{
+    public string Name { get; init; } = string.Empty;
+    public string Requested { get; init; } = string.Empty;
+    public string Normalized { get; init; } = string.Empty;
+    public bool Accepted { get; init; }
+    public string? Readback { get; init; }
+    public HardwareApplyStatus Status { get; init; } = HardwareApplyStatus.Unknown;
+    public string Reason { get; init; } = string.Empty;
 }
 
 public sealed class SmuApplyResult
 {
     public bool Success { get; init; }
     public bool SimulatedOnly { get; init; }
+    public HardwareApplyStatus Status { get; init; } = HardwareApplyStatus.Unknown;
     public string Message { get; init; } = string.Empty;
+    public IReadOnlyList<ParameterApplyOutcome> ParameterOutcomes { get; init; } = Array.Empty<ParameterApplyOutcome>();
+    public bool IsFullyVerified => Success && !SimulatedOnly && Status == HardwareApplyStatus.Verified;
 }
 
 /// <summary>
@@ -38,22 +54,38 @@ public sealed class SmuApplyResult
 /// Spawns the lightweight .NET Framework 4.8 helper (RyzenTuner.SmuHost.exe) so legacy
 /// ZenStates-Core.dll runs natively under net48 (resolving the .NET 10 Mutex ctor mismatch)
 /// with LoadInpOutDriver=false (100% PawnIO), while enforcing RyzenSafetyEnvelope clamps
-/// in-process before EVERY command.
+/// and HardwareOperationCoordinator epoch fencing in-process before EVERY write command.
 /// </summary>
 public sealed class RyzenSmuBridge : IDisposable
 {
     private readonly CpuTopologyInfo _topology;
     private readonly object _ipcLock = new();
+    private readonly AsyncLocal<long?> _ambientWriteEpoch = new();
     private Process? _hostProcess;
+    private Func<string, bool, string?>? _simulatedTransport;
+    private readonly List<(long Epoch, string Command)> _recordedSimulatedCommands = new();
     private string _lastInitDiagnostic = string.Empty;
     private LiveHardwareSensors? _lastGoodSensors;
     private int _consecutiveSensorMisses;
     private bool _pipeDesynced;
     private DateTime _lastAutoRestartUtc = DateTime.MinValue;
 
+    /// <summary>
+    /// Attached HardwareOperationCoordinator used to fence every SMU write by OperationEpoch (P0-03).
+    /// </summary>
+    public HardwareOperationCoordinator? Coordinator { get; set; }
+
     public int TotalSensorTimeouts { get; private set; }
     public int TotalPipeRecoveries { get; private set; }
     public string LastIpcDiagnostic { get; private set; } = string.Empty;
+    public int? SmuHostProcessId
+    {
+        get
+        {
+            try { return (_hostProcess != null && !_hostProcess.HasExited) ? _hostProcess.Id : null; }
+            catch { return null; }
+        }
+    }
     public string LastCommandSent { get; private set; } = string.Empty;
     public event Action<string, string>? DiagnosticLogged;
 
@@ -64,12 +96,65 @@ public sealed class RyzenSmuBridge : IDisposable
     public bool LiveSmuWriteReady { get; private set; }
     public string StatusSummary { get; private set; } = string.Empty;
 
-    public RyzenSmuBridge(CpuTopologyInfo topology)
+    public IReadOnlyList<(long Epoch, string Command)> RecordedSimulatedCommands
+    {
+        get { lock (_ipcLock) return _recordedSimulatedCommands.ToArray(); }
+    }
+
+    /// <summary>
+    /// Attaches a deterministic simulated command transport for automated behavioral tests (T01–T25)
+    /// without invoking SmuHost.exe or touching live hardware. Still enforces ALL SafetyEnvelope clamps
+    /// and HardwareOperationCoordinator epoch fencing!
+    /// </summary>
+    public void EnableSimulatedTestBackend(Func<string, bool, string?> transport, bool liveReady = true)
+    {
+        lock (_ipcLock)
+        {
+            DisposeHostProcessLocked();
+            _simulatedTransport = transport;
+            _recordedSimulatedCommands.Clear();
+            _pipeDesynced = false;
+            ZenStatesCoreLoaded = liveReady;
+            LiveSmuWriteReady = liveReady && _topology.Generation != RyzenGeneration.Unknown;
+            StatusSummary = liveReady
+                ? $"SMU SIMULATO TEST ({_topology.SafetyEnvelope.Codename})"
+                : "SMU OFFLINE TEST";
+        }
+    }
+
+    public void ClearRecordedSimulatedCommands()
+    {
+        lock (_ipcLock) _recordedSimulatedCommands.Clear();
+    }
+
+    /// <summary>
+    /// Binds an OperationEpoch to the current async execution flow so every SMU write (including finally restores)
+    /// is automatically fenced against Emergency Reset / Cancellation (P0-03).
+    /// </summary>
+    public IDisposable EnterOperationWriteScope(long operationEpoch)
+    {
+        long? prev = _ambientWriteEpoch.Value;
+        _ambientWriteEpoch.Value = operationEpoch;
+        return new EpochScopeGuard(() => _ambientWriteEpoch.Value = prev);
+    }
+
+    private sealed class EpochScopeGuard : IDisposable
+    {
+        private readonly Action _restore;
+        private int _done;
+        public EpochScopeGuard(Action restore) => _restore = restore;
+        public void Dispose() { if (Interlocked.Exchange(ref _done, 1) == 0) _restore(); }
+    }
+
+    public RyzenSmuBridge(CpuTopologyInfo topology, bool skipAutoInitialize = false)
     {
         _topology = topology;
         ModulesDirectory = Path.Combine(AppContext.BaseDirectory, "Modules");
         try { Directory.CreateDirectory(ModulesDirectory); } catch { }
-        Initialize();
+        if (!skipAutoInitialize)
+        {
+            Initialize();
+        }
     }
 
     public void Initialize()
@@ -130,7 +215,7 @@ public sealed class RyzenSmuBridge : IDisposable
             bool needsRecovery = false;
             lock (_ipcLock)
             {
-                if (_pipeDesynced || _hostProcess == null || _hostProcess.HasExited)
+                if (_simulatedTransport == null && (_pipeDesynced || _hostProcess == null || _hostProcess.HasExited))
                 {
                     if ((DateTime.UtcNow - _lastAutoRestartUtc).TotalSeconds >= 10.0)
                     {
@@ -214,9 +299,10 @@ public sealed class RyzenSmuBridge : IDisposable
         // Hold the last valid sample for up to 5 transient ticks to eliminate UI flapping!
         if (_lastGoodSensors != null && _consecutiveSensorMisses <= 5)
         {
+            // P1-07: Cached fallback MUST NEVER pretend IsLiveSmuData = true (prevents stale telemetry driving OC decisions!)
             return new LiveHardwareSensors
             {
-                IsLiveSmuData = true,
+                IsLiveSmuData = false,
                 TctlTempC = _lastGoodSensors.TctlTempC,
                 VcoreVolts = _lastGoodSensors.VcoreVolts,
                 RequestedVidVolts = _lastGoodSensors.RequestedVidVolts,
@@ -230,6 +316,8 @@ public sealed class RyzenSmuBridge : IDisposable
                 VrmTempC = _lastGoodSensors.VrmTempC,
                 VcoreIsActual = _lastGoodSensors.VcoreIsActual,
                 IsCachedFallback = true,
+                SampledAtUtc = _lastGoodSensors.SampledAtUtc,
+                Quality = TelemetryQuality.Cached,
                 SourceLabel = "SMU Live (cache)"
             };
         }
@@ -237,6 +325,7 @@ public sealed class RyzenSmuBridge : IDisposable
         return new LiveHardwareSensors
         {
             IsLiveSmuData = false,
+            Quality = TelemetryQuality.Stale,
             SourceLabel = "SMU in recupero"
         };
     }
@@ -266,6 +355,8 @@ public sealed class RyzenSmuBridge : IDisposable
     /// <summary>
     /// Safely applies full PBO2 override (DisableOcMode + PPT/TDC/EDC + Tctl Thermal Limit + PBO Scalar + optional FMax)
     /// clamped strictly within RyzenSafetyEnvelope, overriding prior BIOS or Ryzen Master runtime limits.
+    /// P1-10: Separates relative BoostOverrideOffsetMHz (-200..+200 MHz) from absolute targetFmaxMHz so offset requests
+    /// are explicitly tracked (and reported Unsupported when SMU does not expose relative FMax offset directly).
     /// </summary>
     public SmuApplyResult ApplyPboLimits(
         int pptW,
@@ -273,7 +364,8 @@ public sealed class RyzenSmuBridge : IDisposable
         int edcA,
         int thermalLimitC = 0,
         int pboScalar = 1,
-        int targetFmaxMHz = 0)
+        int targetFmaxMHz = 0,
+        int boostOverrideOffsetMHz = 0)
     {
         var env = _topology.SafetyEnvelope;
         int safePpt = env.ClampPpt(pptW);
@@ -282,20 +374,32 @@ public sealed class RyzenSmuBridge : IDisposable
         int safeThm = thermalLimitC > 0 ? Math.Clamp(thermalLimitC, 60, env.HardMaxThermalC) : 0;
         int safeScalar = Math.Clamp(pboScalar, 1, 10);
         int safeFmax = targetFmaxMHz > 0 ? Math.Clamp(targetFmaxMHz, env.MinManualFreqMHz, env.HardMaxManualFreqMHz + 200) : 0;
+        int safeBoostOffset = Math.Clamp(boostOverrideOffsetMHz, -200, 200);
 
         if (!LiveSmuWriteReady)
         {
             return new SmuApplyResult
             {
-                Success = true,
+                Success = false,
                 SimulatedOnly = true,
-                Message = $"Profilo PBO2 validato (PPT {safePpt}W, TDC {safeTdc}A, EDC {safeEdc}A{(safeThm > 0 ? $", THM {safeThm}°C" : "")}). {StatusSummary}"
+                Status = HardwareApplyStatus.Simulated,
+                Message = $"[SIMULATO — NON APPLICATO HW] Profilo PBO2 validato (PPT {safePpt}W, TDC {safeTdc}A, EDC {safeEdc}A{(safeThm > 0 ? $", THM {safeThm}°C" : "")}{(safeBoostOffset != 0 ? $", BoostOffset {safeBoostOffset:+#;-#;0}MHz" : "")}). {StatusSummary}"
             };
         }
 
         string cmd = $"PBO|{safePpt}|{safeTdc}|{safeEdc}|{safeThm}|{safeScalar}|{safeFmax}";
-        string? resp = SendCommand(cmd, isWriteOrCritical: true);
+        string? resp = SendWriteCommand(cmd);
         DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} => {resp ?? "null"}");
+        if (IsEpochCancelledResponse(resp))
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = false,
+                Status = HardwareApplyStatus.Cancelled,
+                Message = "Scrittura PBO2 bloccata: sessione annullata o reset di emergenza in corso."
+            };
+        }
         if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
         {
             string[] parts = resp.Split('|');
@@ -307,10 +411,32 @@ public sealed class RyzenSmuBridge : IDisposable
             bool okFmax = parts.Length > 6 && parts[6] == "1";
             bool ocExited = parts.Length <= 7 || parts[7] == "1";
 
+            bool reqThm = safeThm > 0;
+            bool reqScalar = safeScalar > 1;
+            bool reqFmax = safeFmax > 0;
+            bool reqBoostOffset = safeBoostOffset != 0 && safeFmax == 0;
+
+            var outcomes = new List<ParameterApplyOutcome>
+            {
+                new() { Name = "PPT", Requested = $"{pptW}W", Normalized = $"{safePpt}W", Accepted = okPpt, Status = okPpt ? HardwareApplyStatus.Verified : HardwareApplyStatus.Failed },
+                new() { Name = "TDC", Requested = $"{tdcA}A", Normalized = $"{safeTdc}A", Accepted = okTdc, Status = okTdc ? HardwareApplyStatus.Verified : HardwareApplyStatus.Failed },
+                new() { Name = "EDC", Requested = $"{edcA}A", Normalized = $"{safeEdc}A", Accepted = okEdc, Status = okEdc ? HardwareApplyStatus.Verified : HardwareApplyStatus.Failed },
+                new() { Name = "OcModeExit", Requested = "Disabled", Normalized = "Disabled", Accepted = ocExited, Status = ocExited ? HardwareApplyStatus.Verified : HardwareApplyStatus.Failed }
+            };
+            if (reqThm)
+                outcomes.Add(new ParameterApplyOutcome { Name = "ThermalLimitC", Requested = $"{thermalLimitC}C", Normalized = $"{safeThm}C", Accepted = okThm, Status = okThm ? HardwareApplyStatus.Verified : HardwareApplyStatus.Failed });
+            if (reqScalar)
+                outcomes.Add(new ParameterApplyOutcome { Name = "PboScalar", Requested = $"{pboScalar}x", Normalized = $"{safeScalar}x", Accepted = okScalar, Status = okScalar ? HardwareApplyStatus.Verified : HardwareApplyStatus.Failed });
+            if (reqFmax)
+                outcomes.Add(new ParameterApplyOutcome { Name = "FMaxAbsolute", Requested = $"{targetFmaxMHz}MHz", Normalized = $"{safeFmax}MHz", Accepted = okFmax, Status = okFmax ? HardwareApplyStatus.Verified : HardwareApplyStatus.Failed });
+            if (reqBoostOffset)
+                outcomes.Add(new ParameterApplyOutcome { Name = "BoostOverrideOffsetMHz", Requested = $"{safeBoostOffset:+#;-#;0}MHz", Normalized = $"{safeBoostOffset:+#;-#;0}MHz", Accepted = false, Status = HardwareApplyStatus.Unsupported, Reason = "Offset PBO Boost Override relativo non applicabile live via SMU (usare BIOS/AGESA)" });
+
             string extras = string.Empty;
-            if (okThm) extras += $", THM={safeThm}°C";
-            if (okScalar) extras += $", Scalar={safeScalar}x";
-            if (okFmax) extras += $", FMax={safeFmax}MHz";
+            if (reqThm) extras += $", THM={safeThm}°C ({(okThm ? "OK" : "FAIL")})";
+            if (reqScalar) extras += $", Scalar={safeScalar}x ({(okScalar ? "OK" : "FAIL")})";
+            if (reqFmax) extras += $", FMax={safeFmax}MHz ({(okFmax ? "OK" : "FAIL")})";
+            if (reqBoostOffset) extras += $", BoostOffset={safeBoostOffset:+#;-#;0}MHz (UNSUPPORTED_LIVE)";
             string ocNote = ocExited
                 ? " • Boost dinamico PBO2 attivo (Manual OC disattivato)"
                 : " • ⚠ ATTENZIONE: l'SMU riporta ancora Manual OC attivo (se il clock resta fisso, imposta CPU Ratio su Auto nel BIOS o fai un riavvio a freddo!)";
@@ -320,17 +446,29 @@ public sealed class RyzenSmuBridge : IDisposable
                 DiagnosticLogged?.Invoke("SMU_WRITE", "PBO: DisableOcMode left GetOcMode()=true (latched by BIOS/AGESA)");
             }
 
+            // P0-07 & P1-10: Require ALL requested PBO parameters (including BoostOverrideOffsetMHz if requested!)
+            bool allRequestedOk = okPpt && okTdc && okEdc && ocExited
+                                  && (!reqThm || okThm)
+                                  && (!reqScalar || okScalar)
+                                  && (!reqFmax || okFmax)
+                                  && !reqBoostOffset;
+            bool anyOk = okPpt || okTdc || okEdc || okThm || okScalar || okFmax;
+            var status = allRequestedOk ? HardwareApplyStatus.Verified : (anyOk ? HardwareApplyStatus.Partial : HardwareApplyStatus.Failed);
+
             return new SmuApplyResult
             {
-                Success = okPpt || okTdc || okEdc || okThm || okScalar || okFmax,
+                Success = allRequestedOk,
                 SimulatedOnly = false,
-                Message = $"SMU Live PBO2 applicato: PPT={safePpt}W ({(okPpt ? "OK" : "N/A")}), TDC={safeTdc}A ({(okTdc ? "OK" : "N/A")}), EDC={safeEdc}A ({(okEdc ? "OK" : "N/A")}){extras}{ocNote}."
+                Status = status,
+                ParameterOutcomes = outcomes,
+                Message = $"SMU Live PBO2 {(allRequestedOk ? "verificato" : "PARZIALE/NON COMPLETO")}: PPT={safePpt}W ({(okPpt ? "OK" : "FAIL")}), TDC={safeTdc}A ({(okTdc ? "OK" : "FAIL")}), EDC={safeEdc}A ({(okEdc ? "OK" : "FAIL")}){extras}{ocNote}."
             };
         }
 
         return new SmuApplyResult
         {
             Success = false,
+            Status = HardwareApplyStatus.Failed,
             Message = $"Errore applicazione PBO2 SMU: {resp ?? "nessuna risposta da SmuHost"}"
         };
     }
@@ -346,6 +484,7 @@ public sealed class RyzenSmuBridge : IDisposable
             return new SmuApplyResult
             {
                 Success = false,
+                Status = HardwareApplyStatus.Unsupported,
                 Message = $"Curve Optimizer per-core non è supportato su {env.Codename}."
             };
         }
@@ -354,56 +493,167 @@ public sealed class RyzenSmuBridge : IDisposable
         {
             return new SmuApplyResult
             {
-                Success = true,
+                Success = false,
                 SimulatedOnly = true,
-                Message = $"Curve Optimizer validato ({offsets.Count} core, range sicuro {env.MinCoOffset}..+{env.MaxCoOffset})."
+                Status = HardwareApplyStatus.Simulated,
+                Message = $"[SIMULATO — NON APPLICATO HW] Curve Optimizer validato ({offsets.Count} core, range sicuro {env.MinCoOffset}..+{env.MaxCoOffset})."
+            };
+        }
+
+        if (offsets == null || offsets.Count == 0)
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = false,
+                Status = HardwareApplyStatus.Failed,
+                Message = "Curve Optimizer rifiutato: mappa core vuota."
             };
         }
 
         int applied = 0;
         int verifiedReadback = 0;
+        int readbackMismatches = 0;
         var readbackSummary = new List<string>();
+        var outcomes = new List<ParameterApplyOutcome>();
         foreach (var kv in offsets.OrderBy(k => k.Key))
         {
+            // P0-01: Validate core IDs strictly against physical core count
+            if (kv.Key < 0 || kv.Key >= Math.Max(1, _topology.PhysicalCores))
+            {
+                outcomes.Add(new ParameterApplyOutcome
+                {
+                    Name = $"CO_Core{kv.Key}",
+                    Requested = kv.Value.ToString(CultureInfo.InvariantCulture),
+                    Accepted = false,
+                    Status = HardwareApplyStatus.Failed,
+                    Reason = $"ID core {kv.Key} fuori range (0..{_topology.PhysicalCores - 1})"
+                });
+                continue;
+            }
+
             int safeCo = env.ClampCo(kv.Value);
             var (ccd, coreInCcd, logicalCore) = ResolveCoreAddressing(kv.Key);
 
-            string? resp = SendCommand($"CO|{coreInCcd}|{ccd}|{safeCo}|{logicalCore}", isWriteOrCritical: true);
+            string? resp = SendWriteCommand($"CO|{coreInCcd}|{ccd}|{safeCo}|{logicalCore}");
+            if (IsEpochCancelledResponse(resp))
+            {
+                return new SmuApplyResult
+                {
+                    Success = false,
+                    SimulatedOnly = false,
+                    Status = HardwareApplyStatus.Cancelled,
+                    ParameterOutcomes = outcomes,
+                    Message = $"Curve Optimizer annullato al Core #{kv.Key}: reset/cancellazione in corso."
+                };
+            }
+
             if (!string.IsNullOrEmpty(resp) && (resp == "OK" || resp.StartsWith("OK|", StringComparison.Ordinal)))
             {
-                applied++;
                 if (resp.StartsWith("OK|", StringComparison.Ordinal) &&
                     int.TryParse(resp.Substring(3), NumberStyles.Integer, CultureInfo.InvariantCulture, out int hwCo))
                 {
-                    if (hwCo == safeCo) verifiedReadback++;
-                    readbackSummary.Add($"C{kv.Key}:{hwCo:+#;-#;0}");
+                    if (hwCo == safeCo)
+                    {
+                        applied++;
+                        verifiedReadback++;
+                        readbackSummary.Add($"C{kv.Key}:{hwCo:+#;-#;0}");
+                        outcomes.Add(new ParameterApplyOutcome
+                        {
+                            Name = $"CO_Core{kv.Key}",
+                            Requested = kv.Value.ToString(CultureInfo.InvariantCulture),
+                            Normalized = safeCo.ToString(CultureInfo.InvariantCulture),
+                            Accepted = true,
+                            Readback = hwCo.ToString(CultureInfo.InvariantCulture),
+                            Status = HardwareApplyStatus.Verified
+                        });
+                    }
+                    else
+                    {
+                        // P0-07: Readback mismatch is an explicit failure, NOT verified!
+                        readbackMismatches++;
+                        readbackSummary.Add($"C{kv.Key}:MISMATCH({hwCo}!={safeCo})");
+                        outcomes.Add(new ParameterApplyOutcome
+                        {
+                            Name = $"CO_Core{kv.Key}",
+                            Requested = kv.Value.ToString(CultureInfo.InvariantCulture),
+                            Normalized = safeCo.ToString(CultureInfo.InvariantCulture),
+                            Accepted = true,
+                            Readback = hwCo.ToString(CultureInfo.InvariantCulture),
+                            Status = HardwareApplyStatus.Failed,
+                            Reason = $"Readback discordante: atteso {safeCo}, letto {hwCo}"
+                        });
+                    }
+                }
+                else
+                {
+                    // Accepted by SMU without readback -> AppliedUnverified!
+                    applied++;
+                    outcomes.Add(new ParameterApplyOutcome
+                    {
+                        Name = $"CO_Core{kv.Key}",
+                        Requested = kv.Value.ToString(CultureInfo.InvariantCulture),
+                        Normalized = safeCo.ToString(CultureInfo.InvariantCulture),
+                        Accepted = true,
+                        Status = HardwareApplyStatus.AppliedUnverified,
+                        Reason = "Comando accettato ma senza rilettura hardware"
+                    });
                 }
             }
             else
             {
                 DiagnosticLogged?.Invoke("SMU_WRITE", $"CO|{coreInCcd}|{ccd}|{safeCo}|{logicalCore} => {resp ?? "null"}");
+                outcomes.Add(new ParameterApplyOutcome
+                {
+                    Name = $"CO_Core{kv.Key}",
+                    Requested = kv.Value.ToString(CultureInfo.InvariantCulture),
+                    Normalized = safeCo.ToString(CultureInfo.InvariantCulture),
+                    Accepted = false,
+                    Status = HardwareApplyStatus.Failed,
+                    Reason = resp ?? "nessuna risposta"
+                });
             }
         }
 
-        string verifyNote = verifiedReadback > 0
-            ? $" (VERIFICATO HW {verifiedReadback}/{offsets.Count}: {string.Join(" ", readbackSummary.Take(8))})"
-            : string.Empty;
-        DiagnosticLogged?.Invoke("SMU_WRITE", $"CO batch: {applied}/{offsets.Count} applied, {verifiedReadback} hw-verified");
+        string verifyNote = readbackSummary.Count > 0
+            ? $" (readback {verifiedReadback}/{offsets.Count}: {string.Join(" ", readbackSummary.Take(8))})"
+            : " (senza rilettura HW — stato non verificato)";
+        DiagnosticLogged?.Invoke("SMU_WRITE", $"CO batch: {applied}/{offsets.Count} applied, {verifiedReadback} hw-verified, {readbackMismatches} mismatches");
+
+        // P0-07: Partial CO application or ANY readback mismatch MUST NOT return Verified/Success=true!
+        bool allApplied = offsets.Count > 0 && applied == offsets.Count && readbackMismatches == 0;
+        var coStatus = allApplied
+            ? (verifiedReadback == offsets.Count ? HardwareApplyStatus.Verified : HardwareApplyStatus.AppliedUnverified)
+            : ((applied > 0 || readbackMismatches > 0) ? HardwareApplyStatus.Partial : HardwareApplyStatus.Failed);
 
         return new SmuApplyResult
         {
-            Success = applied > 0,
+            Success = allApplied,
             SimulatedOnly = false,
-            Message = $"Curve Optimizer applicato LIVE su {applied}/{offsets.Count} core via SMU{verifyNote}."
+            Status = coStatus,
+            ParameterOutcomes = outcomes,
+            Message = $"Curve Optimizer {(coStatus == HardwareApplyStatus.Verified ? "verificato LIVE" : (coStatus == HardwareApplyStatus.AppliedUnverified ? "applicato (non riletto)" : "PARZIALE/DISCORDANTE"))} su {applied}/{offsets.Count} core via SMU{verifyNote}."
         };
     }
 
     /// <summary>
     /// Safely applies All-Core frequency and voltage (used by Manual OC and Hybrid OC P2),
-    /// strictly enforcing X3D protection and voltage/frequency hardware ceilings.
+    /// strictly enforcing X3D protection, binding ProfileRowScope guard (P0-01), and hardware ceilings.
     /// </summary>
-    public SmuApplyResult ApplySafeAllCoreOc(int freqMHz, double voltageV)
+    public SmuApplyResult ApplySafeAllCoreOc(int freqMHz, double voltageV, ProfileRowScope? sourceScope = null)
     {
+        // P0-01 Bridge-Level Guard: NEVER allow a Single-Core / Per-Core scoped config to write a global All-Core OC!
+        if (sourceScope is ProfileRowScope.SingleCoreOnly or ProfileRowScope.PerCore)
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = false,
+                Status = HardwareApplyStatus.Failed,
+                Message = $"BLOCCO P0-01: impossibile applicare All-Core OC globale da una configurazione con ambito '{sourceScope}'."
+            };
+        }
+
         var env = _topology.SafetyEnvelope;
         if (!env.SupportsManualAllCoreOc)
         {
@@ -411,6 +661,7 @@ public sealed class RyzenSmuBridge : IDisposable
             {
                 Success = false,
                 SimulatedOnly = true,
+                Status = HardwareApplyStatus.Unsupported,
                 Message = env.X3DProtectionNote
             };
         }
@@ -422,17 +673,28 @@ public sealed class RyzenSmuBridge : IDisposable
         {
             return new SmuApplyResult
             {
-                Success = true,
+                Success = false,
                 SimulatedOnly = true,
-                Message = $"Target All-Core OC validato ({safeFreq} MHz @ {safeVolt:F3}V, entro limite sicuro {env.HardMaxVoltageV:F3}V)."
+                Status = HardwareApplyStatus.Simulated,
+                Message = $"[SIMULATO — NON APPLICATO HW] Target All-Core OC validato ({safeFreq} MHz @ {safeVolt:F3}V, entro limite sicuro {env.HardMaxVoltageV:F3}V)."
             };
         }
 
         int mv = (int)Math.Round(safeVolt * 1000.0);
         uint vidPreview = VoltsToVid(safeVolt, IsSvi3Generation);
         string cmd = $"OC_MV|{safeFreq}|{mv}";
-        string? resp = SendCommand(cmd, isWriteOrCritical: true);
+        string? resp = SendWriteCommand(cmd);
         DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} ({safeVolt:F3}V, {(IsSvi3Generation ? "SVI3" : "SVI2")} 0x{vidPreview:X2}) => {resp ?? "null"}");
+        if (IsEpochCancelledResponse(resp))
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = false,
+                Status = HardwareApplyStatus.Cancelled,
+                Message = "Scrittura All-Core OC bloccata: sessione annullata o reset di emergenza in corso."
+            };
+        }
         if (!string.IsNullOrEmpty(resp) && (resp == "OK" || resp.StartsWith("OK|", StringComparison.Ordinal)))
         {
             string vidLabel = resp.StartsWith("OK|", StringComparison.Ordinal) ? resp.Substring(3) : $"0x{vidPreview:X2}";
@@ -440,6 +702,12 @@ public sealed class RyzenSmuBridge : IDisposable
             {
                 Success = true,
                 SimulatedOnly = false,
+                Status = HardwareApplyStatus.Verified,
+                ParameterOutcomes = new[]
+                {
+                    new ParameterApplyOutcome { Name = "AllCoreFreqMHz", Requested = $"{freqMHz}", Normalized = $"{safeFreq}", Accepted = true, Readback = $"{safeFreq}", Status = HardwareApplyStatus.Verified },
+                    new ParameterApplyOutcome { Name = "AllCoreVoltageMv", Requested = $"{(int)Math.Round(voltageV * 1000.0)}", Normalized = $"{mv}", Accepted = true, Readback = vidLabel, Status = HardwareApplyStatus.Verified }
+                },
                 Message = $"All-Core OC applicato LIVE: {safeFreq} MHz @ {safeVolt:F3}V ({(IsSvi3Generation ? "SVI3" : "SVI2")} VID {vidLabel})."
             };
         }
@@ -447,46 +715,59 @@ public sealed class RyzenSmuBridge : IDisposable
         return new SmuApplyResult
         {
             Success = false,
+            Status = HardwareApplyStatus.Failed,
             Message = $"Errore applicazione All-Core OC: {resp ?? "nessuna risposta da SmuHost"}"
         };
     }
 
     /// <summary>
     /// Reverts CPU back to safe Precision Boost Overdrive / Auto mode and zeroed CO margins.
+    /// Executes through the emergency fence when emergencyEpoch is supplied (P0-03 &amp; P0-08).
     /// </summary>
-    public SmuApplyResult RevertToSafeStock()
+    public SmuApplyResult RevertToSafeStock(long? emergencyEpoch = null)
     {
         if (!LiveSmuWriteReady)
         {
             return new SmuApplyResult
             {
-                Success = true,
+                Success = false,
                 SimulatedOnly = true,
-                Message = "Profilo ripristinato ai valori Stock/Sicuri."
+                Status = HardwareApplyStatus.Simulated,
+                Message = "[SIMULATO — SMU NON CONNESSO] Profilo locale reimpostato a Stock/Sicuro (nessuna scrittura hardware eseguita)."
             };
         }
 
         var env = _topology.SafetyEnvelope;
-        string cmd = $"RESET|{env.DefaultPptW}|{env.DefaultTdcA}|{env.DefaultEdcA}";
-        string? resp = SendCommand(cmd, isWriteOrCritical: true);
+        string cmd = $"RESET|{env.DefaultPptW}|{env.DefaultTdcA}|{env.DefaultEdcA}|{env.DefaultThermalAbortC}";
+        string? resp = SendWriteCommand(cmd, isEmergencyReset: emergencyEpoch.HasValue || (Coordinator?.CurrentState is HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown), explicitEpoch: emergencyEpoch);
         DiagnosticLogged?.Invoke("SMU_WRITE", $"{cmd} => {resp ?? "null"}");
-        if (resp == "OK" || resp == "OK|OC_LATCHED")
+        if (resp == "OK")
         {
-            bool latched = resp == "OK|OC_LATCHED";
             return new SmuApplyResult
             {
                 Success = true,
                 SimulatedOnly = false,
-                Message = latched
-                    ? "SMU ripristinato a Stock/CO=0, ma Manual OC risulta ancora bloccato dal BIOS/AGESA (riavvia a freddo o imposta CPU Ratio su Auto nel BIOS)."
-                    : "SMU ripristinato LIVE in sicurezza a Stock / PBO Auto (Manual OC disattivato, CO = 0)."
+                Status = HardwareApplyStatus.Verified,
+                Message = "SMU ripristinato e verificato LIVE a Stock / PBO Auto (Manual OC disattivato, CO = 0, THM/Scalar/FMax ripristinati)."
+            };
+        }
+
+        if (!string.IsNullOrEmpty(resp) && (resp == "OK|OC_LATCHED" || resp.StartsWith("PARTIAL|", StringComparison.Ordinal)))
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = false,
+                Status = HardwareApplyStatus.Partial,
+                Message = $"Reset SMU PARZIALE (alcuni campi non confermati): {resp}"
             };
         }
 
         return new SmuApplyResult
         {
             Success = false,
-            Message = $"Errore ripristino Stock SMU: {resp ?? "nessuna risposta da SmuHost"}"
+            Status = HardwareApplyStatus.Failed,
+            Message = $"Ripristino Stock SMU NON verificato: {resp ?? "nessuna risposta da SmuHost"}"
         };
     }
 
@@ -786,9 +1067,10 @@ public sealed class RyzenSmuBridge : IDisposable
         {
             return new SmuApplyResult
             {
-                Success = true,
+                Success = false,
                 SimulatedOnly = true,
-                Message = $"Matrice Curve Shaper 15-punti validata ({bands.Count} bande × 3 temp, range sicuro -30..+30). Attiva PawnIO per applicarla live."
+                Status = HardwareApplyStatus.Simulated,
+                Message = $"[SIMULATO — NON APPLICATO HW] Matrice Curve Shaper 15-punti validata ({bands.Count} bande × 3 temp, range sicuro -30..+30)."
             };
         }
 
@@ -798,14 +1080,20 @@ public sealed class RyzenSmuBridge : IDisposable
             int low = Math.Clamp(b.LowTempMargin, -30, 30);
             int med = Math.Clamp(b.MedTempMargin, -30, 30);
             int high = Math.Clamp(b.HighTempMargin, -30, 30);
-            string? resp = SendCommand($"CURVE_SHAPER_SET|{b.FrequencyTierIndex}|{high}|{med}|{low}");
+            string? resp = SendWriteCommand($"CURVE_SHAPER_SET|{b.FrequencyTierIndex}|{high}|{med}|{low}");
+            if (IsEpochCancelledResponse(resp))
+            {
+                return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Cancelled, Message = "Curve Shaper annullato: reset/cancellazione in corso." };
+            }
             if (resp == "OK") applied++;
         }
 
+        bool allOk = bands.Count > 0 && applied == bands.Count;
         return new SmuApplyResult
         {
-            Success = applied > 0,
+            Success = allOk,
             SimulatedOnly = false,
+            Status = allOk ? HardwareApplyStatus.Verified : (applied > 0 ? HardwareApplyStatus.Partial : HardwareApplyStatus.Failed),
             Message = applied > 0
                 ? $"Zen 5 Curve Shaper LIVE applicato su {applied}/{bands.Count} bande di frequenza via SMU."
                 : "SMU ha rifiutato i comandi Curve Shaper (verifica AGESA/BIOS aggiornato)."
@@ -820,10 +1108,14 @@ public sealed class RyzenSmuBridge : IDisposable
         var env = _topology.SafetyEnvelope;
         if (!env.SupportsManualAllCoreOc)
         {
-            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = env.X3DProtectionNote };
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Status = HardwareApplyStatus.Unsupported, Message = env.X3DProtectionNote };
         }
 
-        int safeCcd = Math.Clamp(ccdIndex, 0, Math.Max(0, _topology.CcdCount - 1));
+        if (ccdIndex < 0 || ccdIndex >= Math.Max(1, _topology.CcdCount))
+        {
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Failed, Message = $"ID CCD {ccdIndex} fuori range (0..{Math.Max(0, _topology.CcdCount - 1)})." };
+        }
+
         int safeFreq = env.ClampFrequencyMHz(freqMHz);
         double safeVolt = env.ClampVoltage(voltageV);
 
@@ -831,17 +1123,21 @@ public sealed class RyzenSmuBridge : IDisposable
         {
             return new SmuApplyResult
             {
-                Success = true,
+                Success = false,
                 SimulatedOnly = true,
-                Message = $"OC Asimmetrico CCD{safeCcd} validato: {safeFreq} MHz @ {safeVolt:F3}V (entro limite sicuro {env.HardMaxVoltageV:F3}V)."
+                Status = HardwareApplyStatus.Simulated,
+                Message = $"[SIMULATO — NON APPLICATO HW] OC Asimmetrico CCD{ccdIndex} validato: {safeFreq} MHz @ {safeVolt:F3}V (entro limite sicuro {env.HardMaxVoltageV:F3}V)."
             };
         }
 
         int mv = (int)Math.Round(safeVolt * 1000.0);
-        string? resp = SendCommand($"OC_CCD_MV|{safeCcd}|{safeFreq}|{mv}", isWriteOrCritical: true);
+        string? resp = SendWriteCommand($"OC_CCD_MV|{ccdIndex}|{safeFreq}|{mv}");
+        if (IsEpochCancelledResponse(resp))
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Cancelled, Message = $"OC CCD{ccdIndex} annullato." };
+
         return resp == "OK"
-            ? new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"OC Asimmetrico LIVE applicato su CCD{safeCcd}: {safeFreq} MHz @ {safeVolt:F3}V." }
-            : new SmuApplyResult { Success = false, Message = $"Errore OC CCD{safeCcd}: {resp ?? "timeout"}" };
+            ? new SmuApplyResult { Success = true, SimulatedOnly = false, Status = HardwareApplyStatus.Verified, Message = $"OC Asimmetrico LIVE applicato su CCD{ccdIndex}: {safeFreq} MHz @ {safeVolt:F3}V." }
+            : new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Failed, Message = $"Errore OC CCD{ccdIndex}: {resp ?? "timeout"}" };
     }
 
     /// <summary>
@@ -852,7 +1148,12 @@ public sealed class RyzenSmuBridge : IDisposable
         var env = _topology.SafetyEnvelope;
         if (!env.SupportsManualAllCoreOc)
         {
-            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = env.X3DProtectionNote };
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Status = HardwareApplyStatus.Unsupported, Message = env.X3DProtectionNote };
+        }
+
+        if (physicalCoreIndex < 0 || physicalCoreIndex >= Math.Max(1, _topology.PhysicalCores))
+        {
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Failed, Message = $"ID Core #{physicalCoreIndex} fuori range (0..{Math.Max(0, _topology.PhysicalCores - 1)})." };
         }
 
         int safeFreq = env.ClampFrequencyMHz(freqMHz);
@@ -863,17 +1164,21 @@ public sealed class RyzenSmuBridge : IDisposable
         {
             return new SmuApplyResult
             {
-                Success = true,
+                Success = false,
                 SimulatedOnly = true,
-                Message = $"OC Per-Core validato su Core #{physicalCoreIndex}: {safeFreq} MHz @ {safeVolt:F3}V."
+                Status = HardwareApplyStatus.Simulated,
+                Message = $"[SIMULATO — NON APPLICATO HW] OC Per-Core validato su Core #{physicalCoreIndex}: {safeFreq} MHz @ {safeVolt:F3}V."
             };
         }
 
         int mv = (int)Math.Round(safeVolt * 1000.0);
-        string? resp = SendCommand($"OC_CORE_MV|{logicalCore}|{coreInCcd}|{ccd}|{safeFreq}|{mv}", isWriteOrCritical: true);
+        string? resp = SendWriteCommand($"OC_CORE_MV|{logicalCore}|{coreInCcd}|{ccd}|{safeFreq}|{mv}");
+        if (IsEpochCancelledResponse(resp))
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Cancelled, Message = $"OC Core #{physicalCoreIndex} annullato." };
+
         return resp == "OK"
-            ? new SmuApplyResult { Success = true, SimulatedOnly = false, Message = $"OC Per-Core LIVE applicato su Core #{physicalCoreIndex} (CCD{ccd}): {safeFreq} MHz @ {safeVolt:F3}V." }
-            : new SmuApplyResult { Success = false, Message = $"Errore OC Core #{physicalCoreIndex}: {resp ?? "timeout"}" };
+            ? new SmuApplyResult { Success = true, SimulatedOnly = false, Status = HardwareApplyStatus.Verified, Message = $"OC Per-Core LIVE applicato su Core #{physicalCoreIndex} (CCD{ccd}): {safeFreq} MHz @ {safeVolt:F3}V." }
+            : new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Failed, Message = $"Errore OC Core #{physicalCoreIndex}: {resp ?? "timeout"}" };
     }
 
     /// <summary>
@@ -908,29 +1213,36 @@ public sealed class RyzenSmuBridge : IDisposable
         {
             return new SmuApplyResult
             {
-                Success = true,
+                Success = false,
                 SimulatedOnly = true,
-                Message = $"Tuning iGPU validato: GPU CO {safeCo:+0;-0;0}{(safeFreq > 0 ? $", GFX {safeFreq} MHz @ {safeVolt:F3}V" : "")}."
+                Status = HardwareApplyStatus.Simulated,
+                Message = $"[SIMULATO — NON APPLICATO HW] Tuning iGPU validato: GPU CO {safeCo:+0;-0;0}{(safeFreq > 0 ? $", GFX {safeFreq} MHz @ {safeVolt:F3}V" : "")}."
             };
         }
 
-        string? resp = SendCommand($"IGPU_SET_MV|{safeCo}|{safeFreq}|{mv}", isWriteOrCritical: true);
+        string? resp = SendWriteCommand($"IGPU_SET_MV|{safeCo}|{safeFreq}|{mv}");
+        if (IsEpochCancelledResponse(resp))
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Cancelled, Message = "Tuning iGPU annullato." };
+
         if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK|", StringComparison.Ordinal))
         {
             string[] p = resp.Split('|');
             bool okCo = p.Length > 1 && p[1] == "1";
             bool okGfx = p.Length > 2 && p[2] == "1";
+            bool allReq = okCo && (safeFreq == 0 || okGfx);
             return new SmuApplyResult
             {
-                Success = okCo || okGfx,
+                Success = allReq,
                 SimulatedOnly = false,
-                Message = $"Tuning iGPU LIVE applicato: GPU CO {safeCo:+0;-0;0} ({(okCo ? "OK" : "N/A")}){(safeFreq > 0 ? $", GFX {safeFreq} MHz ({(okGfx ? "OK" : "N/A")})" : "")}."
+                Status = allReq ? HardwareApplyStatus.Verified : ((okCo || okGfx) ? HardwareApplyStatus.Partial : HardwareApplyStatus.Failed),
+                Message = $"Tuning iGPU LIVE {(allReq ? "applicato" : "PARZIALE")}: GPU CO {safeCo:+0;-0;0} ({(okCo ? "OK" : "FAIL")}){(safeFreq > 0 ? $", GFX {safeFreq} MHz ({(okGfx ? "OK" : "FAIL")})" : "")}."
             };
         }
 
         return new SmuApplyResult
         {
             Success = false,
+            Status = HardwareApplyStatus.Failed,
             Message = $"iGPU Tuning non applicato: {resp ?? "CPU senza iGPU integrata o comando non supportato"}"
         };
     }
@@ -981,7 +1293,8 @@ public sealed class RyzenSmuBridge : IDisposable
             var env = _topology.SafetyEnvelope;
             string svi3Arg = IsSvi3Generation ? "SVI3=1" : "SVI3=0";
             string x3dArg = !env.SupportsManualAllCoreOc ? "X3D_LOCKED=1" : "X3D_LOCKED=0";
-            int maxMv = Math.Clamp((int)Math.Round(env.HardMaxVoltageV * 1000.0), 900, 1275);
+            // Align SmuHost ceiling strictly with SafetyEnvelope.HardMaxVoltageV (e.g. 1350mV Zen 3, 1300mV Zen 4, 1280mV Zen 5, 1195mV Zen 5 X3D)
+            int maxMv = Math.Clamp((int)Math.Round(env.HardMaxVoltageV * 1000.0), 900, 1350);
             var psi = new ProcessStartInfo
             {
                 FileName = hostExe,
@@ -1051,11 +1364,94 @@ public sealed class RyzenSmuBridge : IDisposable
         return ZenStatesCoreLoaded && _hostProcess != null && !_hostProcess.HasExited;
     }
 
-    private string? SendCommand(string line, bool isWriteOrCritical = true)
+    private static bool IsEpochCancelledResponse(string? resp) =>
+        !string.IsNullOrEmpty(resp) && resp.StartsWith("ERR|EPOCH_FENCED", StringComparison.Ordinal);
+
+    /// <summary>
+    /// P0-03: Enforces HardwareOperationCoordinator epoch fencing and active-writer tracking
+    /// around EVERY SMU write command before touching the IPC transport.
+    /// </summary>
+    private string? SendWriteCommand(string line, bool isEmergencyReset = false, long? explicitEpoch = null)
+    {
+        var coord = Coordinator;
+        bool acquiredWriter = false;
+        long effectiveEpoch = explicitEpoch ?? _ambientWriteEpoch.Value ?? 0;
+
+        if (coord != null)
+        {
+            if (isEmergencyReset)
+            {
+                long ep = explicitEpoch ?? coord.CurrentEpoch;
+                if (!coord.TryEnterHardwareWrite(ep, isEmergencyReset: true))
+                {
+                    DiagnosticLogged?.Invoke("SMU_FENCE", $"Emergency write '{line}' rejected (epoch={ep}, current={coord.CurrentEpoch}, state={coord.CurrentState}).");
+                    return "ERR|EPOCH_FENCED_EMERGENCY";
+                }
+                effectiveEpoch = ep;
+                acquiredWriter = true;
+            }
+            else if (explicitEpoch.HasValue || _ambientWriteEpoch.Value.HasValue)
+            {
+                if (!coord.TryEnterHardwareWrite(effectiveEpoch, isEmergencyReset: false))
+                {
+                    DiagnosticLogged?.Invoke("SMU_FENCE", $"Stale write '{line}' blocked (expectedEpoch={effectiveEpoch}, current={coord.CurrentEpoch}, state={coord.CurrentState}).");
+                    return "ERR|EPOCH_FENCED_CANCELLED";
+                }
+                acquiredWriter = true;
+            }
+            else
+            {
+                if (!coord.TryEnterDirectHardwareWrite(out effectiveEpoch))
+                {
+                    DiagnosticLogged?.Invoke("SMU_FENCE", $"Direct write '{line}' blocked during {coord.CurrentState}.");
+                    return "ERR|EPOCH_FENCED_STATE";
+                }
+                acquiredWriter = true;
+            }
+        }
+
+        try
+        {
+            // Double-check epoch inside write lock right before transmitting (prevents late writes after EmergencyReset)
+            return SendCommand(line, isWriteOrCritical: true, checkEpochBeforeSend: (!isEmergencyReset && coord != null && effectiveEpoch > 0) ? effectiveEpoch : null, recordedEpoch: effectiveEpoch);
+        }
+        finally
+        {
+            if (acquiredWriter)
+            {
+                coord!.ExitHardwareWrite();
+            }
+        }
+    }
+
+    private string? SendCommand(string line, bool isWriteOrCritical = true, long? checkEpochBeforeSend = null, long recordedEpoch = 0)
     {
         lock (_ipcLock)
         {
-            // Critical/write commands (OC, PBO, CO, RESET, BIOS_SYNC, etc.) ALWAYS recover immediately if the pipe was desynced or exited!
+            // Final serialized check under _ipcLock right before transmitting on the wire (P0-03)
+            if (checkEpochBeforeSend.HasValue && Coordinator != null && !Coordinator.IsEpochCurrent(checkEpochBeforeSend.Value))
+            {
+                DiagnosticLogged?.Invoke("SMU_FENCE", $"Late write '{line}' dropped inside IPC lock (epoch {checkEpochBeforeSend.Value} != {Coordinator.CurrentEpoch}).");
+                return "ERR|EPOCH_FENCED_LATE";
+            }
+
+            // Deterministic simulated backend for behavioral tests (T01–T25)
+            if (_simulatedTransport != null)
+            {
+                LastCommandSent = line.Length > 48 ? line[..48] : line;
+                long ep = recordedEpoch > 0 ? recordedEpoch : (Coordinator?.CurrentEpoch ?? 0);
+                _recordedSimulatedCommands.Add((ep, line));
+                try
+                {
+                    return _simulatedTransport(line, isWriteOrCritical);
+                }
+                catch (Exception ex)
+                {
+                    return $"ERR|WRITE_OUTCOME_UNCERTAIN({ex.GetBaseException().Message})";
+                }
+            }
+
+            // Critical/write commands (OC, PBO, CO, RESET, BIOS_SYNC, etc.) recover before send if pipe was already down
             if (_pipeDesynced || _hostProcess == null || _hostProcess.HasExited)
             {
                 if (!isWriteOrCritical || !LiveSmuWriteReady)
@@ -1075,7 +1471,7 @@ public sealed class RyzenSmuBridge : IDisposable
             {
                 if (_hostProcess == null || _hostProcess.HasExited)
                 {
-                    if (attempt < maxAttempts && TryRecoverHostLocked("exited-retry"))
+                    if (attempt < maxAttempts && TryRecoverHostLocked("exited-before-send"))
                     {
                         continue;
                     }
@@ -1083,46 +1479,57 @@ public sealed class RyzenSmuBridge : IDisposable
                     return null;
                 }
 
+                // P0-08: Track whether the command bytes were actually transmitted to SmuHost!
+                // Once commandSent == true for a write, NEVER blindly retry on EOF/timeout/exception!
+                bool commandSent = false;
                 try
                 {
                     LastCommandSent = line.Length > 48 ? line[..48] : line;
                     _hostProcess.StandardInput.WriteLine(line);
                     _hostProcess.StandardInput.Flush();
+                    commandSent = true;
 
                     var readTask = _hostProcess.StandardOutput.ReadLineAsync();
                     if (readTask.Wait(timeout))
                     {
                         string? result = readTask.Result;
-                        if (result == null && attempt < maxAttempts)
+                        if (result == null)
                         {
-                            // Process exited mid-command; recover cleanly and retry once
-                            if (TryRecoverHostLocked("eof-retry")) continue;
+                            _pipeDesynced = true;
+                            DisposeHostProcessLocked();
+                            TryRecoverHostLocked("eof-post-send");
+                            if (isWriteOrCritical)
+                            {
+                                // P0-08: Response lost after write transmission -> state is ambiguous, DO NOT resend!
+                                return $"ERR|WRITE_OUTCOME_UNCERTAIN(EOF_AFTER_SEND:{line.Split('|')[0]})";
+                            }
+                            if (attempt < maxAttempts) continue;
                         }
                         return result;
                     }
 
-                    // CRITICAL: Immediately kill & dispose the wedged SmuHost so its in-flight ReadLineAsync()
-                    // can NEVER collide with a subsequent command (eliminates InvalidOperationException / stale pipe reads!).
+                    // P0-08: After a WRITE timeout, hardware state is AMBIGUOUS (SMU may have committed late!).
                     string cmdTag = line.Split('|')[0];
                     LastIpcDiagnostic = $"Timeout {cmdTag} (>{timeout.TotalSeconds:F0}s)";
                     TotalSensorTimeouts++;
                     _pipeDesynced = true;
                     DiagnosticLogged?.Invoke("SMU_TIMEOUT", LastIpcDiagnostic);
                     DisposeHostProcessLocked();
-
-                    if (attempt < maxAttempts && TryRecoverHostLocked("timeout-retry"))
-                    {
-                        continue;
-                    }
-
-                    return $"ERR|Timeout comando SMU ({cmdTag} >{timeout.TotalSeconds:F0}s)";
+                    TryRecoverHostLocked("post-timeout-reconcile");
+                    return $"ERR|WRITE_OUTCOME_UNCERTAIN(TIMEOUT:{cmdTag} >{timeout.TotalSeconds:F0}s)";
                 }
                 catch (Exception ex)
                 {
                     LastIpcDiagnostic = ex.GetBaseException().Message;
                     _pipeDesynced = true;
                     DisposeHostProcessLocked();
-                    if (attempt < maxAttempts && TryRecoverHostLocked("exception-retry"))
+                    if (commandSent && isWriteOrCritical)
+                    {
+                        // P0-08: Exception after write was sent -> recover host for reads, NEVER blindly re-issue write!
+                        TryRecoverHostLocked("post-send-exception-reconcile");
+                        return $"ERR|WRITE_OUTCOME_UNCERTAIN(EX_AFTER_SEND:{LastIpcDiagnostic})";
+                    }
+                    if (attempt < maxAttempts && TryRecoverHostLocked("pre-send-exception-retry"))
                     {
                         continue;
                     }

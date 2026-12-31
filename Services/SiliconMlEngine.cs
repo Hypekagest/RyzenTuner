@@ -23,6 +23,8 @@ public sealed class MlModelState
     public int Version { get; set; } = 1;
     public int LocalTrainingSamples { get; set; }
     public int CloudFleetSamples { get; set; }
+    public int SyntheticSeedSamples { get; set; } = 1480;
+    public string LastCloudMergeFingerprint { get; set; } = string.Empty;
     public DateTime? LastCloudSyncUtc { get; set; }
 
     // Online Logistic Regression weights for P(Instability / WHEA | features)
@@ -31,6 +33,10 @@ public sealed class MlModelState
     public double Bias { get; set; } = -3.10;
 
     public Dictionary<string, CpuFleetPrior> CpuPriors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    // P2-02 & N09: Keep local baseline & latest remote snapshot SEPARATE per CPU so merges never double-weight!
+    public Dictionary<string, CpuFleetPrior> RemoteCloudPriors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> RemotePriorFingerprints { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, CpuFleetPrior> LocalBaselinePriors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>
@@ -202,38 +208,116 @@ public sealed class SiliconMlEngine
         Save();
     }
 
-    public void MergeCloudPriors(IReadOnlyList<CpuFleetPrior> cloudPriors)
+    private static string ComputeCanonicalPriorFingerprint(CpuFleetPrior r)
     {
-        int totalCloudSamples = 0;
-        foreach (var remote in cloudPriors)
-        {
-            if (string.IsNullOrWhiteSpace(remote.CpuKey) || remote.SampleCount <= 0) continue;
-            totalCloudSamples += remote.SampleCount;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        return string.Format(inv,
+            "{0}|{1}|{2:F2}|{3}|{4}|{5:F3}|{6}|{7}",
+            (r.CpuKey ?? string.Empty).Trim().ToUpperInvariant(),
+            r.SampleCount,
+            r.MeanStableCo,
+            r.MeanAllCoreMHz,
+            r.MeanGamingPeakMHz,
+            r.MeanVoltageV,
+            r.MeanBenchSc,
+            r.MeanBenchMc);
+    }
 
-            if (State.CpuPriors.TryGetValue(remote.CpuKey, out var local))
+    private static CpuFleetPrior ClonePrior(CpuFleetPrior s) => new()
+    {
+        CpuKey = s.CpuKey,
+        SampleCount = s.SampleCount,
+        MeanStableCo = s.MeanStableCo,
+        StdDevCo = s.StdDevCo,
+        MeanAllCoreMHz = s.MeanAllCoreMHz,
+        MeanGamingPeakMHz = s.MeanGamingPeakMHz,
+        MeanVoltageV = s.MeanVoltageV,
+        MeanBenchSc = s.MeanBenchSc,
+        MeanBenchMc = s.MeanBenchMc
+    };
+
+    public bool MergeCloudPriors(IReadOnlyList<CpuFleetPrior> cloudPriors)
+    {
+        if (cloudPriors == null || cloudPriors.Count == 0) return false;
+
+        var ordered = cloudPriors
+            .Where(r => r != null && !string.IsNullOrWhiteSpace(r.CpuKey) && r.SampleCount > 0)
+            .OrderBy(r => r.CpuKey, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (ordered.Count == 0) return false;
+
+        // P2-02 (T19) & N09: Culture-invariant full-field canonical fingerprint (includes MeanGamingPeakMHz, MeanBenchSc, MeanBenchMc!)
+        // AND per-CPU replacement from immutable LocalBaselinePriors so A->B->A or single-CPU updates NEVER double-weight other CPUs!
+        string batchFingerprint = string.Join(";", ordered.Select(ComputeCanonicalPriorFingerprint));
+        if (string.Equals(State.LastCloudMergeFingerprint, batchFingerprint, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        State.RemoteCloudPriors ??= new Dictionary<string, CpuFleetPrior>(StringComparer.OrdinalIgnoreCase);
+        State.RemotePriorFingerprints ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        State.LocalBaselinePriors ??= new Dictionary<string, CpuFleetPrior>(StringComparer.OrdinalIgnoreCase);
+
+        bool anyCpuChanged = false;
+        foreach (var remote in ordered)
+        {
+            string cpuFp = ComputeCanonicalPriorFingerprint(remote);
+            if (State.RemotePriorFingerprints.TryGetValue(remote.CpuKey, out string? prevFp) &&
+                string.Equals(prevFp, cpuFp, StringComparison.Ordinal))
             {
-                // Preserve local machine observations with weight up to 25%, blend global fleet prior
-                double localWeight = Math.Min(local.SampleCount, 200);
+                // Unchanged CPU: skip completely (zero re-weighting drift!)
+                continue;
+            }
+
+            anyCpuChanged = true;
+            // Capture clean pre-remote baseline ONCE before first remote merge for this CPU
+            if (!State.LocalBaselinePriors.ContainsKey(remote.CpuKey) &&
+                State.CpuPriors.TryGetValue(remote.CpuKey, out var existingLocal))
+            {
+                State.LocalBaselinePriors[remote.CpuKey] = ClonePrior(existingLocal);
+            }
+
+            State.RemoteCloudPriors[remote.CpuKey] = ClonePrior(remote);
+            State.RemotePriorFingerprints[remote.CpuKey] = cpuFp;
+
+            if (State.LocalBaselinePriors.TryGetValue(remote.CpuKey, out var basePrior))
+            {
+                double localWeight = Math.Min(basePrior.SampleCount, 200);
                 double remoteWeight = Math.Min(remote.SampleCount, 1000);
                 double sumW = Math.Max(1.0, localWeight + remoteWeight);
 
-                local.MeanStableCo = Math.Round((local.MeanStableCo * localWeight + remote.MeanStableCo * remoteWeight) / sumW, 2);
-                local.MeanAllCoreMHz = (int)Math.Round((local.MeanAllCoreMHz * localWeight + remote.MeanAllCoreMHz * remoteWeight) / sumW);
-                local.MeanGamingPeakMHz = (int)Math.Round((local.MeanGamingPeakMHz * localWeight + remote.MeanGamingPeakMHz * remoteWeight) / sumW);
-                local.MeanVoltageV = Math.Round((local.MeanVoltageV * localWeight + remote.MeanVoltageV * remoteWeight) / sumW, 3);
-                if (remote.MeanBenchSc > 0) local.MeanBenchSc = remote.MeanBenchSc;
-                if (remote.MeanBenchMc > 0) local.MeanBenchMc = remote.MeanBenchMc;
-                local.SampleCount = Math.Max(local.SampleCount, remote.SampleCount);
+                State.CpuPriors[remote.CpuKey] = new CpuFleetPrior
+                {
+                    CpuKey = remote.CpuKey,
+                    MeanStableCo = Math.Round((basePrior.MeanStableCo * localWeight + remote.MeanStableCo * remoteWeight) / sumW, 2),
+                    StdDevCo = remote.StdDevCo > 0 ? remote.StdDevCo : basePrior.StdDevCo,
+                    MeanAllCoreMHz = (int)Math.Round((basePrior.MeanAllCoreMHz * localWeight + remote.MeanAllCoreMHz * remoteWeight) / sumW),
+                    MeanGamingPeakMHz = remote.MeanGamingPeakMHz > 0
+                        ? (int)Math.Round((basePrior.MeanGamingPeakMHz * localWeight + remote.MeanGamingPeakMHz * remoteWeight) / sumW)
+                        : basePrior.MeanGamingPeakMHz,
+                    MeanVoltageV = Math.Round((basePrior.MeanVoltageV * localWeight + remote.MeanVoltageV * remoteWeight) / sumW, 3),
+                    MeanBenchSc = remote.MeanBenchSc > 0 ? remote.MeanBenchSc : basePrior.MeanBenchSc,
+                    MeanBenchMc = remote.MeanBenchMc > 0 ? remote.MeanBenchMc : basePrior.MeanBenchMc,
+                    SampleCount = Math.Max(basePrior.SampleCount, remote.SampleCount)
+                };
             }
             else
             {
-                State.CpuPriors[remote.CpuKey] = remote;
+                State.CpuPriors[remote.CpuKey] = ClonePrior(remote);
             }
         }
 
-        State.CloudFleetSamples = totalCloudSamples;
+        if (!anyCpuChanged)
+        {
+            State.LastCloudMergeFingerprint = batchFingerprint;
+            return false;
+        }
+
+        State.CloudFleetSamples = State.RemoteCloudPriors.Values.Sum(p => p.SampleCount);
+        State.LastCloudMergeFingerprint = batchFingerprint;
         State.LastCloudSyncUtc = DateTime.UtcNow;
         Save();
+        return true;
     }
 
     public void RecordCloudUploadAccepted()
@@ -315,9 +399,11 @@ public sealed class SiliconMlEngine
         }
         catch { }
 
+        // P2-01: Fresh offline install MUST start with CloudFleetSamples = 0 (synthetic priors tracked separately in SyntheticSeedSamples)!
         var seeded = new MlModelState
         {
-            CloudFleetSamples = 1480,
+            CloudFleetSamples = 0,
+            SyntheticSeedSamples = 1480,
             CpuPriors = CreateSeededPriors()
         };
         return seeded;

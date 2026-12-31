@@ -31,11 +31,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly PerCoreStressEngine _stressEngine;
     private readonly AllCoreOcAutoTuner _allCoreAutoTuner;
     private readonly PerCoreOcAutoTuner _perCoreOcAutoTuner;
+    private readonly HardwareOperationCoordinator _hwCoordinator = new();
     private readonly DispatcherTimer _telemetryTimer;
+
+    public HardwareOperationCoordinator OperationCoordinator => _hwCoordinator;
+    public HybridOcEngine HybridEngine => _hybridOcEngine;
     private readonly Dictionary<int, CoreCoSearchState> _coSearchStates = new();
+    private bool _suppressActiveModeAutoApply;
 
     private CancellationTokenSource? _diagnosticCts;
-    private CancellationTokenSource? _benchmarkCts;
     private CancellationTokenSource? _allCoreTuneCts;
     private CancellationTokenSource? _perCoreOcCts;
     private TuningProfile? _selectedProfile;
@@ -44,21 +48,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private bool _isApplyingProfile;
     private bool _isInitializing = true;
     private WindowsPowerPlan? _selectedPowerPlan;
-    private BenchmarkResult? _selectedBenchmark;
 
-    // Navigation (0=Control, 1=AutoTuner, 2=Hybrid/Manual, 3=Bench/Charts, 4=BIOS/Profiles, 5=System/PawnIO/WHEA)
+    // Navigation (0=Control, 1=AutoTuner, 2=Hybrid/Manual, 4=BIOS/Profiles, 5=System/AI/WHEA, 8=Enthusiast, 10=DRAM, 11=GPU, 12=Settings/About)
     private int _activeNavIndex;
 
     private bool _isDiagnosticRunning;
     private double _diagnosticProgress;
     private string _diagnosticStatus = "Pronto: scegli la velocità e avvia l'Auto-Tuner adattivo per-core.";
-
-    private bool _isBenchmarkRunning;
-    private double _benchmarkProgress;
-    private string _benchmarkStatus = "Pronto per misurare le prestazioni Single-Core e Multi-Core.";
-    private int _benchmarkDurationSeconds = 5;
-    private int _latestSingleCoreScore;
-    private int _latestMultiCoreScore;
 
     // Live Telemetry & Gauges
     private double _averageClockMHz;
@@ -152,7 +148,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public ObservableCollection<AutoTunerProfileCardItem> AutoTunerProfiles { get; } = new();
     public ObservableCollection<WheaEventEntry> WheaEvents { get; } = new();
     public ObservableCollection<WindowsPowerPlan> PowerPlans { get; } = new();
-    public ObservableCollection<BenchmarkResult> BenchmarkHistory { get; } = new();
     public ObservableCollection<string> LogEntries { get; } = new();
 
     public bool HasAutoTunerProfiles => AutoTunerProfiles.Count > 0;
@@ -239,15 +234,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         ? "Copyright © 2026 Hypekagest — All rights reserved. Unauthorized distribution prohibited."
         : "Copyright © 2026 Hypekagest — Tutti i diritti riservati. Vietata la distribuzione senza consenso.";
 
-    // Navigation Index & Visibility Helpers (0..6)
+    // Navigation Index & Visibility Helpers (0,1,2,4,5,8,10,11,12; legacy 6 redirected to 12 Settings & Info)
     public int ActiveNavIndex
     {
         get => _activeNavIndex;
         set
         {
-            if (_activeNavIndex != value)
+            int normalized = value == 6 ? 12 : value;
+            if (_activeNavIndex != normalized)
             {
-                _activeNavIndex = value;
+                _activeNavIndex = normalized;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(IsControlView));
                 OnPropertyChanged(nameof(IsAutoTunerView));
@@ -255,25 +251,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsAutoTunerSplitView));
                 OnPropertyChanged(nameof(IsHybridManualSplitView));
                 OnPropertyChanged(nameof(IsUnifiedAutoTunerHybridView));
-                OnPropertyChanged(nameof(IsBenchChartsView));
                 OnPropertyChanged(nameof(IsBiosProfilesView));
                 OnPropertyChanged(nameof(IsSystemView));
-                OnPropertyChanged(nameof(IsAboutView));
-                OnPropertyChanged(nameof(IsAiCloudView));
                 OnPropertyChanged(nameof(IsEnthusiastView));
-                OnPropertyChanged(nameof(IsGuideView));
                 OnPropertyChanged(nameof(IsDramOcView));
                 OnPropertyChanged(nameof(IsRadeonGpuView));
-                OnPropertyChanged(nameof(IsHudSettingsView));
-                OnPropertyChanged(nameof(IsFpsAdvisorView));
-                if (value == 13)
-                {
-                    EnsureFpsAdvisorAuditLoaded();
-                    RefreshFpsAdvisorSessionNow();
-                }
+                OnPropertyChanged(nameof(IsSettingsView));
             }
         }
     }
+
+    public string AppVersionText => $"v{AutoUpdateService.GetCurrentAppVersion()}";
+    public string AppWindowTitle => $"RyzenTuner {AppVersionText} © Hypekagest — CPU, DRAM & GPU Lab";
+    public string AppTitleBarVersionLabel => $"{AppVersionText} • Hypekagest © 2026";
+    public string SidebarVersionSubtitle => $"{AppVersionText} • Pure Silicon";
 
     public bool IsUnifiedAutoTunerHybridUi => BuildVariantFlags.UnifiedAutoTunerHybridUi;
     public bool IsSplitAutoTunerHybridUi => !BuildVariantFlags.UnifiedAutoTunerHybridUi;
@@ -284,11 +275,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsAutoTunerSplitView => IsSplitAutoTunerHybridUi && ActiveNavIndex == 1;
     public bool IsHybridManualSplitView => IsSplitAutoTunerHybridUi && ActiveNavIndex == 2;
     public bool IsUnifiedAutoTunerHybridView => IsUnifiedAutoTunerHybridUi && (ActiveNavIndex == 1 || ActiveNavIndex == 2);
-    public bool IsBenchChartsView => ActiveNavIndex == 3;
     public bool IsBiosProfilesView => ActiveNavIndex == 4;
     public bool IsSystemView => ActiveNavIndex == 5;
-    public bool IsAboutView => ActiveNavIndex == 6;
-    public bool IsAiCloudView => ActiveNavIndex == 7;
 
     // AI & Cloud Fleet Bindings
     public int SiliconScore { get => _siliconScore; set { _siliconScore = value; OnPropertyChanged(); } }
@@ -335,17 +323,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (SelectedProfile != null)
             {
+                bool inEmergencyOrShutdown = _suppressActiveModeAutoApply ||
+                    _hwCoordinator.CurrentState is HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown;
+
                 var previousMode = SelectedProfile.Mode;
                 bool changed = previousMode != value;
-                if (changed)
+                if (changed && !inEmergencyOrShutdown)
                 {
                     SelectedProfile.Mode = value;
                     SelectedProfile.UpdatedAtUtc = DateTime.UtcNow;
                 }
 
-                // ALWAYS persist active mode & profile immediately so reopening RyzenTuner
-                // never reverts back to Manual All-Core OC!
-                if (!_isInitializing)
+                // Persist active mode & profile ONLY outside initialization and outside EmergencyReset/Shutdown (N01)!
+                if (!_isInitializing && !inEmergencyOrShutdown)
                 {
                     try { _profileService.SaveProfile(SelectedProfile); } catch { }
                     if (_appSettings != null && _settingsService != null && _appSettings.LastActiveMode != value)
@@ -375,14 +365,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     OnPropertyChanged(nameof(IsManualModeInfoVisible));
                     RefreshBiosGuidePreview();
 
-                    // CRITICAL FIX: when leaving Manual All-Core OC for PBO2/Eco/Hybrid while SMU is live,
-                    // immediately exit SMU OC Mode & apply PBO2+CO so the static frequency (e.g. 4.6 GHz) is released!
+                    // N01 FIX: NEVER invoke ApplyActiveModeToSmu (or lift emergency suspension) while in EmergencyReset/Shutdown!
                     if (!_isInitializing &&
+                        !inEmergencyOrShutdown &&
                         previousMode == OperatingMode.ManualAllCoreOc &&
                         value != OperatingMode.ManualAllCoreOc &&
-                        _smuBridge.LiveSmuWriteReady)
+                        _smuBridge.LiveSmuWriteReady &&
+                        !_hwCoordinator.IsBusy)
                     {
-                        ApplyActiveModeToSmu();
+                        ApplyActiveModeToSmu(explicitUserResumeAutomations: false);
                     }
                 }
             }
@@ -426,7 +417,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public CoreTelemetry? SelectedCore { get => _selectedCore; set { _selectedCore = value; OnPropertyChanged(); } }
     public ProfileTableRow? SelectedProfileRow { get => _selectedProfileRow; set { _selectedProfileRow = value; OnPropertyChanged(); } }
     public WindowsPowerPlan? SelectedPowerPlan { get => _selectedPowerPlan; set { _selectedPowerPlan = value; OnPropertyChanged(); } }
-    public BenchmarkResult? SelectedBenchmark { get => _selectedBenchmark; set { _selectedBenchmark = value; OnPropertyChanged(); } }
 
     public bool IsDiagnosticRunning
     {
@@ -435,12 +425,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             _isDiagnosticRunning = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(CanStartDiagnostic));
-            OnPropertyChanged(nameof(CanStartBenchmark));
-            OnPropertyChanged(nameof(CanStartAllCoreTune));
-            OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
-            OnPropertyChanged(nameof(CanStartVrmLlc));
-            OnPropertyChanged(nameof(CanRunDramTest));
+            NotifyAllOperationGuardsChanged();
         }
     }
 
@@ -473,11 +458,32 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public bool CanStartSingleCoreOc => !IsSingleCoreOcRunning && !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+    private bool IsAnyExclusiveOperationRunning =>
+        IsDiagnosticRunning || IsAllCoreTuning || IsPerCoreGamingOcRunning ||
+        IsSingleCoreOcRunning || IsDramTestRunning || IsVrmLlcRunning || IsRadeonTestRunning ||
+        IsVramEccTuning || IsDramMicroBenchRunning || IsIdleCStateRunning || !_hwCoordinator.CanBegin(HardwareOperationState.CpuTuning);
+
+    private void NotifyAllOperationGuardsChanged()
+    {
+        OnPropertyChanged(nameof(CanStartSingleCoreOc));
+        OnPropertyChanged(nameof(CanStartDiagnostic));
+        OnPropertyChanged(nameof(CanStartAllCoreTune));
+        OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
+        OnPropertyChanged(nameof(CanStartVrmLlc));
+        OnPropertyChanged(nameof(CanRunDramTest));
+        OnPropertyChanged(nameof(CanRunRadeonTest));
+        OnPropertyChanged(nameof(CanStartVramEccTuning));
+        OnPropertyChanged(nameof(CanRunDramMicroBench));
+        OnPropertyChanged(nameof(CanStartIdleCState));
+        OnPropertyChanged(nameof(CanMeasureCompare));
+        UpdateTelemetryPollingCadence();
+    }
+
+    public bool CanStartSingleCoreOc => !IsAnyExclusiveOperationRunning;
     public double SingleCoreOcProgress { get => _singleCoreOcProgress; set { _singleCoreOcProgress = value; OnPropertyChanged(); } }
     public string SingleCoreOcStatus { get => _singleCoreOcStatus; set { _singleCoreOcStatus = value; OnPropertyChanged(); } }
 
-    public bool CanStartDiagnostic => !IsDiagnosticRunning && !IsBenchmarkRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning && !IsSingleCoreOcRunning;
+    public bool CanStartDiagnostic => !IsAnyExclusiveOperationRunning;
     public bool CoreCycler247Mode { get => _coreCycler247Mode; set { if (_coreCycler247Mode != value) { _coreCycler247Mode = value; OnPropertyChanged(); } } }
     public double DiagnosticProgress { get => _diagnosticProgress; set { _diagnosticProgress = value; OnPropertyChanged(); } }
     public string DiagnosticStatus { get => _diagnosticStatus; set { _diagnosticStatus = value; OnPropertyChanged(); } }
@@ -489,16 +495,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             _isAllCoreTuning = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(CanStartAllCoreTune));
-            OnPropertyChanged(nameof(CanStartDiagnostic));
-            OnPropertyChanged(nameof(CanStartBenchmark));
-            OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
-            OnPropertyChanged(nameof(CanStartVrmLlc));
-            OnPropertyChanged(nameof(CanRunDramTest));
+            NotifyAllOperationGuardsChanged();
         }
     }
 
-    public bool CanStartAllCoreTune => Safety.SupportsManualAllCoreOc && !IsAllCoreTuning && !IsDiagnosticRunning && !IsBenchmarkRunning && !IsPerCoreGamingOcRunning;
+    public bool CanStartAllCoreTune => Safety.SupportsManualAllCoreOc && !IsAnyExclusiveOperationRunning;
     public double AllCoreTuneProgress { get => _allCoreTuneProgress; set { _allCoreTuneProgress = value; OnPropertyChanged(); } }
     public string AllCoreTuneStatus { get => _allCoreTuneStatus; set { _allCoreTuneStatus = value; OnPropertyChanged(); } }
     public int AllCoreSecondsPerStep { get => _allCoreSecondsPerStep; set { _allCoreSecondsPerStep = Math.Clamp(value, 5, 120); OnPropertyChanged(); } }
@@ -512,16 +513,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             _isPerCoreGamingOcRunning = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
-            OnPropertyChanged(nameof(CanStartAllCoreTune));
-            OnPropertyChanged(nameof(CanStartDiagnostic));
-            OnPropertyChanged(nameof(CanStartBenchmark));
-            OnPropertyChanged(nameof(CanStartVrmLlc));
-            OnPropertyChanged(nameof(CanRunDramTest));
+            NotifyAllOperationGuardsChanged();
         }
     }
 
-    public bool CanStartPerCoreGamingOc => !IsPerCoreGamingOcRunning && !IsAllCoreTuning && !IsDiagnosticRunning && !IsBenchmarkRunning;
+    public bool CanStartPerCoreGamingOc => !IsAnyExclusiveOperationRunning;
     public double PerCoreGamingOcProgress { get => _perCoreGamingOcProgress; set { _perCoreGamingOcProgress = value; OnPropertyChanged(); } }
     public string PerCoreGamingOcStatus { get => _perCoreGamingOcStatus; set { _perCoreGamingOcStatus = value; OnPropertyChanged(); } }
     public int PerCoreGamingSeconds { get => _perCoreGamingSeconds; set { _perCoreGamingSeconds = Math.Clamp(value, 8, 90); OnPropertyChanged(); } }
@@ -546,27 +542,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsAllCorePresetCool { get => SelectedAllCorePreset == AllCoreTuningPreset.CoolUndervolt; set { if (value) SelectedAllCorePreset = AllCoreTuningPreset.CoolUndervolt; } }
     public bool IsAllCorePresetBalanced { get => SelectedAllCorePreset == AllCoreTuningPreset.BalancedDaily; set { if (value) SelectedAllCorePreset = AllCoreTuningPreset.BalancedDaily; } }
     public bool IsAllCorePresetMaxSafe { get => SelectedAllCorePreset == AllCoreTuningPreset.MaxSafePerformance; set { if (value) SelectedAllCorePreset = AllCoreTuningPreset.MaxSafePerformance; } }
-
-    public bool IsBenchmarkRunning
-    {
-        get => _isBenchmarkRunning;
-        private set
-        {
-            _isBenchmarkRunning = value;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(CanStartBenchmark));
-            OnPropertyChanged(nameof(CanStartDiagnostic));
-            OnPropertyChanged(nameof(CanStartAllCoreTune));
-            OnPropertyChanged(nameof(CanStartPerCoreGamingOc));
-        }
-    }
-
-    public bool CanStartBenchmark => !IsBenchmarkRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
-    public double BenchmarkProgress { get => _benchmarkProgress; set { _benchmarkProgress = value; OnPropertyChanged(); } }
-    public string BenchmarkStatus { get => _benchmarkStatus; set { _benchmarkStatus = value; OnPropertyChanged(); } }
-    public int BenchmarkDurationSeconds { get => _benchmarkDurationSeconds; set { _benchmarkDurationSeconds = Math.Clamp(value, 2, 30); OnPropertyChanged(); } }
-    public int LatestSingleCoreScore { get => _latestSingleCoreScore; set { _latestSingleCoreScore = value; OnPropertyChanged(); } }
-    public int LatestMultiCoreScore { get => _latestMultiCoreScore; set { _latestMultiCoreScore = value; OnPropertyChanged(); } }
 
     // Gauges & Telemetry Properties
     public double AverageClockMHz { get => _averageClockMHz; set { _averageClockMHz = value; OnPropertyChanged(); OnPropertyChanged(nameof(PeakClockDisplay)); } }
@@ -617,17 +592,29 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (_hybridOcEnabled != value)
             {
+                bool inEmergencyOrShutdown = _suppressActiveModeAutoApply ||
+                    _hwCoordinator.CurrentState is HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown;
+
+                // P0-04: Refuse enabling Hybrid OC while any exclusive operation or EmergencyReset/Shutdown is active!
+                if (value && (inEmergencyOrShutdown || _hwCoordinator.IsBusy))
+                {
+                    LastSmuActionBanner = $"Impossibile attivare Hybrid OC: {_hwCoordinator.CurrentState} attivo.";
+                    OnPropertyChanged();
+                    return;
+                }
+
                 _hybridOcEnabled = value;
-                if (_appSettings != null && _settingsService != null)
+                if (!inEmergencyOrShutdown && _appSettings != null && _settingsService != null)
                 {
                     _appSettings.HybridOcAutoStart = value;
                     _settingsService.Save(_appSettings);
                 }
-                if (value && !_isInitializing && SelectedProfile != null && SelectedProfile.Mode != OperatingMode.HybridOcDynamic)
+                if (value && !_isInitializing && !inEmergencyOrShutdown && SelectedProfile != null && SelectedProfile.Mode != OperatingMode.HybridOcDynamic)
                 {
                     ActiveMode = OperatingMode.HybridOcDynamic;
                 }
                 OnPropertyChanged();
+                UpdateTelemetryPollingCadence();
                 if (SelectedProfile != null)
                 {
                     _hybridOcEngine.SetEnabled(value, SelectedProfile, BuildHybridConfig(), GetSingleCoreTierRow());
@@ -670,37 +657,37 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public int ActivePpt
     {
         get => SelectedProfile?.PptWatts ?? Safety.DefaultPptW;
-        set { if (SelectedProfile != null) { SelectedProfile.PptWatts = Safety.ClampPpt(value); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+        set { if (SelectedProfile != null) { SelectedProfile.PptWatts = Safety.ClampPpt(value); SelectedProfile.InvalidateCertification(); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
     }
 
     public int ActiveTdc
     {
         get => SelectedProfile?.TdcAmps ?? Safety.DefaultTdcA;
-        set { if (SelectedProfile != null) { SelectedProfile.TdcAmps = Safety.ClampTdc(value); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+        set { if (SelectedProfile != null) { SelectedProfile.TdcAmps = Safety.ClampTdc(value); SelectedProfile.InvalidateCertification(); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
     }
 
     public int ActiveEdc
     {
         get => SelectedProfile?.EdcAmps ?? Safety.DefaultEdcA;
-        set { if (SelectedProfile != null) { SelectedProfile.EdcAmps = Safety.ClampEdc(value); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+        set { if (SelectedProfile != null) { SelectedProfile.EdcAmps = Safety.ClampEdc(value); SelectedProfile.InvalidateCertification(); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
     }
 
     public int ActiveBoostOverride
     {
         get => SelectedProfile?.MaxBoostOverrideMHz ?? 0;
-        set { if (SelectedProfile != null) { SelectedProfile.MaxBoostOverrideMHz = Math.Clamp(value, -200, 200); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+        set { if (SelectedProfile != null) { SelectedProfile.MaxBoostOverrideMHz = Math.Clamp(value, -200, 200); SelectedProfile.InvalidateCertification(); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
     }
 
     public int ActivePboScalar
     {
         get => SelectedProfile?.PboScalar ?? 1;
-        set { if (SelectedProfile != null) { SelectedProfile.PboScalar = Math.Clamp(value, 1, 10); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+        set { if (SelectedProfile != null) { SelectedProfile.PboScalar = Math.Clamp(value, 1, 10); SelectedProfile.InvalidateCertification(); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
     }
 
     public int ActiveThermalLimit
     {
         get => SelectedProfile?.ThermalThrottleLimitC ?? Safety.DefaultThermalAbortC;
-        set { if (SelectedProfile != null) { SelectedProfile.ThermalThrottleLimitC = Math.Clamp(value, 60, Safety.HardMaxThermalC); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
+        set { if (SelectedProfile != null) { SelectedProfile.ThermalThrottleLimitC = Math.Clamp(value, 60, Safety.HardMaxThermalC); SelectedProfile.InvalidateCertification(); OnPropertyChanged(); RefreshBiosGuidePreview(); } }
     }
 
     public int ActiveManualFreqMHz
@@ -713,6 +700,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (SelectedProfile != null)
             {
                 SelectedProfile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(value);
+                SelectedProfile.InvalidateCertification();
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HybridP2DisplayTitle));
                 PersistHybridTargetSettings();
@@ -731,6 +719,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (SelectedProfile != null)
             {
                 SelectedProfile.ManualVoltageV = Math.Round(Safety.ClampVoltage(value), 3);
+                SelectedProfile.InvalidateCertification();
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(VoltageSafetyLabel));
                 OnPropertyChanged(nameof(VoltageSafetyColorHex));
@@ -747,6 +736,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         if (_isInitializing || _appSettings == null || _settingsService == null) return;
         if (SelectedProfile != null)
         {
+            // N07: Bind persisted Hybrid P2 targets explicitly to SelectedProfile.Name so they NEVER overwrite another profile!
+            _appSettings.SavedHybridTargetProfileName = SelectedProfile.Name;
             _appSettings.SavedHybridP2FreqMHz = SelectedProfile.ManualAllCoreFreqMHz;
             _appSettings.SavedHybridP2VoltageV = SelectedProfile.ManualVoltageV;
         }
@@ -835,7 +826,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         BackendStatus = _backendDetector.Detect();
         _mlEngine = new SiliconMlEngine(_profileService.ProfilesDirectory);
         _smuBridge = new RyzenSmuBridge(Topology);
-        _hybridOcEngine = new HybridOcEngine(_smuBridge, Topology);
+        _smuBridge.Coordinator = _hwCoordinator;
+        _hybridOcEngine = new HybridOcEngine(_smuBridge, Topology)
+        {
+            Coordinator = _hwCoordinator,
+            EmergencyResetCallback = reason => RevertToSafeStockInternal(reason)
+        };
+        _hwCoordinator.StateChanged += OnCoordinatorStateChanged;
+        _hwCoordinator.DiagnosticLogged += msg => AppendLog($"[Coordinator] {msg}");
         _stressEngine = new PerCoreStressEngine(_wheaService);
         _allCoreAutoTuner = new AllCoreOcAutoTuner(_wheaService, _smuBridge, _telemetryService, _checkpointService);
         _perCoreOcAutoTuner = new PerCoreOcAutoTuner(_telemetryService, _wheaService, _smuBridge, _mlEngine, _checkpointService);
@@ -888,27 +886,28 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         if (_appSettings.SavedHybridHysteresisSec.HasValue) _hybridHysteresisSec = Math.Clamp(_appSettings.SavedHybridHysteresisSec.Value, 1, 15);
         if (_appSettings.SavedHybridThermalAbortC.HasValue) _hybridThermalAbortC = Math.Clamp(_appSettings.SavedHybridThermalAbortC.Value, 70, Safety.HardMaxThermalC);
         if (_appSettings.SavedHybridRevertOnWhea.HasValue) _hybridRevertOnWhea = _appSettings.SavedHybridRevertOnWhea.Value;
+        // N07 FIX: Restore saved Hybrid P2 targets ONLY when they belong to the exact same SelectedProfile.Name
+        // (or legacy un-scoped settings where SelectedProfile matches LastActiveProfileName)! Never overwrite Profile B with Profile A!
         if (SelectedProfile != null)
         {
-            if (_appSettings.SavedHybridP2FreqMHz.HasValue && _appSettings.SavedHybridP2FreqMHz.Value > 0)
-                SelectedProfile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(_appSettings.SavedHybridP2FreqMHz.Value);
-            if (_appSettings.SavedHybridP2VoltageV.HasValue && _appSettings.SavedHybridP2VoltageV.Value > 0.5)
-                SelectedProfile.ManualVoltageV = Math.Round(Safety.ClampVoltage(_appSettings.SavedHybridP2VoltageV.Value), 3);
+            bool hybridTargetsMatchProfile =
+                (!string.IsNullOrWhiteSpace(_appSettings.SavedHybridTargetProfileName) &&
+                 string.Equals(_appSettings.SavedHybridTargetProfileName, SelectedProfile.Name, StringComparison.OrdinalIgnoreCase)) ||
+                (string.IsNullOrWhiteSpace(_appSettings.SavedHybridTargetProfileName) &&
+                 !string.IsNullOrWhiteSpace(_appSettings.LastActiveProfileName) &&
+                 string.Equals(_appSettings.LastActiveProfileName, SelectedProfile.Name, StringComparison.OrdinalIgnoreCase));
+
+            if (hybridTargetsMatchProfile)
+            {
+                if (_appSettings.SavedHybridP2FreqMHz.HasValue && _appSettings.SavedHybridP2FreqMHz.Value > 0)
+                    SelectedProfile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(_appSettings.SavedHybridP2FreqMHz.Value);
+                if (_appSettings.SavedHybridP2VoltageV.HasValue && _appSettings.SavedHybridP2VoltageV.Value > 0.5)
+                    SelectedProfile.ManualVoltageV = Math.Round(Safety.ClampVoltage(_appSettings.SavedHybridP2VoltageV.Value), 3);
+            }
             RaiseProfilePropertyChanges();
         }
         _hybridOcEnabled = false;
         _isInitializing = false;
-
-        foreach (var bench in _benchmarkService.LoadHistory())
-        {
-            BenchmarkHistory.Add(bench);
-        }
-
-        if (BenchmarkHistory.Count > 0)
-        {
-            LatestSingleCoreScore = BenchmarkHistory[0].SingleCoreScore;
-            LatestMultiCoreScore = BenchmarkHistory[0].MultiCoreScore;
-        }
 
         RefreshPowerPlans();
 
@@ -942,7 +941,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         InitializeEnthusiastLab();
         InitializeDramAndRadeonLabs();
         InitializeDiagnosticWatchdog();
-        if (IsEasyMode) EnsureFpsAdvisorAuditLoaded();
+        InitializePureSuiteServices();
 
         _telemetryService.SamplePerLogicalProcessor();
         SampleTelemetry();
@@ -956,25 +955,32 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         if (Interlocked.CompareExchange(ref _telemetryTickInFlight, 1, 0) != 0) return;
         try
         {
+            bool lowPowerTray = IsTrayLowPowerActive;
             bool pollHybridWhea = HybridOcEnabled && (++_hybridWheaPollCounter % 2 == 0);
             DateTime wheaSince = _lastHybridWheaCheckUtc;
             int nextGpuTick = _radeonTickCounter + 1;
             bool pollRadeon = _radeonBridge != null && IsRadeonGpuSupported &&
-                              (IsRadeonGpuView || IsEasyMode || IsFpsAdvisorView || GamingOverlayEnabled || nextGpuTick % 5 == 0);
+                              (!lowPowerTray ? (IsRadeonGpuView || IsEasyMode || nextGpuTick % 5 == 0) : (nextGpuTick % 4 == 0));
             bool pollNvidia = _nvidiaBridge != null && IsNvidiaGpuDetected &&
-                              (IsRadeonGpuView || IsFpsAdvisorView || IsEasyMode || GamingOverlayEnabled || nextGpuTick % 3 == 0);
-            bool pollCrashGuard = GameCrashGuardEnabled && nextGpuTick % 4 == 0 &&
-                                  !IsRadeonTestRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+                              (!lowPowerTray ? (IsRadeonGpuView || IsEasyMode || nextGpuTick % 3 == 0) : (nextGpuTick % 4 == 0));
+            bool pollCrashGuard = GameCrashGuardEnabled &&
+                                  (lowPowerTray ? (nextGpuTick % 2 == 0) : (nextGpuTick % 4 == 0)) &&
+                                  !_hwCoordinator.IsBusy && _hwCoordinator.CanRunBackgroundAutomation;
             var radeonProfSnap = RadeonProfile;
             double lastHotspotSnap = RadeonTelemetry.HotspotTempC;
 
-            // Poll ALL blocking native drivers (CPU perf, SMU pipe, ADLX/ADL2, NVML, Windows EventLog WHEA/TDR)
-            // OFF the WPF UI thread so a driver or EventLog hiccup can NEVER freeze the UI!
-            var polled = await Task.Run(() =>
+            // SENSOR ISOLATION: Poll CPU/SMU and GPU drivers (ADLX/NVML) on SEPARATE parallel tasks
+            // so a slow GPU driver or EventLog query NEVER stalls or delays CPU SMU telemetry!
+            var cpuTask = Task.Run(() =>
             {
                 var cpu = _telemetryService.SamplePerLogicalProcessor();
                 var sensors = _smuBridge.ReadLiveSensors();
                 var mem = PowerPlanService.GetMemoryAndUptime();
+                return (cpu, sensors, mem);
+            });
+
+            var gpuAndEventsTask = Task.Run(() =>
+            {
                 int newWhea = 0;
                 if (pollHybridWhea)
                 {
@@ -996,24 +1002,37 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     failingWheaCore = _crashGuard.PollNewCpuWheaCore(_wheaService, Topology);
                 }
 
-                return (cpu, sensors, mem, newWhea, radeonTel, nvidiaTel, gpuHeal, failingWheaCore);
+                return (newWhea, radeonTel, nvidiaTel, gpuHeal, failingWheaCore);
             });
+
+            await Task.WhenAll(cpuTask, gpuAndEventsTask);
+            var cpuPolled = cpuTask.Result;
+            var gpuPolled = gpuAndEventsTask.Result;
 
             if (pollHybridWhea) _lastHybridWheaCheckUtc = DateTime.UtcNow;
             ApplySampledTelemetry(
-                polled.cpu.CurrentMHz,
-                polled.cpu.MaxMHz,
-                polled.cpu.LoadPercent,
-                polled.sensors,
-                polled.mem,
-                polled.newWhea,
+                cpuPolled.cpu.CurrentMHz,
+                cpuPolled.cpu.MaxMHz,
+                cpuPolled.cpu.LoadPercent,
+                cpuPolled.sensors,
+                cpuPolled.mem,
+                gpuPolled.newWhea,
                 prePolledGpu: true,
-                polledRadeon: polled.radeonTel,
-                polledNvidia: polled.nvidiaTel,
-                polledGpuHeal: polled.gpuHeal,
-                polledWheaCore: polled.failingWheaCore);
+                polledRadeon: gpuPolled.radeonTel,
+                polledNvidia: gpuPolled.nvidiaTel,
+                polledGpuHeal: gpuPolled.gpuHeal,
+                polledWheaCore: gpuPolled.failingWheaCore);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            // P2-11: Never silently swallow telemetry polling failures — record rate-limited diagnostic issue
+            _watchdog.RecordIssue(
+                "WARN",
+                "TELEMETRY_POLL",
+                $"TELEMETRY:POLL_{ex.GetType().Name}",
+                $"SampleTelemetryAsync exception: {ex.Message}",
+                minIntervalSeconds: 60);
+        }
         finally
         {
             Interlocked.Exchange(ref _telemetryTickInFlight, 0);
@@ -1169,18 +1188,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             safety: Safety,
             smuLiveReady: _smuBridge.LiveSmuWriteReady);
 
-        // Tick Dynamic Multi-Tier Hybrid OC Engine (auto-switches 1T-4T <-> 5T-8T <-> 9T-16T <-> ALL (GAME) <-> ALL (AVX2))
-        if (HybridOcEnabled && SelectedProfile != null)
+        // Tick Dynamic Multi-Tier Hybrid OC Engine ONLY when no tuner/emergency reset is active & sensors are live (not cached fallback!)
+        if (HybridOcEnabled && SelectedProfile != null && _hwCoordinator.CanRunBackgroundAutomation)
         {
             int activeLoadedThreads = ComputeActiveLoadedThreads();
-            bool isGameActive = (!string.IsNullOrWhiteSpace(_lastHudFpsText) && !_lastHudFpsText.Contains("Idle", StringComparison.OrdinalIgnoreCase))
-                                || (RadeonTelemetry.IsLiveData && RadeonTelemetry.GpuLoadPercent >= 45);
+            bool isGameActive = HasAnyLiveGpuTelemetry && GetUnifiedLiveGpuTelemetry().GpuLoadPercent >= 45;
+            double? freshTempC = (sensors.IsLiveSmuData && !sensors.IsCachedFallback) ? sensors.TctlTempC : null;
             _hybridOcEngine.TickDynamicTable(
                 AverageLoadPercent,
                 activeLoadedThreads,
-                sensors.TctlTempC,
-                sensors.PackagePowerWatts,
-                sensors.EdcAmps,
+                freshTempC,
+                sensors.IsCachedFallback ? null : sensors.PackagePowerWatts,
+                sensors.IsCachedFallback ? null : sensors.EdcAmps,
                 isGameActive,
                 newHybridWheaCount,
                 SelectedProfile,
@@ -1204,7 +1223,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         tickSw.Stop();
         _watchdog.RecordTickPerformance(tickSw.Elapsed.TotalMilliseconds);
         TickDiagnosticWatchdog();
-        if (IsEasyMode) RefreshEzModeProperties();
+        PublishHypeBoostBridgeTick();
+        if (IsEasyMode && !IsWindowHiddenInTray) RefreshEzModeProperties();
 
         TelemetrySampled?.Invoke(this, (AverageClockMHz, PeakClockMHz, AverageLoadPercent, ProTelemetry.CurrentVdroopMv, LiveTempValue));
     }
@@ -1216,11 +1236,60 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         AppendLog("[Pro Telemetry] Picchi sessione (Vdroop, Clock Stretch, Tctl, Vcore Min/Max) azzerati.");
     }
 
-    public SmuApplyResult ApplyActiveModeToSmu()
+    private void OnCoordinatorStateChanged()
+    {
+        var disp = Application.Current?.Dispatcher;
+        if (disp != null && disp.Thread.IsAlive && !disp.HasShutdownStarted && !disp.HasShutdownFinished && !disp.CheckAccess())
+        {
+            disp.BeginInvoke(NotifyAllOperationGuardsChanged);
+        }
+        else
+        {
+            NotifyAllOperationGuardsChanged();
+        }
+    }
+
+    private static HardwareApplyStatus CombineSmuStatuses(params SmuApplyResult[] results)
+    {
+        if (results.Length == 0) return HardwareApplyStatus.Unknown;
+        if (results.Any(r => r.Status == HardwareApplyStatus.Cancelled)) return HardwareApplyStatus.Cancelled;
+        if (results.Any(r => r.SimulatedOnly || r.Status == HardwareApplyStatus.Simulated)) return HardwareApplyStatus.Simulated;
+        if (results.All(r => r.Status == HardwareApplyStatus.Verified && r.Success)) return HardwareApplyStatus.Verified;
+        if (results.All(r => r.Success) && results.Any(r => r.Status == HardwareApplyStatus.AppliedUnverified))
+            return HardwareApplyStatus.AppliedUnverified;
+        if (results.Any(r => r.Success || r.Status is HardwareApplyStatus.Partial or HardwareApplyStatus.AppliedUnverified))
+            return HardwareApplyStatus.Partial;
+        if (results.All(r => r.Status == HardwareApplyStatus.Unsupported)) return HardwareApplyStatus.Unsupported;
+        return HardwareApplyStatus.Failed;
+    }
+
+    public bool ResumeAutomationsExplicitly()
+    {
+        bool resumed = _hwCoordinator.ResumeAutomations(requireIdleAndReconciled: true);
+        if (resumed)
+        {
+            AppendLog("[Coordinator] Automatismi (Hybrid OC / App-Aware) riattivati su conferma esplicita utente.");
+        }
+        else
+        {
+            AppendLog($"[Coordinator] Impossibile riattivare automatismi: stato={_hwCoordinator.CurrentState}, residualWrites={_hwCoordinator.HasUncertainResidualWrites}.");
+        }
+        return resumed;
+    }
+
+    public SmuApplyResult ApplyActiveModeToSmu(bool explicitUserResumeAutomations = false)
     {
         if (SelectedProfile == null)
         {
-            return new SmuApplyResult { Success = false, Message = "Nessun profilo attivo." };
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Failed, Message = "Nessun profilo attivo." };
+        }
+
+        // P0-04 & N01 Guard: NEVER allow direct SMU apply while an exclusive tuner, EmergencyReset or ShuttingDown is active!
+        if (_hwCoordinator.CurrentState is HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown || _hwCoordinator.IsBusy)
+        {
+            string blockedMsg = $"Applicazione profilo bloccata: operazione prioritaria in corso ({_hwCoordinator.CurrentState}: {_hwCoordinator.ActiveOperationName}).";
+            LastSmuActionBanner = blockedMsg;
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Cancelled, Message = blockedMsg };
         }
 
         SaveCurrentProfile();
@@ -1234,31 +1303,45 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 break;
 
             case OperatingMode.Pbo2CurveOptimizer:
-                var pbo = _smuBridge.ApplyPboLimits(ActivePpt, ActiveTdc, ActiveEdc, ActiveThermalLimit, ActivePboScalar);
+                var pbo = _smuBridge.ApplyPboLimits(ActivePpt, ActiveTdc, ActiveEdc, ActiveThermalLimit, ActivePboScalar, boostOverrideOffsetMHz: ActiveBoostOverride);
                 var co = _smuBridge.ApplyPerCoreCurveOptimizer(SelectedProfile.PerCoreCoOffsets);
+                var pboCoStatus = CombineSmuStatuses(pbo, co);
+                bool pboCoOk = pbo.Success && co.Success && !pbo.SimulatedOnly && !co.SimulatedOnly;
                 res = new SmuApplyResult
                 {
-                    Success = pbo.Success || co.Success,
-                    SimulatedOnly = pbo.SimulatedOnly,
-                    Message = $"{pbo.Message} | {co.Message}"
+                    Success = pboCoOk,
+                    SimulatedOnly = pbo.SimulatedOnly || co.SimulatedOnly,
+                    Status = pboCoStatus,
+                    ParameterOutcomes = pbo.ParameterOutcomes.Concat(co.ParameterOutcomes).ToArray(),
+                    Message = $"[{pboCoStatus}] {pbo.Message} | {co.Message}"
                 };
                 break;
 
             case OperatingMode.HybridOcDynamic:
-                var pboHyb = _smuBridge.ApplyPboLimits(ActivePpt, ActiveTdc, ActiveEdc, ActiveThermalLimit, ActivePboScalar);
+                var pboHyb = _smuBridge.ApplyPboLimits(ActivePpt, ActiveTdc, ActiveEdc, ActiveThermalLimit, ActivePboScalar, boostOverrideOffsetMHz: ActiveBoostOverride);
                 var coHyb = _smuBridge.ApplyPerCoreCurveOptimizer(SelectedProfile.PerCoreCoOffsets);
-                HybridOcEnabled = true;
+                var hybStatus = CombineSmuStatuses(pboHyb, coHyb);
+                bool hybOk = pboHyb.Success && coHyb.Success && !pboHyb.SimulatedOnly && !coHyb.SimulatedOnly;
+                if (hybOk && explicitUserResumeAutomations)
+                {
+                    _hwCoordinator.ResumeAutomations(requireIdleAndReconciled: true);
+                }
+                if (hybOk) HybridOcEnabled = true;
                 res = new SmuApplyResult
                 {
-                    Success = true,
-                    SimulatedOnly = !_smuBridge.LiveSmuWriteReady,
-                    Message = $"Hybrid OC Dinamico attivo (P1 PBO2/CO ↔ P2 {ActiveManualFreqMHz} MHz @ {ActiveManualVoltageV:F3}V, Watchdog {HybridThermalAbortC}°C) | {pboHyb.Message} | {coHyb.Message}"
+                    Success = hybOk,
+                    SimulatedOnly = pboHyb.SimulatedOnly || coHyb.SimulatedOnly,
+                    Status = hybStatus,
+                    ParameterOutcomes = pboHyb.ParameterOutcomes.Concat(coHyb.ParameterOutcomes).ToArray(),
+                    Message = hybOk
+                        ? $"Hybrid OC Dinamico [{hybStatus}] (P1 PBO2/CO ↔ P2 {ActiveManualFreqMHz} MHz @ {ActiveManualVoltageV:F3}V, Watchdog {HybridThermalAbortC}°C) | {pboHyb.Message} | {coHyb.Message}"
+                        : $"⚠ Hybrid OC [{hybStatus}] ({pboHyb.Message} | {coHyb.Message})"
                 };
                 break;
 
             case OperatingMode.ManualAllCoreOc:
                 HybridOcEnabled = false;
-                res = _smuBridge.ApplySafeAllCoreOc(ActiveManualFreqMHz, ActiveManualVoltageV);
+                res = _smuBridge.ApplySafeAllCoreOc(ActiveManualFreqMHz, ActiveManualVoltageV, ProfileRowScope.ManualAllCore);
                 break;
 
             default:
@@ -1266,19 +1349,85 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 break;
         }
 
+        // N01 Guard: Lift automation suspension ONLY on explicit user command AND after verified apply (never implicitly!)
+        if (explicitUserResumeAutomations && res.IsFullyVerified)
+        {
+            _hwCoordinator.ResumeAutomations(requireIdleAndReconciled: true);
+        }
+
+        if (res.Success && !res.SimulatedOnly)
+        {
+            RecordVerifiedCpuSnapshot();
+        }
+        RefreshPendingHardwareDiffs();
+        UpdateTelemetryPollingCadence();
+
         LastSmuActionBanner = res.Message;
         AppendLog(res.Message);
         return res;
     }
 
-    public SmuApplyResult RevertToSafeStock()
+    /// <summary>
+    /// P0-03 &amp; N01 Highest-Priority Emergency Stock Revert (Ctrl+Alt+S / Tray / UI / Sensor-Loss):
+    /// Atomically suspends Hybrid OC &amp; App-Aware automations, increments OperationEpoch, cancels EVERY active
+    /// tuner/stress/benchmark CTS, drains in-flight hardware writes, preserves the user's saved profile untouched,
+    /// NEVER invokes ApplyActiveModeToSmu or ResumeAutomations, and executes a fenced stock revert.
+    /// </summary>
+    public SmuApplyResult RevertToSafeStock() =>
+        RevertToSafeStockInternal("Ctrl+Alt+S / RevertToSafeStock");
+
+    private SmuApplyResult RevertToSafeStockInternal(string reason)
     {
-        HybridOcEnabled = false;
-        ActiveMode = OperatingMode.StockEco;
-        var res = _smuBridge.RevertToSafeStock();
-        LastSmuActionBanner = res.Message;
-        AppendLog(res.Message);
-        return res;
+        using var emergencyLease = _hwCoordinator.BeginEmergencyReset(reason);
+        _suppressActiveModeAutoApply = true;
+        try
+        {
+            if (_hybridOcEnabled)
+            {
+                _hybridOcEnabled = false;
+                if (SelectedProfile != null)
+                {
+                    _hybridOcEngine.SetEnabled(false, SelectedProfile, BuildHybridConfig(), GetSingleCoreTierRow());
+                }
+                OnPropertyChanged(nameof(HybridOcEnabled));
+            }
+            HybridOcStateBadge = "EMERGENCY RESET...";
+        }
+        finally
+        {
+            _suppressActiveModeAutoApply = false;
+        }
+
+        var res = _smuBridge.RevertToSafeStock(emergencyLease.Epoch);
+        bool fullyConfirmed = res.IsFullyVerified && emergencyLease.DrainedAllWriters;
+        if (fullyConfirmed)
+        {
+            _hwCoordinator.MarkResidualWritesReconciled();
+            HybridOcStateBadge = "SAFETY REVERT (Stock verificato)";
+        }
+        else
+        {
+            HybridOcStateBadge = "⚠ STATO SCONOSCIUTO (Reset non verificato)";
+        }
+
+        string drainNote = emergencyLease.DrainedAllWriters
+            ? string.Empty
+            : " [ATTENZIONE: scritture precedenti non drenate entro il timeout — stato da riconciliare]";
+        string banner = fullyConfirmed
+            ? $"✓ Ripristino Stock verificato ({reason}): tutti i tuner e gli automatismi sono sospesi fino a riattivazione manuale. {res.Message}"
+            : $"⚠ ATTENZIONE: Ripristino Stock NON completamente verificato ({reason} — automatismi sospesi per sicurezza): {res.Message}{drainNote}";
+        LastSmuActionBanner = banner;
+        AppendLog(banner);
+        return fullyConfirmed
+            ? res
+            : new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = res.SimulatedOnly,
+                Status = res.SimulatedOnly ? HardwareApplyStatus.Simulated : (emergencyLease.DrainedAllWriters ? res.Status : HardwareApplyStatus.Unknown),
+                ParameterOutcomes = res.ParameterOutcomes,
+                Message = banner
+            };
     }
 
     public void ReinitializeSmuBridge()
@@ -1335,6 +1484,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
             SaveCurrentProfile();
+            RefreshPendingHardwareDiffs();
         }
     }
 
@@ -1360,10 +1510,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         return res;
     }
 
-    public async Task ExecuteStartupAutoApplyAsync()
+    public async Task ExecuteStartupAutoApplyAsync(int stabilizationDelayMs = 5000)
     {
-        if (!App.IsStartupLaunch && !_appSettings.AutoApplyOnStartup)
+        // P1-09 FIX: Respect current user opt-in preference UNCONDITIONALLY even if App.IsStartupLaunch == true!
+        if (!_appSettings.AutoApplyOnStartup)
         {
+            AppendLog("[Avvio Windows] Auto-apply disattivato nelle preferenze: nessuna scrittura SMU eseguita.");
             return;
         }
 
@@ -1377,19 +1529,32 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         try
         {
-            var res = ApplyActiveModeToSmu();
-            // Keep Hybrid OC OFF at startup so user activates it intentionally each session (saved target clock/voltage are preserved!)
-            AppendLog($"[Avvio Windows] Profilo '{SelectedProfile?.Name}' applicato: {res.Message}");
+            var res = ApplyActiveModeToSmu(explicitUserResumeAutomations: false);
+            AppendLog($"[Avvio Windows] Profilo '{SelectedProfile?.Name}' [{res.Status}]: {res.Message}");
 
-            // Keep PendingApplyGuard armed briefly so a BSOD during initial load clears safely on next reboot
-            await Task.Delay(5000);
-            _settingsService.MarkStartupApplySucceeded(_appSettings);
+            // P1-09: Keep PendingApplyGuard armed on failure, partial apply, or unverified/simulated state!
+            if (!res.IsFullyVerified)
+            {
+                AppendLog("[Avvio Windows] ⚠ Applicazione avvio NON completamente verificata — PendingApplyGuard mantenuta armata per sicurezza.");
+                return;
+            }
+
+            if (stabilizationDelayMs > 0)
+            {
+                await Task.Delay(stabilizationDelayMs);
+            }
+
+            if (!_settingsService.MarkStartupApplySucceeded(_appSettings))
+            {
+                AppendLog("[Avvio Windows] ⚠ Impossibile salvare lo stato di conferma post-avvio su disco (guardia mantenuta).");
+                return;
+            }
             AppendLog("[Avvio Windows] Controllo stabilità post-avvio superato (guardia anti-crash disattivata).");
         }
         catch (Exception ex)
         {
-            _settingsService.MarkStartupApplySucceeded(_appSettings);
-            AppendLog($"[Avvio Windows] Errore durante applicazione automatica: {ex.Message}");
+            // P1-09 CRITICAL FIX: NEVER clear PendingApplyGuard inside catch!
+            AppendLog($"[Avvio Windows] Errore durante applicazione automatica (guardia anti-crash conservata): {ex.Message}");
         }
     }
 
@@ -1435,16 +1600,24 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public async Task StartDiagnosticAsync(bool singleCoreOnly)
     {
         if (!CanStartDiagnostic) return;
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.CpuTuning, "Auto-Tuner CO", out var opLease, out string reject))
+        {
+            DiagnosticStatus = reject;
+            return;
+        }
 
         var targets = singleCoreOnly && SelectedCore != null
             ? new List<CoreTelemetry> { SelectedCore }
             : Cores.ToList();
 
-        if (targets.Count == 0) return;
+        if (targets.Count == 0) { opLease?.Dispose(); return; }
 
         IsDiagnosticRunning = true;
         DiagnosticProgress = 0;
         _diagnosticCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_diagnosticCts);
+        using var leaseScope = opLease;
+        using var epochScope = _smuBridge.EnterOperationWriteScope(opLease!.Epoch);
 
         foreach (var c in targets)
         {
@@ -1478,15 +1651,22 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             // Stage 0: Capture TRUE Stock (CO=0) per-core + all-core AVX2 IPC baseline BEFORE going negative!
             await CaptureAutoTunerStockIpcBaselinesAsync(targets, _diagnosticCts.Token);
 
-            await _stressEngine.RunDiagnosticAsync(
+            // P1-03: Capture actual diagnostic results to distinguish complete vs partial/failed runs!
+            var diagResults = await _stressEngine.RunDiagnosticAsync(
                 Topology, targets, options, _diagnosticCts.Token,
                 onCoreCompletedAsync: HandleCoreTestCompletedAsync);
 
-            // Stage 2: Verify real Multi-Core AVX2 throughput >= Stock CO=0 (auto +5 backoff if stretching!)
-            await VerifyAllCoreMultiThreadNoStretchAsync(targets, _diagnosticCts.Token);
+            int testedCoreIds = diagResults.Select(r => r.PhysicalCoreIndex).Distinct().Count();
+            bool anyUnresolvedError = targets.Any(c => c.DiagnosticState is CoreDiagnosticState.Unstable or CoreDiagnosticState.WheaDetected);
+            bool allTargetsCovered = testedCoreIds >= targets.Count && !anyUnresolvedError && !_diagnosticCts.IsCancellationRequested;
+
+            // Stage 2: Verify real Multi-Core AVX2 throughput >= Stock CO=0 (re-tests after backoff — P1-05!)
+            var mcStretchRes = await VerifyAllCoreMultiThreadNoStretchAsync(targets, _diagnosticCts.Token);
 
             var createdProfile = SaveAutoTunerCoAsNewProfile();
-            if (AutoCalibrateProfilesTableAndEnableHybrid && !_diagnosticCts.IsCancellationRequested)
+            bool scOk = false;
+            string scSummary = string.Empty;
+            if (allTargetsCovered && AutoCalibrateProfilesTableAndEnableHybrid && !_diagnosticCts.IsCancellationRequested)
             {
                 DiagnosticProgress = 80;
                 DiagnosticStatus = "Sequenza Completa: Fase A (Max Clock 1T ogni singolo core) -> Fase B (Scalata All-Core) -> Fase C (ALL AVX2) -> Hybrid OC...";
@@ -1499,24 +1679,48 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     stepMHz: 25,
                     testEveryCoreIndividually: true,
                     escalateAllCoreFromScratch: true);
-                if (scRes.Success)
+                scSummary = scRes.Summary;
+                if (scRes.Success && scRes.LiveHardwareVerified && scRes.Avx2Certified)
                 {
+                    scOk = true;
                     UpdateProfilesTableFromSingleCoreOc(scRes);
                     SingleCoreOcProgress = 100;
                     SingleCoreOcStatus = scRes.Summary;
                     HybridOcEnabled = true;
                     AppendLog($"[Auto-Tuner -> Hybrid OC] Sequenza completa terminata! Profiles Table calibrata e Hybrid OC Dinamico attivato automaticamente! ({scRes.Summary})");
                 }
+                else
+                {
+                    SingleCoreOcStatus = scRes.Summary;
+                    AppendLog($"[Auto-Tuner -> Hybrid OC] ⚠ Calibrazione completa NON certificata: {scRes.Summary} (Hybrid OC NON attivato).");
+                }
+            }
+
+            bool fullDiagVerified = allTargetsCovered && mcStretchRes.Verified && (!AutoCalibrateProfilesTableAndEnableHybrid || scOk);
+            if (fullDiagVerified)
+            {
+                createdProfile.MarkHardwareCertified();
+                _profileService.SaveProfile(createdProfile);
+            }
+            else
+            {
+                createdProfile.InvalidateCertification();
+                _profileService.SaveProfile(createdProfile);
             }
 
             DiagnosticProgress = 100;
-            DiagnosticStatus = AutoCalibrateProfilesTableAndEnableHybrid
-                ? $"Auto-Tuner + Profiles Table (1T-4T / 5T-8T / GAME / AVX2) completati! '{createdProfile.Name}' salvato e Hybrid OC Dinamico ATTIVO."
-                : $"Auto-Tuner completato (zero Clock Stretching)! Creato e attivato '{createdProfile.Name}'.";
-            AppendLog($"[Auto-Save] Creato nuovo profilo dedicato '{createdProfile.Name}' (visibile nel Control Center).");
+            DiagnosticStatus = fullDiagVerified
+                ? (AutoCalibrateProfilesTableAndEnableHybrid
+                    ? $"Auto-Tuner + Profiles Table completati e verificati! '{createdProfile.Name}' salvato e Hybrid OC Dinamico ATTIVO."
+                    : $"Auto-Tuner completato (zero Clock Stretching)! Creato e verificato '{createdProfile.Name}'.")
+                : $"⚠ Auto-Tuner salvato come BOZZA/PARZIALE ('{createdProfile.Name}'): coperti {testedCoreIds}/{targets.Count} core, MC={mcStretchRes.Summary}{(AutoCalibrateProfilesTableAndEnableHybrid && !scOk ? $" | Hybrid: {scSummary}" : "")}";
+            AppendLog($"[Auto-Save] '{createdProfile.Name}' salvato (certificato={fullDiagVerified}).");
             RefreshWheaEvents();
             RefreshAiPredictions();
-            await TryAutoUploadCloudFleetAsync("Auto-Tuner CO");
+            if (fullDiagVerified)
+            {
+                await TryAutoUploadCloudFleetAsync("Auto-Tuner CO");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -1537,31 +1741,85 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void DiscardCrashCheckpoint() => _checkpointService.ClearCheckpoint();
 
-    /// <summary>
-    /// Automatically recovers the last proven stable state after a BSOD/unexpected reboot during tuning,
-    /// trains the local ML model on the crashed frequency/CO, and persists the recovered profile immediately.
-    /// </summary>
-    public (int SafeFreqMHz, int ResumeVerifyFreqMHz, string Summary) RecoverStableStateFromCrashCheckpoint(TuningCheckpoint cp)
+    public enum CrashRecoveryRoute
     {
+        RejectInvalid,
+        ResumeGamingOc,
+        ResumeAllCoreOc,
+        RestartSingleCoreFresh,
+        KeepSafeRecovered
+    }
+
+    /// <summary>
+    /// P0-05: Pure, side-effect-free validation and exhaustive routing of a crash checkpoint
+    /// BEFORE mutating ML, cores, profiles or starting any tuner.
+    /// </summary>
+    public (bool IsValid, CrashRecoveryRoute Route, int SafeFreqMHz, int ResumeFreqMHz, string TunerLabel, string Reason)
+        PlanCrashCheckpointRecovery(TuningCheckpoint? cp, bool userConfirmedResume)
+    {
+        var (ok, status, reason) = TuningCheckpointService.ValidateCheckpoint(cp, Topology);
+        if (!ok || cp == null)
+        {
+            return (false, CrashRecoveryRoute.RejectInvalid, Safety.DefaultAllCoreFreqMHz, Safety.DefaultAllCoreFreqMHz, "Sconosciuto", $"{status}: {reason}");
+        }
+
         int safeFreq = TuningCheckpointService.ComputeRecoveredSafeFreqMHz(cp, Safety);
         int resumeFreq = TuningCheckpointService.ComputeResumeVerifyFreqMHz(cp, Safety);
-        double safeVolt = cp.LastStableVoltageV > 0.8
+
+        if (cp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, userConfirmedResume ? CrashRecoveryRoute.ResumeGamingOc : CrashRecoveryRoute.KeepSafeRecovered,
+                safeFreq, resumeFreq, "Gaming OC Auto", "OK");
+        }
+        if (cp.TunerKind.Equals("AllCoreOc", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, userConfirmedResume ? CrashRecoveryRoute.ResumeAllCoreOc : CrashRecoveryRoute.KeepSafeRecovered,
+                safeFreq, resumeFreq, "Auto-Tuner All-Core OC", "OK");
+        }
+        if (cp.TunerKind.Equals("SingleCoreTableOc", StringComparison.OrdinalIgnoreCase))
+        {
+            // P0-05: NEVER route SingleCoreTableOc to ResumeAllCoreOc! Offer a fresh Single-Core test instead.
+            return (true, userConfirmedResume ? CrashRecoveryRoute.RestartSingleCoreFresh : CrashRecoveryRoute.KeepSafeRecovered,
+                safeFreq, safeFreq, "Single-Core OC (1T-4T)", "OK");
+        }
+
+        return (false, CrashRecoveryRoute.RejectInvalid, Safety.DefaultAllCoreFreqMHz, Safety.DefaultAllCoreFreqMHz, "Sconosciuto", $"Tipo sconosciuto: {cp.TunerKind}");
+    }
+
+    /// <summary>
+    /// P0-05: Recovers ONLY verified stable state after user choice and checkpoint validation.
+    /// Never mutates ML/cores/profiles on invalid checkpoints and never converts SingleCoreTableOc into All-Core OC!
+    /// </summary>
+    public (int SafeFreqMHz, int ResumeVerifyFreqMHz, string Summary) RecoverStableStateFromCrashCheckpoint(TuningCheckpoint cp, bool recordCrashObservation = false)
+    {
+        var (isValid, _, safeFreq, resumeFreq, _, reason) = PlanCrashCheckpointRecovery(cp, userConfirmedResume: false);
+        if (!isValid)
+        {
+            string rejectMsg = $"[Crash Recovery] Checkpoint scartato senza modifiche ({reason}).";
+            AppendLog(rejectMsg);
+            return (Safety.DefaultAllCoreFreqMHz, Safety.DefaultAllCoreFreqMHz, rejectMsg);
+        }
+
+        double safeVolt = cp.LastStableWasVerified && cp.LastStableVoltageV > 0.8
             ? Safety.ClampVoltage(cp.LastStableVoltageV)
-            : (cp.AttemptedVoltageV > 0.8 ? Safety.ClampVoltage(cp.AttemptedVoltageV) : Safety.DefaultAllCoreVoltageV);
+            : Safety.DefaultAllCoreVoltageV;
 
-        // Feed the crash into the local Online ML model as a hard instability observation!
-        int mlCore = cp.AttemptedCoreIndex >= 0 ? cp.AttemptedCoreIndex : 0;
-        int mlCo = cp.AttemptedCoreIndex >= 0 ? cp.AttemptedCoreCo : (Cores.FirstOrDefault()?.CurveOptimizerOffset ?? 0);
-        _mlEngine.ObserveCoreTest(
-            Topology,
-            mlCore,
-            testedCo: mlCo,
-            freqMHz: cp.AttemptedFreqMHz > 500 ? cp.AttemptedFreqMHz : safeFreq,
-            voltV: safeVolt,
-            passed: false,
-            hadWhea: true);
+        // P0-05: Defer ML learning unless explicitly requested on an accepted, validated crash checkpoint (and NEVER mark hadWhea=true!)
+        if (recordCrashObservation && cp.LastStableWasVerified)
+        {
+            int mlCore = cp.AttemptedCoreIndex >= 0 && cp.AttemptedCoreIndex < Topology.PhysicalCores ? cp.AttemptedCoreIndex : 0;
+            int mlCo = cp.AttemptedCoreIndex >= 0 ? cp.AttemptedCoreCo : (Cores.FirstOrDefault()?.CurveOptimizerOffset ?? 0);
+            _mlEngine.ObserveCoreTest(
+                Topology,
+                mlCore,
+                testedCo: mlCo,
+                freqMHz: cp.AttemptedFreqMHz > 500 ? cp.AttemptedFreqMHz : safeFreq,
+                voltV: safeVolt,
+                passed: false,
+                hadWhea: false);
+        }
 
-        // Restore any verified per-core CO & peaks saved before crash
+        // Restore any verified per-core CO & peaks saved before crash (strictly validated core IDs)
         if (cp.VerifiedCoByCore.Count > 0)
         {
             _isApplyingProfile = true;
@@ -1587,58 +1845,84 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             }
         }
 
-        if (cp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase))
+        if (cp.TunerKind.Equals("SingleCoreTableOc", StringComparison.OrdinalIgnoreCase))
         {
-            var recoveredRes = new PerCoreOcResult
-            {
-                Success = true,
-                GeneratedGamingProfile = PerCoreOcAutoTuner.BuildAutoGamingProfile(
-                    Topology,
-                    cp.VerifiedCoByCore.Count > 0 ? cp.VerifiedCoByCore : Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset),
-                    cp.MeasuredPeakMHzByCore.Count > 0 ? cp.MeasuredPeakMHzByCore : Cores.ToDictionary(c => c.CoreIndex, c => safeFreq),
-                    safeFreq,
-                    safeVolt),
-                MeasuredPeakMHzPerCore = cp.MeasuredPeakMHzByCore,
-                OptimalCoPerCore = cp.VerifiedCoByCore.Count > 0 ? cp.VerifiedCoByCore : Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset),
-                MeasuredAllGameMHz = safeFreq,
-                ValidatedGamingVoltageV = safeVolt,
-                UsedActiveFreqOverclock = Safety.SupportsManualAllCoreOc,
-                Summary = $"Recuperato dopo crash a {cp.AttemptedFreqMHz} MHz -> ultimo stabile {safeFreq} MHz @ {safeVolt:F3}V"
-            };
-
-            var gp = recoveredRes.GeneratedGamingProfile;
-            var existing = Profiles.FirstOrDefault(p => p.Name.Equals(gp.Name, StringComparison.OrdinalIgnoreCase));
-            if (existing != null) Profiles[Profiles.IndexOf(existing)] = gp;
-            else Profiles.Add(gp);
-
-            ActiveManualFreqMHz = safeFreq;
-            ActiveManualVoltageV = safeVolt;
-            _profileService.SaveProfile(gp);
-            SelectedProfile = gp;
-            UpdateProfilesTableFromGamingOc(recoveredRes);
-            PerCoreGamingOcStatus = recoveredRes.Summary;
+            string scMsg = $"Recupero Single-Core OC dopo crash a {cp.AttemptedFreqMHz} MHz (Core #{cp.AttemptedCoreIndex}): frequenza single-core NON applicata All-Core; profili All-Core lasciati intatti.";
+            SingleCoreOcStatus = scMsg;
+            RefreshAiPredictions();
+            RefreshAutoTunerProfileCards();
+            LastSmuActionBanner = scMsg;
+            AppendLog($"[Crash Recovery SingleCore] {scMsg}");
+            return (safeFreq, safeFreq, scMsg);
         }
-        else
+        else if (cp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase))
         {
-            var recoveredAllCore = new AllCoreOcResult
+            if (cp.LastStableWasVerified)
             {
-                Success = true,
-                RecommendedFreqMHz = safeFreq,
-                RecommendedVoltageV = safeVolt,
-                StoppedByWheaOrError = true,
-                Summary = $"Recuperato dopo crash a {cp.AttemptedFreqMHz} MHz -> ultimo stabile {safeFreq} MHz @ {safeVolt:F3}V"
-            };
-            ActiveManualFreqMHz = safeFreq;
-            ActiveManualVoltageV = safeVolt;
-            SaveCurrentProfile();
-            UpdateProfilesTableFromAllCoreOc(recoveredAllCore);
-            AllCoreTuneStatus = recoveredAllCore.Summary;
+                var recoveredRes = new PerCoreOcResult
+                {
+                    Success = true,
+                    GeneratedGamingProfile = PerCoreOcAutoTuner.BuildAutoGamingProfile(
+                        Topology,
+                        cp.VerifiedCoByCore.Count > 0 ? cp.VerifiedCoByCore : Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset),
+                        cp.MeasuredPeakMHzByCore.Count > 0 ? cp.MeasuredPeakMHzByCore : Cores.ToDictionary(c => c.CoreIndex, c => safeFreq),
+                        safeFreq,
+                        safeVolt),
+                    MeasuredPeakMHzPerCore = cp.MeasuredPeakMHzByCore,
+                    OptimalCoPerCore = cp.VerifiedCoByCore.Count > 0 ? cp.VerifiedCoByCore : Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset),
+                    MeasuredAllGameMHz = safeFreq,
+                    ValidatedGamingVoltageV = safeVolt,
+                    UsedActiveFreqOverclock = Safety.SupportsManualAllCoreOc,
+                    Summary = $"Recuperato dopo crash a {cp.AttemptedFreqMHz} MHz -> ultimo step verificato {safeFreq} MHz @ {safeVolt:F3}V"
+                };
+
+                var gp = recoveredRes.GeneratedGamingProfile;
+                var existing = Profiles.FirstOrDefault(p => p.Name.Equals(gp.Name, StringComparison.OrdinalIgnoreCase));
+                if (existing != null) Profiles[Profiles.IndexOf(existing)] = gp;
+                else Profiles.Add(gp);
+
+                ActiveManualFreqMHz = safeFreq;
+                ActiveManualVoltageV = safeVolt;
+                _profileService.SaveProfile(gp);
+                SelectedProfile = gp;
+                UpdateProfilesTableFromGamingOc(recoveredRes);
+                PerCoreGamingOcStatus = recoveredRes.Summary;
+            }
+            else
+            {
+                PerCoreGamingOcStatus = $"Crash durante Gaming OC a {cp.AttemptedFreqMHz} MHz senza step verificato precedente -> profilo lasciato intatto.";
+            }
+        }
+        else if (cp.TunerKind.Equals("AllCoreOc", StringComparison.OrdinalIgnoreCase))
+        {
+            if (cp.LastStableWasVerified)
+            {
+                var recoveredAllCore = new AllCoreOcResult
+                {
+                    Success = true,
+                    RecommendedFreqMHz = safeFreq,
+                    RecommendedVoltageV = safeVolt,
+                    StoppedByWheaOrError = true,
+                    Summary = $"Recuperato dopo crash a {cp.AttemptedFreqMHz} MHz -> ultimo step verificato {safeFreq} MHz @ {safeVolt:F3}V"
+                };
+                ActiveManualFreqMHz = safeFreq;
+                ActiveManualVoltageV = safeVolt;
+                SaveCurrentProfile();
+                UpdateProfilesTableFromAllCoreOc(recoveredAllCore);
+                AllCoreTuneStatus = recoveredAllCore.Summary;
+            }
+            else
+            {
+                AllCoreTuneStatus = $"Crash durante All-Core OC a {cp.AttemptedFreqMHz} MHz senza step verificato precedente -> profilo lasciato intatto.";
+            }
         }
 
         RefreshAiPredictions();
         RefreshAutoTunerProfileCards();
 
-        string msg = $"Crash Recovery completato: ultimo step stabile {safeFreq} MHz @ {safeVolt:F3}V salvato (crash rilevato a {cp.AttemptedFreqMHz} MHz).";
+        string msg = cp.LastStableWasVerified
+            ? $"Crash Recovery completato: ultimo step verificato {safeFreq} MHz @ {safeVolt:F3}V recuperato (crash a {cp.AttemptedFreqMHz} MHz)."
+            : $"Crash Recovery: nessuno step verificato salvato prima del crash a {cp.AttemptedFreqMHz} MHz; profilo invariato.";
         LastSmuActionBanner = msg;
         AppendLog($"[Crash Recovery] {msg}");
         return (safeFreq, resumeFreq, msg);
@@ -1647,6 +1931,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public async Task StartAllCoreAutoTuneAsync(TuningCheckpoint? resumeFromCrash = null)
     {
         if (!CanStartAllCoreTune) return;
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.CpuTuning, "All-Core Auto-Tuner", out var opLease, out string reject))
+        {
+            AllCoreTuneStatus = reject;
+            return;
+        }
 
         if (resumeFromCrash != null)
         {
@@ -1660,6 +1949,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         IsAllCoreTuning = true;
         AllCoreTuneProgress = resumeFromCrash != null ? 80 : 0;
         _allCoreTuneCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_allCoreTuneCts);
+        using var leaseScope = opLease;
+        using var epochScope = _smuBridge.EnterOperationWriteScope(opLease!.Epoch);
 
         try
         {
@@ -1715,6 +2007,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public async Task StartPerCoreGamingOcAsync(TuningCheckpoint? resumeFromCrash = null)
     {
         if (!CanStartPerCoreGamingOc) return;
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.CpuTuning, "Per-Core Gaming OC", out var opLease, out string reject))
+        {
+            PerCoreGamingOcStatus = reject;
+            return;
+        }
 
         if (resumeFromCrash != null)
         {
@@ -1724,6 +2021,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         IsPerCoreGamingOcRunning = true;
         PerCoreGamingOcProgress = resumeFromCrash != null ? 80 : 0;
         _perCoreOcCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_perCoreOcCts);
+        using var leaseScope = opLease;
+        using var epochScope = _smuBridge.EnterOperationWriteScope(opLease!.Epoch);
 
         try
         {
@@ -1745,14 +2045,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     Profiles.Add(gp);
                 }
 
+                // N07 FIX: Select the new Gaming profile BEFORE updating ActiveManualFreqMHz/VoltageV
+                // so the previous profile is NEVER contaminated with the new Gaming OC clock/voltage!
+                SelectedProfile = gp;
                 if (res.UsedActiveFreqOverclock)
                 {
                     ActiveManualFreqMHz = res.MeasuredAllGameMHz;
                     ActiveManualVoltageV = res.ValidatedGamingVoltageV;
+                    if (res.Success && res.DoubleConfirmed && res.AppliedLiveToSmu)
+                        gp.MarkHardwareCertified();
                 }
 
                 _profileService.SaveProfile(gp);
-                SelectedProfile = gp;
                 UpdateProfilesTableFromGamingOc(res);
                 RefreshAutoTunerProfileCards();
                 RefreshAiPredictions();
@@ -1782,9 +2086,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public async Task StartSingleCoreTierOcAsync()
     {
         if (!CanStartSingleCoreOc) return;
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.CpuTuning, "Single-Core Tier OC", out var opLease, out string reject))
+        {
+            SingleCoreOcStatus = reject;
+            return;
+        }
         IsSingleCoreOcRunning = true;
         SingleCoreOcProgress = 0;
         _singleCoreOcCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_singleCoreOcCts);
+        using var leaseScope = opLease;
+        using var epochScope = _smuBridge.EnterOperationWriteScope(opLease!.Epoch);
 
         try
         {
@@ -1864,7 +2176,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             SaveCurrentProfile();
         }
 
-        void SetTier(string name, int freq, int vidMv, bool dynamicMode)
+        void SetTier(string name, int freq, int vidMv, bool dynamicMode, ProfileRowScope scope)
         {
             var row = ProfilesTable.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (row == null) return;
@@ -1872,6 +2184,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             row.TargetFreqMHz = Safety.ClampFrequencyMHz(freq);
             row.VidMv = vidMv;
             row.Dynamic = dynamicMode;
+            row.Scope = scope;
             row.PerCoreCo = new Dictionary<int, int>(coMap);
             row.UpdatedAtUtc = DateTime.UtcNow;
         }
@@ -1879,13 +2192,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _suppressProfilesTableSave = true;
         try
         {
-            // 1T-4T uses Active Single-Core OC on non-X3D if certified higher than base, or PBO2+CO+FMax on X3D
-            SetTier("1T-4T", res.Certified1T4TFreqMHz, vid1T, dynamicMode: !res.UsedActiveSingleCoreOc);
-            SetTier("5T-8T", res.Certified5T8TFreqMHz, vid5T, dynamicMode: !res.UsedActiveSingleCoreOc);
-            SetTier("9T-16T", res.Certified9T16TFreqMHz, vid9T, dynamicMode: !res.UsedActiveSingleCoreOc);
-            SetTier("ALL (GAME)", res.CertifiedAllGameFreqMHz, vidGame, dynamicMode: !res.UsedActiveSingleCoreOc);
-            SetTier("ALL (AVX2)", res.CertifiedAvx2FreqMHz, vidAvx, dynamicMode: !Safety.SupportsManualAllCoreOc);
-            SetTier("MANUAL OC", res.CertifiedAvx2FreqMHz, vidAvx, dynamicMode: false);
+            // P0-01: Binding ProfileRowScope prevents 1T-4T or interpolated tiers from ever being treated as ManualAllCore!
+            bool midTiersDynamic = res.MidTiersInterpolated || !res.UsedActiveSingleCoreOc;
+            SetTier("1T-4T", res.Certified1T4TFreqMHz, vid1T, dynamicMode: !res.UsedActiveSingleCoreOc,
+                scope: res.UsedActiveSingleCoreOc ? ProfileRowScope.SingleCoreOnly : ProfileRowScope.DynamicPbo);
+            SetTier("5T-8T", res.Certified5T8TFreqMHz, vid5T, dynamicMode: midTiersDynamic, scope: ProfileRowScope.DynamicPbo);
+            SetTier("9T-16T", res.Certified9T16TFreqMHz, vid9T, dynamicMode: midTiersDynamic, scope: ProfileRowScope.DynamicPbo);
+            SetTier("ALL (GAME)", res.CertifiedAllGameFreqMHz, vidGame, dynamicMode: !res.UsedActiveSingleCoreOc,
+                scope: res.UsedActiveSingleCoreOc ? ProfileRowScope.AllCoreGaming : ProfileRowScope.DynamicPbo);
+            SetTier("ALL (AVX2)", res.CertifiedAvx2FreqMHz, vidAvx, dynamicMode: !Safety.SupportsManualAllCoreOc,
+                scope: Safety.SupportsManualAllCoreOc ? ProfileRowScope.AllCoreAvx2 : ProfileRowScope.DynamicPbo);
+            SetTier("MANUAL OC", res.CertifiedAvx2FreqMHz, vidAvx, dynamicMode: false, scope: ProfileRowScope.ManualAllCore);
         }
         finally
         {
@@ -1922,7 +2239,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         AverageAiWheaRisk = Cores.Count > 0 ? Math.Round(Cores.Average(c => c.AiWheaRiskPercent), 1) : 0;
         var (score, tier) = _mlEngine.ComputeSiliconLotteryScore(
-            Topology, Cores, LatestMultiCoreScore > 0 ? LatestMultiCoreScore : null);
+            Topology, Cores, null);
         SiliconScore = score;
         SiliconTierLabel = tier;
         OnPropertyChanged(nameof(LocalMlSamples));
@@ -1989,6 +2306,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private async Task TryAutoUploadCloudFleetAsync(string triggerName)
     {
         if (!CloudFleetOptIn) return;
+        // P2-03: Never upload uncertified benchmarks or unverified active configurations as stable OC samples!
+        if (SelectedProfile == null || !SelectedProfile.IsCertificationValid())
+        {
+            AppendLog($"[Cloud Fleet Auto] ({triggerName}) Upload saltato: profilo corrente non certificato da prova di stabilità verificata.");
+            return;
+        }
         if (CloudFleetService.ResolveSubmitUrl(CloudCollectorUrl) == null) return;
 
         var payload = BuildAnonymousSubmission();
@@ -1998,13 +2321,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         AppendLog($"[Cloud Fleet Auto] ({triggerName}) {res.Message}");
         if (res.Success)
         {
-            int before = CloudFleetSamples;
+            // P2-02: Refresh from remote without artificially incrementing CloudFleetSamples if server dataset did not change!
             await SyncCloudFleetAsync();
-            if (CloudFleetSamples <= before)
-            {
-                _mlEngine.RecordCloudUploadAccepted();
-                RefreshAiPredictions();
-            }
         }
     }
 
@@ -2057,136 +2375,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             StableAllCoreMHz = ActiveManualFreqMHz,
             StableVoltageV = ActiveManualVoltageV,
             WheaCount = RecentWheaCount,
-            BenchmarkSc = LatestSingleCoreScore,
-            BenchmarkMc = LatestMultiCoreScore,
+            BenchmarkSc = 0,
+            BenchmarkMc = 0,
             AppVersion = AutoUpdateService.GetCurrentAppVersion(),
             TimestampUtc = DateTime.UtcNow
         };
-    }
-
-    public async Task StartBenchmarkAsync()
-    {
-        if (!CanStartBenchmark) return;
-
-        IsBenchmarkRunning = true;
-        BenchmarkProgress = 0;
-        _benchmarkCts = new CancellationTokenSource();
-
-        var progress = new Progress<(string Phase, double Percent)>(p =>
-        {
-            BenchmarkStatus = p.Phase;
-            BenchmarkProgress = p.Percent;
-        });
-
-        try
-        {
-            string profileLabel = SelectedProfile?.Name ?? "Default";
-            AppendLog($"Avvio Benchmark SC/MC ({BenchmarkDurationSeconds}s per fase, '{profileLabel}')...");
-            var res = await _benchmarkService.RunBenchmarkAsync(profileLabel, BenchmarkDurationSeconds, progress, _benchmarkCts.Token);
-
-            if (BenchmarkHistory.Count == 0) res.IsBaseline = true;
-
-            BenchmarkHistory.Insert(0, res);
-            var list = BenchmarkHistory.ToList();
-            _benchmarkService.SaveHistory(list);
-
-            BenchmarkHistory.Clear();
-            foreach (var item in list) BenchmarkHistory.Add(item);
-
-            LatestSingleCoreScore = res.SingleCoreScore;
-            LatestMultiCoreScore = res.MultiCoreScore;
-
-            string diagHint = string.Empty;
-            var baselineRow = list.FirstOrDefault(h => h.IsBaseline) ?? list.LastOrDefault();
-            if (baselineRow != null && baselineRow != res && baselineRow.MultiCoreScore > 0 && baselineRow.SingleCoreScore > 0)
-            {
-                double scDrop = ((res.SingleCoreScore - baselineRow.SingleCoreScore) * 100.0) / baselineRow.SingleCoreScore;
-                double mcDrop = ((res.MultiCoreScore - baselineRow.MultiCoreScore) * 100.0) / baselineRow.MultiCoreScore;
-                if (scDrop <= -2.0 || mcDrop <= -2.0)
-                {
-                    if (ProTelemetry.PeakClockStretchPercent >= 3.5)
-                        diagHint = $" • ⚠ Clock Stretching ({ProTelemetry.PeakClockStretchPercent:F1}%): alza il CO di +5 sui core spinti!";
-                    else if (ProTelemetry.ActiveLimiterLabel.Contains("PPT") || ProTelemetry.ActiveLimiterLabel.Contains("EDC") || ProTelemetry.ActiveLimiterLabel.Contains("TDC"))
-                        diagHint = $" • ⚠ {ProTelemetry.ActiveLimiterLabel} ({ActivePpt}W/{ActiveTdc}A/{ActiveEdc}A): limiti PBO più bassi della Baseline!";
-                    else
-                        diagHint = " • ⚠ Punteggio inferiore alla Baseline: verifica limiti PPT/EDC o CO troppo negativo (Clock Stretching) o app aperte in background.";
-                }
-            }
-
-            BenchmarkStatus = $"Completato! Single-Core (1T): {res.SingleCoreScore} ({res.SingleCoreDeltaText}) • Multi-Core (All): {res.MultiCoreScore} ({res.MultiCoreDeltaText}){diagHint}";
-            RefreshAiPredictions();
-            await TryAutoUploadCloudFleetAsync("Benchmark SC/MC");
-        }
-        catch (OperationCanceledException)
-        {
-            BenchmarkStatus = "Benchmark annullato.";
-        }
-        finally
-        {
-            IsBenchmarkRunning = false;
-            _benchmarkCts?.Dispose();
-            _benchmarkCts = null;
-        }
-    }
-
-    public void StopBenchmark() => _benchmarkCts?.Cancel();
-
-    public void SetSelectedBenchmarkAsBaseline()
-    {
-        if (SelectedBenchmark == null) return;
-        foreach (var item in BenchmarkHistory) item.IsBaseline = false;
-        SelectedBenchmark.IsBaseline = true;
-        var list = BenchmarkHistory.ToList();
-        _benchmarkService.SaveHistory(list);
-        BenchmarkHistory.Clear();
-        foreach (var item in list) BenchmarkHistory.Add(item);
-    }
-
-    public bool DeleteBenchmark(BenchmarkResult? item)
-    {
-        if (item == null || !BenchmarkHistory.Contains(item)) return false;
-        BenchmarkHistory.Remove(item);
-        var list = BenchmarkHistory.ToList();
-        if (list.Count > 0 && !list.Any(b => b.IsBaseline))
-        {
-            list[^1].IsBaseline = true;
-        }
-        _benchmarkService.SaveHistory(list);
-        BenchmarkHistory.Clear();
-        foreach (var b in list) BenchmarkHistory.Add(b);
-
-        if (BenchmarkHistory.Count > 0)
-        {
-            LatestSingleCoreScore = BenchmarkHistory[0].SingleCoreScore;
-            LatestMultiCoreScore = BenchmarkHistory[0].MultiCoreScore;
-        }
-        else
-        {
-            LatestSingleCoreScore = 0;
-            LatestMultiCoreScore = 0;
-        }
-        SelectedBenchmark = BenchmarkHistory.FirstOrDefault();
-        BenchmarkStatus = BenchmarkHistory.Count > 0
-            ? $"Benchmark eliminato ({BenchmarkHistory.Count} salvati in cronologia)."
-            : "Cronologia benchmark svuotata.";
-        return true;
-    }
-
-    public void ClearBenchmarkHistory()
-    {
-        BenchmarkHistory.Clear();
-        SelectedBenchmark = null;
-        _benchmarkService.SaveHistory(new List<BenchmarkResult>());
-        LatestSingleCoreScore = 0;
-        LatestMultiCoreScore = 0;
-        BenchmarkStatus = "Cronologia benchmark svuotata.";
     }
 
     public string BuildFullReport()
     {
         string activePlan = PowerPlans.FirstOrDefault(p => p.IsActive)?.Name ?? "N/D";
         return ReportService.GenerateFullDiagnosticReport(
-            Topology, SelectedProfile, Cores, WheaEvents, BenchmarkHistory, activePlan, ProTelemetry);
+            Topology, SelectedProfile, Cores, WheaEvents, Array.Empty<BenchmarkResult>(), activePlan, ProTelemetry);
     }
 
     public bool TryLaunchRyzenMaster()
@@ -2397,13 +2597,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (isManualFreqCrash && crashedFreqMHz > Safety.MinManualFreqMHz)
         {
+            // P0-06: NEVER increase voltage automatically after a crash — ONLY reduce unstable frequency ceiling!
             int safeCeilingMHz = Safety.ClampFrequencyMHz(crashedFreqMHz - 50);
             foreach (var row in ProfilesTable)
             {
                 if (row.TargetFreqMHz > safeCeilingMHz)
                 {
                     row.TargetFreqMHz = safeCeilingMHz;
-                    row.VidMv = Math.Min(maxVidMv, row.VidMv + 15);
                     row.UpdatedAtUtc = DateTime.UtcNow;
                     tableChanged = true;
                 }
@@ -2411,11 +2611,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (SelectedProfile != null && SelectedProfile.ManualAllCoreFreqMHz > safeCeilingMHz)
             {
                 SelectedProfile.ManualAllCoreFreqMHz = safeCeilingMHz;
-                SelectedProfile.ManualVoltageV = Safety.ClampVoltage(SelectedProfile.ManualVoltageV + 0.015);
                 SaveCurrentProfile();
                 RaiseProfilePropertyChanges();
             }
-            actions.Add($"Tetto frequenze Profiles Table abbassato a ≤ {safeCeilingMHz} MHz (+15 mV)");
+            actions.Add($"Tetto frequenze Profiles Table abbassato a ≤ {safeCeilingMHz} MHz (tensione invariata per sicurezza)");
         }
 
         if (isIdleCoCrash || specificWheaCoreIndex.HasValue)
@@ -2652,48 +2851,186 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public SmuApplyResult ActivateProfileTableRow(ProfileTableRow row)
     {
+        // P0-04 Guard: Refuse direct table activation while an exclusive tuner, EmergencyReset or ShuttingDown is active
+        if (_hwCoordinator.CurrentState is HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown || _hwCoordinator.IsBusy)
+        {
+            string blocked = $"Attivazione riga '{row.Name}' bloccata: {_hwCoordinator.CurrentState} ({_hwCoordinator.ActiveOperationName}) in corso.";
+            LastSmuActionBanner = blocked;
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Cancelled, Message = blocked };
+        }
+
+        var effectiveScope = row.ResolveEffectiveScope();
         if (row.IsManualOcRow && !Safety.SupportsManualAllCoreOc)
         {
             LastSmuActionBanner = Safety.X3DProtectionNote;
-            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = Safety.X3DProtectionNote };
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Status = HardwareApplyStatus.Unsupported, Message = Safety.X3DProtectionNote };
         }
 
-        row.Enabled = true;
+        // P0-01: Validate core IDs in row.PerCoreCo before any SMU write!
+        if (row.PerCoreCo != null && row.PerCoreCo.Keys.Any(k => k < 0 || k >= Math.Max(1, Topology.PhysicalCores)))
+        {
+            string badCoreMsg = $"Riga '{row.Name}' rifiutata: contiene ID core fuori range (0..{Math.Max(0, Topology.PhysicalCores - 1)}).";
+            LastSmuActionBanner = badCoreMsg;
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Failed, Message = badCoreMsg };
+        }
+
+        int safePpt = Safety.ClampPpt(row.PptWatts);
+        int safeTdc = Safety.ClampTdc(row.TdcAmps);
+        int safeEdc = Safety.ClampEdc(row.EdcAmps);
+        int safeScalar = Math.Clamp(row.PboScalar, 1, 10);
+        int safeThm = Math.Clamp(row.ThermalLimitC, 60, Safety.HardMaxThermalC);
+        int safeFreq = Safety.ClampFrequencyMHz(row.TargetFreqMHz);
+        double safeVolt = Math.Round(Safety.ClampVoltage(row.VidMv / 1000.0), 3);
+        var effectiveCo = (row.PerCoreCo != null && row.PerCoreCo.Count > 0)
+            ? new Dictionary<int, int>(row.PerCoreCo)
+            : (SelectedProfile?.PerCoreCoOffsets != null
+                ? new Dictionary<int, int>(SelectedProfile.PerCoreCoOffsets)
+                : Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset));
+
+        // P0-01 CRITICAL GUARD: A SingleCoreOnly / PerCore / DynamicPbo row (including static 1T-4T!)
+        // MUST NEVER be promoted to OperatingMode.ManualAllCoreOc or send global ApplySafeAllCoreOc!
+        bool allowGlobalManualOc = row.PermitsGlobalAllCoreOc &&
+                                   (row.IsManualOcRow || !row.Dynamic) &&
+                                   Safety.SupportsManualAllCoreOc;
+
+        SmuApplyResult res;
+        if (allowGlobalManualOc)
+        {
+            res = _smuBridge.ApplySafeAllCoreOc(safeFreq, safeVolt, effectiveScope);
+        }
+        else
+        {
+            // Safe PBO2 + Per-Core CO (+ optional FMax on non-X3D if 1T-4T), NEVER global all-core static OC!
+            int fmax = (!Safety.IsX3D && effectiveScope is ProfileRowScope.SingleCoreOnly or ProfileRowScope.PerCore &&
+                        safeFreq >= Safety.MinManualFreqMHz)
+                ? safeFreq
+                : 0;
+            var pbo = _smuBridge.ApplyPboLimits(safePpt, safeTdc, safeEdc, safeThm, safeScalar, targetFmaxMHz: fmax);
+            var co = _smuBridge.ApplyPerCoreCurveOptimizer(effectiveCo);
+            var status = CombineSmuStatuses(pbo, co);
+            bool ok = pbo.Success && co.Success && !pbo.SimulatedOnly && !co.SimulatedOnly;
+            res = new SmuApplyResult
+            {
+                Success = ok,
+                SimulatedOnly = pbo.SimulatedOnly || co.SimulatedOnly,
+                Status = status,
+                ParameterOutcomes = pbo.ParameterOutcomes.Concat(co.ParameterOutcomes).ToArray(),
+                Message = $"[{status}] {pbo.Message} | {co.Message}"
+            };
+        }
+
+        // P0-01: Postpone persisting profile & active row state until hardware apply succeeds (or is explicitly simulated)!
+        if (res.Success || res.SimulatedOnly)
+        {
+            row.Enabled = true;
+            foreach (var r in ProfilesTable) r.IsActive = ReferenceEquals(r, row);
+            SelectedProfileRow = row;
+
+            var profile = Profiles.FirstOrDefault(p => p.Name.Equals(row.Name, StringComparison.OrdinalIgnoreCase));
+            if (profile == null)
+            {
+                profile = new TuningProfile { Name = row.Name, Description = $"Profilo tabella '{row.Name}' ({Safety.Codename})" };
+                Profiles.Add(profile);
+            }
+
+            profile.Mode = allowGlobalManualOc ? OperatingMode.ManualAllCoreOc : OperatingMode.Pbo2CurveOptimizer;
+            profile.PptWatts = safePpt;
+            profile.TdcAmps = safeTdc;
+            profile.EdcAmps = safeEdc;
+            profile.PboScalar = safeScalar;
+            profile.ThermalThrottleLimitC = safeThm;
+            if (allowGlobalManualOc)
+            {
+                profile.ManualAllCoreFreqMHz = safeFreq;
+                profile.ManualVoltageV = safeVolt;
+            }
+            if (row.PerCoreCo != null && row.PerCoreCo.Count > 0)
+            {
+                profile.PerCoreCoOffsets = new Dictionary<int, int>(row.PerCoreCo);
+            }
+
+            _suppressActiveModeAutoApply = true;
+            try
+            {
+                SelectedProfile = profile;
+            }
+            finally
+            {
+                _suppressActiveModeAutoApply = false;
+            }
+            _profileService.SaveProfile(profile);
+            _profileService.SaveProfilesTable(ProfilesTable);
+            RefreshAutoTunerProfileCards();
+        }
+
+        LastSmuActionBanner = $"Profilo '{row.Name}' [{res.Status}] — {res.Message}";
+        AppendLog($"[Profiles Table] '{row.Name}' (scope={effectiveScope}): {res.Message}");
+        return res;
+    }
+
+    /// <summary>
+    /// P1-22 (T15): Applies a Profiles Table row as a transient App-Aware per-game hardware override
+    /// WITHOUT mutating SelectedProfile or overwriting user's saved desktop profile on disk!
+    /// Still strictly enforces P0-01 ProfileRowScope &amp; Coordinator exclusivity.
+    /// </summary>
+    public SmuApplyResult ApplyProfileTableRowAsSessionOverride(ProfileTableRow row)
+    {
+        if (_hwCoordinator.CurrentState is HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown || _hwCoordinator.IsBusy)
+        {
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Cancelled, Message = $"Override sessione '{row.Name}' bloccato ({_hwCoordinator.CurrentState})." };
+        }
+
+        var effectiveScope = row.ResolveEffectiveScope();
+        if (row.IsManualOcRow && !Safety.SupportsManualAllCoreOc)
+        {
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Status = HardwareApplyStatus.Unsupported, Message = Safety.X3DProtectionNote };
+        }
+
+        int safePpt = Safety.ClampPpt(row.PptWatts);
+        int safeTdc = Safety.ClampTdc(row.TdcAmps);
+        int safeEdc = Safety.ClampEdc(row.EdcAmps);
+        int safeScalar = Math.Clamp(row.PboScalar, 1, 10);
+        int safeThm = Math.Clamp(row.ThermalLimitC, 60, Safety.HardMaxThermalC);
+        int safeFreq = Safety.ClampFrequencyMHz(row.TargetFreqMHz);
+        double safeVolt = Math.Round(Safety.ClampVoltage(row.VidMv / 1000.0), 3);
+        var effectiveCo = (row.PerCoreCo != null && row.PerCoreCo.Count > 0)
+            ? new Dictionary<int, int>(row.PerCoreCo)
+            : (SelectedProfile?.PerCoreCoOffsets != null
+                ? new Dictionary<int, int>(SelectedProfile.PerCoreCoOffsets)
+                : Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset));
+
+        bool allowGlobalManualOc = row.PermitsGlobalAllCoreOc &&
+                                   (row.IsManualOcRow || !row.Dynamic) &&
+                                   Safety.SupportsManualAllCoreOc;
+
+        SmuApplyResult res;
+        if (allowGlobalManualOc)
+        {
+            res = _smuBridge.ApplySafeAllCoreOc(safeFreq, safeVolt, effectiveScope);
+        }
+        else
+        {
+            int fmax = (!Safety.IsX3D && effectiveScope is ProfileRowScope.SingleCoreOnly or ProfileRowScope.PerCore &&
+                        safeFreq >= Safety.MinManualFreqMHz)
+                ? safeFreq
+                : 0;
+            var pbo = _smuBridge.ApplyPboLimits(safePpt, safeTdc, safeEdc, safeThm, safeScalar, targetFmaxMHz: fmax);
+            var co = _smuBridge.ApplyPerCoreCurveOptimizer(effectiveCo);
+            var status = CombineSmuStatuses(pbo, co);
+            bool ok = pbo.Success && co.Success && !pbo.SimulatedOnly && !co.SimulatedOnly;
+            res = new SmuApplyResult
+            {
+                Success = ok,
+                SimulatedOnly = pbo.SimulatedOnly || co.SimulatedOnly,
+                Status = status,
+                ParameterOutcomes = pbo.ParameterOutcomes.Concat(co.ParameterOutcomes).ToArray(),
+                Message = $"[Session Override '{row.Name}'] {pbo.Message} | {co.Message}"
+            };
+        }
+
         foreach (var r in ProfilesTable) r.IsActive = ReferenceEquals(r, row);
-        SelectedProfileRow = row;
-
-        // Sync row values into a matching persistent TuningProfile
-        var profile = Profiles.FirstOrDefault(p => p.Name.Equals(row.Name, StringComparison.OrdinalIgnoreCase));
-        if (profile == null)
-        {
-            profile = new TuningProfile { Name = row.Name, Description = $"Profilo tabella '{row.Name}' ({Safety.Codename})" };
-            Profiles.Add(profile);
-        }
-
-        profile.Mode = (row.IsManualOcRow || !row.Dynamic) && Safety.SupportsManualAllCoreOc
-            ? OperatingMode.ManualAllCoreOc
-            : OperatingMode.Pbo2CurveOptimizer;
-        profile.PptWatts = Safety.ClampPpt(row.PptWatts);
-        profile.TdcAmps = Safety.ClampTdc(row.TdcAmps);
-        profile.EdcAmps = Safety.ClampEdc(row.EdcAmps);
-        profile.PboScalar = Math.Clamp(row.PboScalar, 1, 10);
-        profile.ThermalThrottleLimitC = Math.Clamp(row.ThermalLimitC, 60, Safety.HardMaxThermalC);
-        profile.ManualAllCoreFreqMHz = Safety.ClampFrequencyMHz(row.TargetFreqMHz);
-        profile.ManualVoltageV = Math.Round(Safety.ClampVoltage(row.VidMv / 1000.0), 3);
-
-        if (row.PerCoreCo.Count > 0)
-        {
-            profile.PerCoreCoOffsets = new Dictionary<int, int>(row.PerCoreCo);
-        }
-
-        SelectedProfile = profile;
-        _profileService.SaveProfile(profile);
-        _profileService.SaveProfilesTable(ProfilesTable);
-        RefreshAutoTunerProfileCards();
-
-        var res = ApplyActiveModeToSmu();
-        LastSmuActionBanner = $"Profilo '{row.Name}' attivato — {res.Message}";
-        AppendLog($"[Profiles Table] '{row.Name}' applicato: {res.Message}");
+        LastSmuActionBanner = res.Message;
+        AppendLog($"[App-Aware Session Override] '{row.Name}' (scope={effectiveScope}, desktop profile untouched): {res.Message}");
         return res;
     }
 
@@ -3017,7 +3354,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
             HybridOcState.ProfileP2HeavyAllCore => e.TargetFreqMHz > 0
                 ? $"ATTIVO • {tierLabel} ({e.TargetFreqMHz} MHz @ {e.TargetVidMv / 1000.0:F3}V)"
                 : $"ATTIVO • {tierLabel} ({ActiveManualFreqMHz} MHz)",
-            HybridOcState.SafetyReverted => "SAFETY REVERT (Stock)",
+            HybridOcState.SafetyReverted => e.ResetVerified
+                ? "SAFETY REVERT (Stock verificato)"
+                : "⚠ STATO SCONOSCIUTO (Reset non verificato)",
             _ => "Inattivo"
         };
 
@@ -3090,6 +3429,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         if (e.PropertyName == nameof(CoreTelemetry.CurveOptimizerOffset) && sender is CoreTelemetry core && SelectedProfile != null)
         {
             SelectedProfile.PerCoreCoOffsets[core.CoreIndex] = core.CurveOptimizerOffset;
+            SelectedProfile.InvalidateCertification();
             _profileService.SaveProfile(SelectedProfile);
             SyncActiveRowCoFromCores();
             RefreshBiosGuidePreview();
@@ -3115,12 +3455,33 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private async Task HandleCoreTestCompletedAsync(CoreTestResult result)
     {
-        // Deterministic, race-free CO update & SMU apply BEFORE the next pass starts!
+        // P1-06 FIX: Execute IPC throughput measurement OFF the WPF UI Dispatcher on a cancellable worker thread
+        // BEFORE dispatching lightweight UI state updates, and verify OperationEpoch before mutating UI!
+        long capturedEpoch = _hwCoordinator.CurrentEpoch;
+        var diagCt = _diagnosticCts?.Token ?? CancellationToken.None;
+        var targetCore = Cores.FirstOrDefault(c => c.CoreIndex == result.PhysicalCoreIndex);
+        int capturedTestedCo = targetCore?.CurveOptimizerOffset ?? 0;
+        double preMeasuredIpcOps = 0;
+
+        if (result.Passed && IpcClockStretchGuardEnabled && targetCore != null && targetCore.LogicalIndices.Count > 0)
+        {
+            if (!_perCoreIpcDetectors.TryGetValue(targetCore.CoreIndex, out var det))
+            {
+                det = new ClockStretchingIpcDetector();
+                _perCoreIpcDetectors[targetCore.CoreIndex] = det;
+            }
+            preMeasuredIpcOps = await det.MeasureCoreIpcThroughputAsync(targetCore.LogicalIndices[0], 240, diagCt);
+        }
+
+        if (diagCt.IsCancellationRequested || !_hwCoordinator.IsEpochCurrent(capturedEpoch))
+            return;
+
         int? nextCoToApply = null;
         int coreIdxToApply = result.PhysicalCoreIndex;
 
         void UpdateUiAndState()
         {
+            if (!_hwCoordinator.IsEpochCurrent(capturedEpoch)) return;
             var core = Cores.FirstOrDefault(c => c.CoreIndex == result.PhysicalCoreIndex);
             if (core == null) return;
 
@@ -3130,8 +3491,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 _coSearchStates[core.CoreIndex] = searchState;
             }
 
-            // Capture the ACTUAL tested CO BEFORE mutating core.CurveOptimizerOffset!
-            int testedCo = core.CurveOptimizerOffset;
+            int testedCo = capturedTestedCo;
 
             var decision = CurveOptimizerAdvisor.EvaluateStep(
                 testedCo,
@@ -3141,9 +3501,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 coarseStep: CoStepForward,
                 fineBackoffOnWhea: CoStepBack);
 
-            if (result.Passed)
+            if (result.Passed && preMeasuredIpcOps > 0)
             {
-                CheckIpcClockStretchRegressionOnCore(core, testedCo, ref decision);
+                EvaluatePreMeasuredIpcStretchOnCore(core, testedCo, preMeasuredIpcOps, ref decision);
             }
 
             core.RecommendedCoOffset = decision.RecommendedFinalOffset;
@@ -3252,24 +3612,29 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(CurveShaperMed));
         OnPropertyChanged(nameof(CurveShaperHigh));
         OnPropertyChanged(nameof(CurveShaperMax));
+        RefreshPendingHardwareDiffs();
     }
 
     public void Dispose()
     {
+        _hwCoordinator.StateChanged -= OnCoordinatorStateChanged;
         _telemetryTimer.Stop();
-        MarkWatchdogCleanExit();
+        // P0-04: Cancel all registered operations and wait for active hardware writers & tasks BEFORE disposing bridges!
+        _hwCoordinator.BeginShutdown(drainTimeoutMs: 2000);
         _diagnosticCts?.Cancel();
         _diagnosticCts?.Dispose();
-        _benchmarkCts?.Cancel();
-        _benchmarkCts?.Dispose();
         _allCoreTuneCts?.Cancel();
         _allCoreTuneCts?.Dispose();
         _perCoreOcCts?.Cancel();
         _perCoreOcCts?.Dispose();
+        _singleCoreOcCts?.Cancel();
+        _singleCoreOcCts?.Dispose();
+        DisposePureSuiteServices();
         DisposeEnthusiastLab();
         DisposeDramAndRadeonLabs();
         _telemetryService.Dispose();
         _smuBridge.Dispose();
+        MarkWatchdogCleanExit();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

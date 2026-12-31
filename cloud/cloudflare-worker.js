@@ -209,11 +209,23 @@ export default {
         updatedAtUtc: nowIso,
         totalReports: 0,
         uniqueClients: [],
+        recentBatchIds: [],
         versions: {},
         hardware: {},
         issues: {},
         recentIncidents: []
       };
+      if (!Array.isArray(index.recentBatchIds)) index.recentBatchIds = [];
+
+      // P2-05: Idempotent BatchId deduplication prevents retried watchdog flushes from double-counting totals
+      const batchId = sanitizeCleanText(report.BatchId || "", 48);
+      if (batchId && index.recentBatchIds.includes(batchId)) {
+        return new Response(JSON.stringify({ ok: true, deduplicated: true, batchId, totalReports: index.totalReports }), { headers: cors });
+      }
+      if (batchId) {
+        index.recentBatchIds.push(batchId);
+        if (index.recentBatchIds.length > 250) index.recentBatchIds.shift();
+      }
 
       const clientId = sanitizeCleanText(report.AnonymousClientId || report.TicketId || "ANON", 16);
       const version = sanitizeCleanText(report.AppVersion || "unknown", 20);

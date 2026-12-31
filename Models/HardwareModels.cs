@@ -103,6 +103,86 @@ public sealed class RyzenSafetyEnvelope
         bool isRenoir = gen == RyzenGeneration.Zen2Matisse &&
             (upper.Contains("4700") || upper.Contains("4600") || upper.Contains("4500") || upper.Contains("4300") || upper.Contains("4100"));
 
+        // Softcoded CPU safety envelope lookup (Config\hardware_catalog.json, strictly clamped by ConfigCatalogService)
+        string? catalogKey = gen switch
+        {
+            RyzenGeneration.Zen5GraniteRidge => isX3D ? "Zen5GraniteRidgeX3D" : "Zen5GraniteRidge",
+            RyzenGeneration.Zen4Raphael => isX3D ? "Zen4RaphaelX3D" : "Zen4Raphael",
+            RyzenGeneration.Zen3Vermeer => isX3D ? "Zen3VermeerX3D" : "Zen3Vermeer",
+            RyzenGeneration.Zen2Matisse => "Zen2Matisse",
+            _ => null
+        };
+
+        if (catalogKey != null &&
+            Services.ConfigCatalogService.Hardware.RyzenEnvelopes.TryGetValue(catalogKey, out var cfg))
+        {
+            string codename = cfg.Codename;
+            string genLabel = cfg.GenerationLabel;
+            int defFreq = cfg.DefaultAllCoreFreqMHz;
+            int hardMaxFreq = cfg.HardMaxManualFreqMHz;
+            int defPpt = highCoreCount ? cfg.DefaultPptHighCoreW : cfg.DefaultPptW;
+            int defTdc = highCoreCount ? cfg.DefaultTdcHighCoreA : cfg.DefaultTdcA;
+            int defEdc = highCoreCount ? cfg.DefaultEdcHighCoreA : cfg.DefaultEdcA;
+
+            if (isCezanne)
+            {
+                codename = "Cezanne (Zen 3)";
+                genLabel = "AMD Ryzen 5000 Series (Cezanne • Zen 3 • AM4)";
+                defFreq = Math.Min(defFreq, 4200);
+                hardMaxFreq = Math.Min(hardMaxFreq, 4650);
+                defPpt = cfg.DefaultPptW;
+                defTdc = cfg.DefaultTdcA;
+                defEdc = cfg.DefaultEdcA;
+            }
+            else if (isPhoenix)
+            {
+                codename = "Phoenix (Zen 4)";
+                genLabel = "AMD Ryzen 8000G Series (Phoenix • Zen 4 • AM5)";
+            }
+            else if (isRenoir)
+            {
+                codename = "Renoir (Zen 2)";
+                genLabel = "AMD Ryzen 4000 Series (Renoir • Zen 2 • AM4)";
+            }
+
+            return new RyzenSafetyEnvelope
+            {
+                Generation = gen,
+                Codename = codename,
+                GenerationLabel = genLabel,
+                IsX3D = isX3D || cfg.IsX3D,
+                SupportsManualAllCoreOc = cfg.SupportsManualAllCoreOc,
+                SupportsCurveOptimizer = cfg.SupportsCurveOptimizer,
+                SupportsCurveShaper = cfg.SupportsCurveShaper,
+                X3DProtectionNote = cfg.X3DProtectionNote,
+                MinSafeVoltageV = cfg.MinSafeVoltageV,
+                DefaultAllCoreVoltageV = cfg.DefaultAllCoreVoltageV,
+                RecommendedMaxDailyVoltageV = cfg.RecommendedMaxDailyVoltageV,
+                VoltageWarningThresholdV = cfg.VoltageWarningThresholdV,
+                HardMaxVoltageV = cfg.HardMaxVoltageV,
+                MinManualFreqMHz = cfg.MinManualFreqMHz,
+                DefaultAllCoreFreqMHz = defFreq,
+                HardMaxManualFreqMHz = hardMaxFreq,
+                DefaultThermalAbortC = cfg.DefaultThermalAbortC,
+                HardMaxThermalC = cfg.HardMaxThermalC,
+                MinCoOffset = cfg.MinCoOffset,
+                MaxCoOffset = cfg.MaxCoOffset,
+                DefaultPptW = defPpt,
+                DefaultTdcA = defTdc,
+                DefaultEdcA = defEdc,
+                HardMaxPptW = cfg.HardMaxPptW,
+                HardMaxTdcA = cfg.HardMaxTdcA,
+                HardMaxEdcA = cfg.HardMaxEdcA
+            };
+        }
+
+        // Fail-closed fallback (also covers RyzenGeneration.Unknown or missing Config\hardware_catalog.json)
+        return BuildHardFallbackEnvelope(gen, highCoreCount, isX3D, isCezanne, isPhoenix, isRenoir);
+    }
+
+    private static RyzenSafetyEnvelope BuildHardFallbackEnvelope(
+        RyzenGeneration gen, bool highCoreCount, bool isX3D, bool isCezanne, bool isPhoenix, bool isRenoir)
+    {
         if (gen == RyzenGeneration.Zen5GraniteRidge && isX3D)
         {
             return new RyzenSafetyEnvelope
@@ -407,8 +487,40 @@ public sealed class CoreTelemetry : INotifyPropertyChanged
     public double LoadPercent
     {
         get => _loadPercent;
-        set { if (Math.Abs(_loadPercent - value) > 0.2) { _loadPercent = value; OnPropertyChanged(); } }
+        set
+        {
+            if (Math.Abs(_loadPercent - value) > 0.2)
+            {
+                _loadPercent = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HeatTileBgHex));
+                OnPropertyChanged(nameof(HeatTileBorderHex));
+                OnPropertyChanged(nameof(HeatIntensityLabel));
+            }
+        }
     }
+
+    public string HeatTileBgHex => WheaCount > 0 || DiagnosticState == CoreDiagnosticState.WheaDetected
+        ? "#33181D"
+        : LoadPercent >= 80 ? "#311E17"
+        : LoadPercent >= 40 ? "#242219"
+        : LoadPercent >= 12 ? "#17252B"
+        : "#141A22";
+
+    public string HeatTileBorderHex => WheaCount > 0 || DiagnosticState == CoreDiagnosticState.WheaDetected
+        ? "#E05D66"
+        : LoadPercent >= 80 ? "#E87635"
+        : LoadPercent >= 40 ? "#E5A93C"
+        : LoadPercent >= 12 ? "#56C2D6"
+        : "#2E3545";
+
+    public string HeatIntensityLabel => WheaCount > 0
+        ? $"WHEA:{WheaCount}"
+        : (CppcRank == 1 ? "★ GOLD #1"
+            : CppcRank == 2 ? "★ GOLD #2"
+            : LoadPercent >= 80 ? "HOT"
+            : LoadPercent >= 35 ? "ACTIVE"
+            : "COOL");
 
     public int CurveOptimizerOffset
     {
@@ -651,6 +763,36 @@ public sealed class TuningProfile
 
     // Per-core measured peak stable frequencies (MHz) from Per-Core Gaming OC Auto-Tuner
     public Dictionary<int, int> PerCoreMaxFreqMHz { get; set; } = new();
+
+    // P1-04 (T09): Immutable certification fingerprint tied to the EXACT verified configuration.
+    // Must be cleared immediately whenever any tuning parameter is edited!
+    public string CertifiedConfigFingerprint { get; set; } = string.Empty;
+    public bool IsHardwareCertified { get; set; }
+
+    public string ComputeCurrentFingerprint()
+    {
+        string coPart = PerCoreCoOffsets == null || PerCoreCoOffsets.Count == 0
+            ? string.Empty
+            : string.Join(",", PerCoreCoOffsets.OrderBy(k => k.Key).Select(k => $"{k.Key}:{k.Value}"));
+        return $"{Mode}|{ManualAllCoreFreqMHz}@{ManualVoltageV:F3}|PBO:{PptWatts}/{TdcAmps}/{EdcAmps}/{ThermalThrottleLimitC}/{PboScalar}/{MaxBoostOverrideMHz}|CO:{coPart}";
+    }
+
+    public bool IsCertificationValid() =>
+        IsHardwareCertified &&
+        !string.IsNullOrEmpty(CertifiedConfigFingerprint) &&
+        string.Equals(CertifiedConfigFingerprint, ComputeCurrentFingerprint(), StringComparison.Ordinal);
+
+    public void InvalidateCertification()
+    {
+        IsHardwareCertified = false;
+        CertifiedConfigFingerprint = string.Empty;
+    }
+
+    public void MarkHardwareCertified()
+    {
+        CertifiedConfigFingerprint = ComputeCurrentFingerprint();
+        IsHardwareCertified = true;
+    }
 }
 
 public sealed class AutoTunerProfileCardItem
@@ -676,6 +818,17 @@ public sealed class AutoTunerProfileCardItem
 /// (1T-4T, 5T-8T, 9T-16T, ALL (GAME), ALL (AVX2), AUTO-TUNER, CUSTOM #1/#2, MANUAL OC).
 /// Persisted automatically in %LocalAppData%\RyzenTuner\Profiles\_profiles_table.json.
 /// </summary>
+public enum ProfileRowScope
+{
+    Auto = 0,
+    DynamicPbo = 1,
+    SingleCoreOnly = 2,
+    PerCore = 3,
+    AllCoreGaming = 4,
+    AllCoreAvx2 = 5,
+    ManualAllCore = 6
+}
+
 public sealed class ProfileTableRow : INotifyPropertyChanged
 {
     private string _name = string.Empty;
@@ -690,6 +843,7 @@ public sealed class ProfileTableRow : INotifyPropertyChanged
     private int _pboScalar = 1;
     private bool _isActive;
     private bool _isManualOcRow;
+    private ProfileRowScope _scope = ProfileRowScope.Auto;
     private Dictionary<int, int> _perCoreCo = new();
     private DateTime _updatedAtUtc = DateTime.UtcNow;
 
@@ -705,6 +859,41 @@ public sealed class ProfileTableRow : INotifyPropertyChanged
     public int PboScalar { get => _pboScalar; set { if (_pboScalar != value) { _pboScalar = Math.Clamp(value, 1, 10); OnPropertyChanged(); } } }
     public bool IsManualOcRow { get => _isManualOcRow; set { if (_isManualOcRow != value) { _isManualOcRow = value; OnPropertyChanged(); } } }
     public DateTime UpdatedAtUtc { get => _updatedAtUtc; set { _updatedAtUtc = value; OnPropertyChanged(); } }
+
+    public ProfileRowScope Scope { get => _scope; set { if (_scope != value) { _scope = value; OnPropertyChanged(); } } }
+
+    /// <summary>
+    /// P0-01: Resolves the binding execution scope for this row (safely handling legacy JSON rows).
+    /// 1T-4T / Single-Core / intermediate interpolated tiers NEVER resolve to global ManualAllCore.
+    /// </summary>
+    public ProfileRowScope ResolveEffectiveScope()
+    {
+        if (_scope != ProfileRowScope.Auto)
+            return _scope;
+
+        string n = _name ?? string.Empty;
+        if (n.StartsWith("1T", StringComparison.OrdinalIgnoreCase) ||
+            n.Contains("1T-4T", StringComparison.OrdinalIgnoreCase) ||
+            n.Contains("SINGLE", StringComparison.OrdinalIgnoreCase))
+        {
+            return _dynamic ? ProfileRowScope.DynamicPbo : ProfileRowScope.SingleCoreOnly;
+        }
+        if (n.Contains("5T-8T", StringComparison.OrdinalIgnoreCase) ||
+            n.Contains("9T-16T", StringComparison.OrdinalIgnoreCase))
+        {
+            return ProfileRowScope.DynamicPbo;
+        }
+        if (_isManualOcRow || n.Contains("MANUAL", StringComparison.OrdinalIgnoreCase))
+            return ProfileRowScope.ManualAllCore;
+        if (!_dynamic && n.Contains("AVX2", StringComparison.OrdinalIgnoreCase))
+            return ProfileRowScope.AllCoreAvx2;
+        if (!_dynamic && n.Contains("GAME", StringComparison.OrdinalIgnoreCase))
+            return ProfileRowScope.AllCoreGaming;
+        return _dynamic ? ProfileRowScope.DynamicPbo : ProfileRowScope.ManualAllCore;
+    }
+
+    public bool PermitsGlobalAllCoreOc =>
+        ResolveEffectiveScope() is ProfileRowScope.AllCoreGaming or ProfileRowScope.AllCoreAvx2 or ProfileRowScope.ManualAllCore;
 
     public Dictionary<int, int> PerCoreCo
     {
@@ -879,8 +1068,12 @@ public sealed class AppProfileRule
     public string ProcessName { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string TargetProfileRowName { get; set; } = "ALL (GAME)";
+    public string GpuProfileName { get; set; } = string.Empty;
+    public bool EnableHybridOc { get; set; }
+    public bool EnableGameBoost { get; set; } = true;
     public bool PinToX3dCcd0 { get; set; } = true;
     public bool Enabled { get; set; } = true;
+    public string LauncherSource { get; set; } = "Built-in";
 }
 
 public sealed class VfCurvePoint
@@ -925,4 +1118,12 @@ public sealed class SiliconCertificateData
     public string RamSummary { get; init; } = "-";
     public DateTime IssuedAtUtc { get; init; } = DateTime.UtcNow;
     public string VerificationHash { get; init; } = string.Empty;
+}
+
+public sealed class CcdHeatmapGroup
+{
+    public int CcdIndex { get; init; }
+    public string Header => $"CCD {CcdIndex}";
+    public string Summary { get; init; } = string.Empty;
+    public List<CoreTelemetry> Cores { get; init; } = new();
 }

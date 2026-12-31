@@ -30,6 +30,18 @@ jobs:
       - name: Build Release (Zero Third-Party NuGet Supply Chain)
         run: dotnet build RyzenTuner.csproj -c Release -o publish
 
+      - name: Build and Run Automated Verification Suite (CI Gate — Simulated, Zero Hardware Writes)
+        shell: pwsh
+        run: |
+          $testProj = if (Test-Path 'RyzenTuner.Tests/RyzenTuner.Tests.csproj') { 'RyzenTuner.Tests/RyzenTuner.Tests.csproj' } elseif (Test-Path '../RyzenTuner.Tests/RyzenTuner.Tests.csproj') { '../RyzenTuner.Tests/RyzenTuner.Tests.csproj' } else { $null }
+          if ($testProj) {
+            dotnet build $testProj -c Release
+            $exePath = Join-Path (Split-Path $testProj -Parent) 'bin\Release\net10.0-windows\RyzenTuner.Tests.exe'
+            & $exePath
+          } else {
+            Write-Host '::warning::RyzenTuner.Tests project not found in checkout layout; skipping external test project.'
+          }
+
       - name: Prepare Release Archive & SHA-256 Checksums
         shell: pwsh
         env:
@@ -39,6 +51,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Remove-Item 'publish\*.pdb' -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force 'publish\Modules' | Out-Null
+          New-Item -ItemType Directory -Force 'publish\Config' | Out-Null
+          Copy-Item 'Config\*.json' 'publish\Config\' -Force
           Copy-Item 'README.md' 'publish\README.md' -Force
           Copy-Item 'LICENSE' 'publish\LICENSE' -Force
           $tag = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME -replace '[^a-zA-Z0-9._-]', '' } else { 'dev' }

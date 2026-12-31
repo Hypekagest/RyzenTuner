@@ -321,18 +321,19 @@ public sealed class NvidiaGpuBridge : IDisposable
         double tempC = 0, powerW = 0, plW = DetectedGpu.DefaultPowerLimitW;
         string pState = "P0";
         string throttle = "OK";
+        int liveReads = 0;
 
         try
         {
             if (_nvmlGetClock != null)
             {
-                if (_nvmlGetClock(_nvmlDevice, NvmlClockGraphics, out uint gc) == NvmlSuccess) coreClk = (int)gc;
-                if (_nvmlGetClock(_nvmlDevice, NvmlClockMem, out uint mc) == NvmlSuccess) memClk = (int)mc;
+                if (_nvmlGetClock(_nvmlDevice, NvmlClockGraphics, out uint gc) == NvmlSuccess) { coreClk = (int)gc; liveReads++; }
+                if (_nvmlGetClock(_nvmlDevice, NvmlClockMem, out uint mc) == NvmlSuccess) { memClk = (int)mc; liveReads++; }
             }
             if (_nvmlGetTemp != null && _nvmlGetTemp(_nvmlDevice, NvmlTempGpu, out uint t) == NvmlSuccess)
-                tempC = t;
+            { tempC = t; liveReads++; }
             if (_nvmlGetPower != null && _nvmlGetPower(_nvmlDevice, out uint pw) == NvmlSuccess)
-                powerW = Math.Round(pw / 1000.0, 1);
+            { powerW = Math.Round(pw / 1000.0, 1); liveReads++; }
             if (_nvmlGetPowerLimit != null && _nvmlGetPowerLimit(_nvmlDevice, out uint plMw) == NvmlSuccess)
                 plW = Math.Round(plMw / 1000.0, 0);
 
@@ -348,11 +349,13 @@ public sealed class NvidiaGpuBridge : IDisposable
             {
                 gpuLoad = (int)Math.Clamp(u.Gpu, 0, 100);
                 memLoad = (int)Math.Clamp(u.Memory, 0, 100);
+                liveReads++;
             }
             if (_nvmlGetMem != null && _nvmlGetMem(_nvmlDevice, out var mem) == NvmlSuccess)
             {
                 vramUsedMb = (int)(mem.Used / (1024 * 1024));
                 vramTotalMb = (int)(mem.Total / (1024 * 1024));
+                liveReads++;
             }
             if (_nvmlGetPState != null && _nvmlGetPState(_nvmlDevice, out uint ps) == NvmlSuccess && ps <= 15)
                 pState = $"P{ps}";
@@ -368,6 +371,12 @@ public sealed class NvidiaGpuBridge : IDisposable
             }
         }
         catch { }
+
+        // P1-14 (T23): NEVER report IsLiveData = true if ALL NVML sensor queries failed!
+        if (liveReads == 0)
+        {
+            return new NvidiaGpuLiveTelemetry { IsLiveData = false, SourceLabel = "NVML Sensori Non Disponibili" };
+        }
 
         return new NvidiaGpuLiveTelemetry
         {
@@ -445,7 +454,8 @@ public sealed class NvidiaGpuBridge : IDisposable
 
         var safe = ClampProfile(profile, DetectedGpu.Safety, DetectedGpu.MaxStockBoostClockMHz);
         var appliedParts = new List<string>();
-        var skippedParts = new List<string>();
+        var failedParts = new List<string>();
+        var unsupportedParts = new List<string>();
 
         // 1. Power Limit (works on GTX 1000 Pascal through RTX 5000 Blackwell when running as Admin!)
         if (_nvmlSetPowerLimit != null && DetectedGpu.DefaultPowerLimitW > 20)
@@ -456,7 +466,7 @@ public sealed class NvidiaGpuBridge : IDisposable
 
             int st = _nvmlSetPowerLimit(_nvmlDevice, (uint)(targetW * 1000));
             if (st == NvmlSuccess) appliedParts.Add($"PL {safe.PowerLimitPercent}% ({targetW}W)");
-            else skippedParts.Add($"PL (NVML {st})");
+            else failedParts.Add($"PL (NVML {st})");
         }
 
         // 2. Core Clock VF Offset (+MHz)
@@ -464,8 +474,12 @@ public sealed class NvidiaGpuBridge : IDisposable
         {
             int st = _nvmlSetGpcVfOffset(_nvmlDevice, safe.CoreClockOffsetMHz);
             if (st == NvmlSuccess) appliedParts.Add($"Core {safe.CoreClockOffsetMHz:+#;-#;0} MHz");
-            else if (st == NvmlErrorNotSupported) skippedParts.Add("Core Offset (non esposto su driver Pascal/legacy)");
-            else skippedParts.Add($"Core Offset (NVML {st})");
+            else if (st == NvmlErrorNotSupported) unsupportedParts.Add("Core Offset (non supportato)");
+            else failedParts.Add($"Core Offset (NVML {st})");
+        }
+        else if (safe.CoreClockOffsetMHz != 0)
+        {
+            unsupportedParts.Add("Core Offset (funzione NVML assente)");
         }
 
         // 3. VRAM Clock VF Offset (+MHz)
@@ -473,8 +487,12 @@ public sealed class NvidiaGpuBridge : IDisposable
         {
             int st = _nvmlSetMemVfOffset(_nvmlDevice, safe.VramClockOffsetMHz);
             if (st == NvmlSuccess) appliedParts.Add($"VRAM {safe.VramClockOffsetMHz:+#;-#;0} MHz");
-            else if (st == NvmlErrorNotSupported) skippedParts.Add("VRAM Offset (non esposto su driver Pascal/legacy)");
-            else skippedParts.Add($"VRAM Offset (NVML {st})");
+            else if (st == NvmlErrorNotSupported) unsupportedParts.Add("VRAM Offset (non supportato)");
+            else failedParts.Add($"VRAM Offset (NVML {st})");
+        }
+        else if (safe.VramClockOffsetMHz != 0)
+        {
+            unsupportedParts.Add("VRAM Offset (funzione NVML assente)");
         }
 
         // 4. Min Clock Lock (Anti-Downclock for RTX 2000–5000)
@@ -485,11 +503,12 @@ public sealed class NvidiaGpuBridge : IDisposable
                 uint maxClk = (uint)Math.Max(safe.MinClockLockMHz + 100, DetectedGpu.MaxStockBoostClockMHz > 1000 ? DetectedGpu.MaxStockBoostClockMHz + Math.Max(0, safe.CoreClockOffsetMHz) : 3000);
                 int st = _nvmlSetLockedClocks(_nvmlDevice, (uint)safe.MinClockLockMHz, maxClk);
                 if (st == NvmlSuccess) appliedParts.Add($"MinLock {safe.MinClockLockMHz} MHz");
-                else skippedParts.Add($"MinLock (NVML {st})");
+                else failedParts.Add($"MinLock (NVML {st})");
             }
             else
             {
-                _nvmlResetLockedClocks(_nvmlDevice);
+                int st = _nvmlResetLockedClocks(_nvmlDevice);
+                if (st != NvmlSuccess && st != NvmlErrorNotSupported) failedParts.Add($"ResetMinLock (NVML {st})");
             }
         }
 
@@ -498,29 +517,89 @@ public sealed class NvidiaGpuBridge : IDisposable
         {
             int st = _nvmlSetFanV2(_nvmlDevice, 0, (uint)safe.FixedFanPercent);
             if (st == NvmlSuccess) appliedParts.Add($"Ventola Fissa {safe.FixedFanPercent}%");
-            else skippedParts.Add("Ventola manuale (controllo bloccato dal VBIOS)");
+            else if (st == NvmlErrorNotSupported) unsupportedParts.Add("Ventola manuale (VBIOS)");
+            else failedParts.Add($"Ventola (NVML {st})");
         }
         else if (!safe.FixedFanEnabled && _nvmlResetFanV2 != null)
         {
-            _nvmlResetFanV2(_nvmlDevice, 0);
+            int st = _nvmlResetFanV2(_nvmlDevice, 0);
+            if (st != NvmlSuccess && st != NvmlErrorNotSupported) failedParts.Add($"FanAuto (NVML {st})");
         }
 
-        if (appliedParts.Count > 0)
+        return EvaluateNvidiaApplyOutcome(DetectedGpu.AdapterName, appliedParts, failedParts, unsupportedParts);
+    }
+
+    /// <summary>
+    /// P1-14 (T13): Granular NVIDIA apply evaluator — NEVER classifies as Verified when ANY requested parameter
+    /// failed OR was unsupported/missing (e.g. VRAM unsupported while Core/PL succeeded -> Partial, Success=false!).
+    /// </summary>
+    public static SmuApplyResult EvaluateNvidiaApplyOutcome(
+        string adapterName,
+        IReadOnlyList<string> appliedParts,
+        IReadOnlyList<string> failedParts,
+        IReadOnlyList<string> unsupportedParts)
+    {
+        if (appliedParts.Count > 0 && failedParts.Count == 0 && unsupportedParts.Count == 0)
         {
-            string skipSuffix = skippedParts.Count > 0 ? $" | Note: {string.Join(", ", skippedParts)}" : "";
             return new SmuApplyResult
             {
                 Success = true,
                 SimulatedOnly = false,
-                Message = $"✓ NVIDIA LIVE ({DetectedGpu.AdapterName}): {string.Join(" • ", appliedParts)}{skipSuffix}"
+                Status = HardwareApplyStatus.Verified,
+                Message = $"✓ NVIDIA LIVE ({adapterName}): {string.Join(" • ", appliedParts)}"
             };
         }
 
+        if (appliedParts.Count > 0 && (failedParts.Count > 0 || unsupportedParts.Count > 0))
+        {
+            var missing = failedParts.Concat(unsupportedParts).ToList();
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = false,
+                Status = HardwareApplyStatus.Partial,
+                Message = $"⚠ NVIDIA apply PARZIALE ({adapterName}): applicati [{string.Join(", ", appliedParts)}] ma non applicati/non supportati [{string.Join(", ", missing)}]."
+            };
+        }
+
+        var reasons = failedParts.Concat(unsupportedParts).ToList();
         return new SmuApplyResult
         {
             Success = false,
             SimulatedOnly = false,
-            Message = $"Driver NVIDIA non ha accettato il tuning live ({string.Join(", ", skippedParts)}). Verifica esecuzione come Amministratore e driver aggiornati."
+            Status = unsupportedParts.Count > 0 && failedParts.Count == 0 ? HardwareApplyStatus.Unsupported : HardwareApplyStatus.Failed,
+            Message = $"Driver NVIDIA non ha accettato il tuning live ({string.Join(", ", reasons)}). Verifica privilegi Amministratore e driver aggiornati."
+        };
+    }
+
+    public static SmuApplyResult EvaluateNvidiaResetOutcome(string adapterName, int succeededOps, IReadOnlyList<string> failures)
+    {
+        if (failures.Count == 0 && succeededOps > 0)
+        {
+            return new SmuApplyResult
+            {
+                Success = true,
+                SimulatedOnly = false,
+                Status = HardwareApplyStatus.Verified,
+                Message = $"✓ GPU NVIDIA ({adapterName}) ripristinata ai valori Stock di fabbrica ({succeededOps} controlli confermati)."
+            };
+        }
+        if (succeededOps == 0 && failures.Count == 0)
+        {
+            return new SmuApplyResult
+            {
+                Success = false,
+                SimulatedOnly = false,
+                Status = HardwareApplyStatus.Unsupported,
+                Message = $"⚠ Nessun comando di reset NVML disponibile/supportato su {adapterName} (stato non verificabile)."
+            };
+        }
+        return new SmuApplyResult
+        {
+            Success = false,
+            SimulatedOnly = false,
+            Status = succeededOps > 0 ? HardwareApplyStatus.Partial : HardwareApplyStatus.Failed,
+            Message = $"⚠ Reset Stock NVIDIA parziale su {adapterName}: confermati {succeededOps}, errori su {string.Join(", ", failures)}."
         };
     }
 
@@ -528,28 +607,49 @@ public sealed class NvidiaGpuBridge : IDisposable
     {
         if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
         {
-            return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = "NVML non attivo." };
+            return new SmuApplyResult { Success = false, SimulatedOnly = true, Status = HardwareApplyStatus.Simulated, Message = "NVML non attivo." };
         }
 
         try
         {
+            var failures = new List<string>();
+            int succeededOps = 0;
             if (_nvmlSetPowerLimit != null && DetectedGpu.DefaultPowerLimitW > 20)
-                _nvmlSetPowerLimit(_nvmlDevice, (uint)(DetectedGpu.DefaultPowerLimitW * 1000));
-            _nvmlSetGpcVfOffset?.Invoke(_nvmlDevice, 0);
-            _nvmlSetMemVfOffset?.Invoke(_nvmlDevice, 0);
-            _nvmlResetLockedClocks?.Invoke(_nvmlDevice);
-            _nvmlResetFanV2?.Invoke(_nvmlDevice, 0);
-
-            return new SmuApplyResult
             {
-                Success = true,
-                SimulatedOnly = false,
-                Message = $"✓ GPU NVIDIA ({DetectedGpu.AdapterName}) ripristinata ai valori Stock di fabbrica (Offset 0 MHz, PL 100%, Ventole Auto)."
-            };
+                int st = _nvmlSetPowerLimit(_nvmlDevice, (uint)(DetectedGpu.DefaultPowerLimitW * 1000));
+                if (st == NvmlSuccess) succeededOps++;
+                else if (st != NvmlErrorNotSupported) failures.Add($"PL({st})");
+            }
+            if (_nvmlSetGpcVfOffset != null)
+            {
+                int st = _nvmlSetGpcVfOffset(_nvmlDevice, 0);
+                if (st == NvmlSuccess) succeededOps++;
+                else if (st != NvmlErrorNotSupported) failures.Add($"Core({st})");
+            }
+            if (_nvmlSetMemVfOffset != null)
+            {
+                int st = _nvmlSetMemVfOffset(_nvmlDevice, 0);
+                if (st == NvmlSuccess) succeededOps++;
+                else if (st != NvmlErrorNotSupported) failures.Add($"VRAM({st})");
+            }
+            if (_nvmlResetLockedClocks != null)
+            {
+                int st = _nvmlResetLockedClocks(_nvmlDevice);
+                if (st == NvmlSuccess) succeededOps++;
+                else if (st != NvmlErrorNotSupported) failures.Add($"Locks({st})");
+            }
+            if (_nvmlResetFanV2 != null)
+            {
+                int st = _nvmlResetFanV2(_nvmlDevice, 0);
+                if (st == NvmlSuccess) succeededOps++;
+                else if (st != NvmlErrorNotSupported) failures.Add($"Fan({st})");
+            }
+
+            return EvaluateNvidiaResetOutcome(DetectedGpu.AdapterName, succeededOps, failures);
         }
         catch (Exception ex)
         {
-            return new SmuApplyResult { Success = false, Message = $"Errore reset NVML: {ex.Message}" };
+            return new SmuApplyResult { Success = false, Status = HardwareApplyStatus.Failed, Message = $"Errore reset NVML: {ex.Message}" };
         }
     }
 

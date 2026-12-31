@@ -53,8 +53,10 @@ public static class SecurityHelper
     }
 
     /// <summary>
-    /// Verifies that a URL points specifically to the official Hypekagest/RyzenTuner GitHub repository
-    /// or GitHub's official release-asset download CDN hosts (prevents redirect/cross-repo supply-chain swaps).
+    /// Verifies that a URL points to the official Hypekagest/RyzenTuner GitHub repository paths
+    /// or GitHub's release-asset CDN hosts (objects/release-assets.githubusercontent.com, which do not
+    /// carry repo paths; artifact integrity and origin authenticity are cryptographically enforced by
+    /// the offline ECDSA P-256 signature on checksums.txt.sig).
     /// </summary>
     public static bool IsTrustedRyzenTunerReleaseUrl(string? url, string repoOwner = "Hypekagest", string repoName = "RyzenTuner")
     {
@@ -100,8 +102,8 @@ public static class SecurityHelper
     }
 
     /// <summary>
-    /// Verifies that ZenStates-Core.dll either matches a known-good pinned SHA-256 hash
-    /// OR carries a valid Windows Authenticode digital signature (blocks unsigned tampered/trojanized DLLs).
+    /// Verifies that ZenStates-Core.dll is not a symlink/reparse point and matches an exact pinned SHA-256 hash
+    /// (never falls back to arbitrary third-party Authenticode certificates).
     /// </summary>
     public static bool VerifyTrustedZenStatesCoreDll(string dllPath, out string computedHash)
     {
@@ -109,9 +111,9 @@ public static class SecurityHelper
         if (string.IsNullOrWhiteSpace(dllPath) || !File.Exists(dllPath)) return false;
         try
         {
+            if ((File.GetAttributes(dllPath) & FileAttributes.ReparsePoint) != 0) return false;
             computedHash = ComputeFileSha256(dllPath);
-            if (TrustedZenStatesCoreSha256.Contains(computedHash)) return true;
-            return VerifyAuthenticodeSignature(dllPath);
+            return TrustedZenStatesCoreSha256.Contains(computedHash);
         }
         catch
         {
@@ -164,46 +166,56 @@ public static class SecurityHelper
     }
 
     /// <summary>
-    /// Creates or hardens an update/staging directory so ONLY SYSTEM and Administrators have write access
-    /// (preventing medium-integrity TOCTOU tampering before elevated execution).
+    /// Creates or hardens an update/staging directory under %ProgramData%\RyzenTuner so ONLY SYSTEM and Administrators
+    /// have write access (preventing medium-integrity TOCTOU tampering).
+    /// Rejects reparse points/junctions and fails closed when requireAdminProtection is true and caller is not elevated.
     /// </summary>
-    public static string EnsureAdminOnlyStagingDirectory(string subFolderName)
+    public static string EnsureAdminOnlyStagingDirectory(string subFolderName, bool requireAdminProtection = true)
     {
-        string baseRoot = IsRunningAsAdministrator()
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RyzenTuner", subFolderName)
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RyzenTuner", subFolderName);
+        bool isAdmin = IsRunningAsAdministrator();
+        if (requireAdminProtection && !isAdmin)
+        {
+            throw new UnauthorizedAccessException("Admin-only staging directory requires Administrator privileges.");
+        }
+
+        string parentRoot = isAdmin
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RyzenTuner")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RyzenTuner");
+        string baseRoot = Path.Combine(parentRoot, subFolderName);
+
+        if (Directory.Exists(parentRoot) && (File.GetAttributes(parentRoot) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Blocked untrusted reparse point/junction at '{parentRoot}'.");
+        if (Directory.Exists(baseRoot) && (File.GetAttributes(baseRoot) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Blocked untrusted reparse point/junction at '{baseRoot}'.");
 
         var dirInfo = Directory.CreateDirectory(baseRoot);
-        if (IsRunningAsAdministrator())
+        if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Blocked untrusted reparse point/junction at '{baseRoot}'.");
+
+        if (isAdmin)
         {
-            try
-            {
-                var sec = new DirectorySecurity();
-                sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-                sec.AddAccessRule(new FileSystemAccessRule(
-                    new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-                    FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.None,
-                    AccessControlType.Allow));
-                sec.AddAccessRule(new FileSystemAccessRule(
-                    new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-                    FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.None,
-                    AccessControlType.Allow));
-                sec.AddAccessRule(new FileSystemAccessRule(
-                    new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
-                    FileSystemRights.ReadAndExecute,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.None,
-                    AccessControlType.Allow));
-                dirInfo.SetAccessControl(sec);
-            }
-            catch
-            {
-                // Best-effort ACL hardening (succeeds when elevated on NTFS)
-            }
+            var sec = new DirectorySecurity();
+            sec.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            sec.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                FileSystemRights.ReadAndExecute,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            dirInfo.SetAccessControl(sec);
         }
         return baseRoot;
     }
@@ -274,10 +286,12 @@ public static class SecurityHelper
     // --- Authenticode Signature Verification (WinVerifyTrust via wintrust.dll) ---
     private static readonly Guid WintrustActionGenericVerifyV2 = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
     private const uint WtdUiNone = 2;
-    private const uint WtdRevokeNone = 0;
+    private const uint WtdRevokeWholeChain = 1;
     private const uint WtdChoiceFile = 1;
     private const uint WtdStateActionVerify = 1;
     private const uint WtdStateActionClose = 2;
+    private const uint WtdProvFlagsRevocationCheckChain = 0x00000040;
+    private const uint WtdProvFlagsCacheOnlyUrlRetrieval = 0x00001000;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WINTRUST_FILE_INFO
@@ -310,12 +324,14 @@ public static class SecurityHelper
     private static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID, ref WINTRUST_DATA pWVTData);
 
     /// <summary>
-    /// Verifies that a Windows executable/driver installer has a valid, trusted Authenticode digital signature.
+    /// Verifies that a Windows executable/driver installer has a valid, trusted Authenticode digital signature
+    /// with cached chain revocation checking and proper native struct teardown (zero native heap leak).
     /// </summary>
     public static bool VerifyAuthenticodeSignature(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
         IntPtr fileInfoPtr = IntPtr.Zero;
+        bool structPopulated = false;
         try
         {
             var fileInfo = new WINTRUST_FILE_INFO
@@ -327,15 +343,17 @@ public static class SecurityHelper
             };
             fileInfoPtr = Marshal.AllocHGlobal(Marshal.SizeOf<WINTRUST_FILE_INFO>());
             Marshal.StructureToPtr(fileInfo, fileInfoPtr, false);
+            structPopulated = true;
 
             var data = new WINTRUST_DATA
             {
                 cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>(),
                 dwUIChoice = WtdUiNone,
-                fdwRevocationChecks = WtdRevokeNone,
+                fdwRevocationChecks = WtdRevokeWholeChain,
                 dwUnionChoice = WtdChoiceFile,
                 pFile = fileInfoPtr,
-                dwStateAction = WtdStateActionVerify
+                dwStateAction = WtdStateActionVerify,
+                dwProvFlags = WtdProvFlagsRevocationCheckChain | WtdProvFlagsCacheOnlyUrlRetrieval
             };
 
             int result = WinVerifyTrust(IntPtr.Zero, WintrustActionGenericVerifyV2, ref data);
@@ -349,7 +367,11 @@ public static class SecurityHelper
         }
         finally
         {
-            if (fileInfoPtr != IntPtr.Zero) Marshal.FreeHGlobal(fileInfoPtr);
+            if (fileInfoPtr != IntPtr.Zero)
+            {
+                if (structPopulated) Marshal.DestroyStructure<WINTRUST_FILE_INFO>(fileInfoPtr);
+                Marshal.FreeHGlobal(fileInfoPtr);
+            }
         }
     }
 }

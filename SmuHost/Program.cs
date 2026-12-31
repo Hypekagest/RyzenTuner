@@ -15,9 +15,10 @@ namespace RyzenTuner.SmuHost
         private static Type _cpuType;
         private static Assembly _zenAsm;
         private static bool _isSvi3;
-        private static bool _manualOcLocked;
-        private static uint _maxSafeMv = 1350u;
-        private static string _codename = "Ryzen";
+        // Fail-closed hardware safety defaults: locked & conservative until verified known non-X3D CPU + explicit bridge flags!
+        private static bool _manualOcLocked = true;
+        private static uint _maxSafeMv = 1150u;
+        private static string _codename = "Unknown";
         private static DateTime _lastPmResolveAttemptUtc = DateTime.MinValue;
         private static bool _pmTableResolved;
         private static int _pmResolveFailures;
@@ -58,23 +59,27 @@ namespace RyzenTuner.SmuHost
                     return 6;
                 }
 
-                // Supply-chain binary integrity check: require pinned known-good SHA-256 or valid Authenticode signature
-                // before loading any executable assembly inside elevated SmuHost.
+                // Supply-chain binary integrity check (TOCTOU-free): read DLL bytes once, verify exact pinned SHA-256
+                // (never accepting arbitrary third-party Authenticode certificates!), and load from those verified bytes.
                 string dllSha256;
-                if (!VerifyTrustedZenStatesCoreDll(dllPath, out dllSha256))
+                byte[] verifiedDllBytes;
+                if (!VerifyPinnedZenStatesCoreDllBytes(dllPath, out verifiedDllBytes, out dllSha256))
                 {
-                    WriteLine("READY|ERR|Blocked untrusted or tampered ZenStates-Core.dll (SHA-256=" + dllSha256 + ", Authenticode invalid).");
+                    WriteLine("READY|ERR|Blocked untrusted or tampered ZenStates-Core.dll (SHA-256=" + dllSha256 + " not in pinned allowlist).");
                     return 7;
                 }
 
-                // Parse optional authoritative safety flags from RyzenSmuBridge (args[1..n]: SVI3=1, X3D_LOCKED=1, MAX_MV=1195)
+                // Parse authoritative safety flags from RyzenSmuBridge (args[1..n]: SVI3=1, X3D_LOCKED=0|1, MAX_MV=1195)
+                // Defaults stay fail-closed (_manualOcLocked = true, _maxSafeMv = 1150) unless explicitly unlocked on a verified CPU!
                 bool svi3HintProvided = false;
+                bool explicitUnlockRequested = false;
                 for (int a = 1; a < args.Length; a++)
                 {
                     string arg = args[a] ?? string.Empty;
                     if (arg.Equals("SVI3=1", StringComparison.OrdinalIgnoreCase)) { _isSvi3 = true; svi3HintProvided = true; }
                     else if (arg.Equals("SVI3=0", StringComparison.OrdinalIgnoreCase)) { _isSvi3 = false; svi3HintProvided = true; }
-                    else if (arg.Equals("X3D_LOCKED=1", StringComparison.OrdinalIgnoreCase)) { _manualOcLocked = true; }
+                    else if (arg.Equals("X3D_LOCKED=1", StringComparison.OrdinalIgnoreCase)) { _manualOcLocked = true; explicitUnlockRequested = false; }
+                    else if (arg.Equals("X3D_LOCKED=0", StringComparison.OrdinalIgnoreCase)) { explicitUnlockRequested = true; }
                     else if (arg.StartsWith("MAX_MV=", StringComparison.OrdinalIgnoreCase))
                     {
                         uint parsedMv;
@@ -85,7 +90,7 @@ namespace RyzenTuner.SmuHost
                     }
                 }
 
-                _zenAsm = Assembly.LoadFrom(dllPath);
+                _zenAsm = Assembly.Load(verifiedDllBytes);
                 _cpuType = _zenAsm.GetType("ZenStates.Core.Cpu");
                 if (_cpuType == null)
                 {
@@ -135,7 +140,9 @@ namespace RyzenTuner.SmuHost
                     return 4;
                 }
 
-                string codename = "Ryzen";
+                string codename = "Unknown";
+                string cpuName = string.Empty;
+                CaptureBaselineFmaxIfAvailable();
                 try
                 {
                     FieldInfo infoField = _cpuType.GetField("info", BindingFlags.Public | BindingFlags.Instance);
@@ -145,12 +152,17 @@ namespace RyzenTuner.SmuHost
                         FieldInfo cnField = infoObj.GetType().GetField("codeName", BindingFlags.Public | BindingFlags.Instance);
                         object cnVal = cnField != null ? cnField.GetValue(infoObj) : null;
                         if (cnVal != null) codename = Sanitize(cnVal.ToString());
+
+                        FieldInfo nameField = infoObj.GetType().GetField("cpuName", BindingFlags.Public | BindingFlags.Instance);
+                        object nameVal = nameField != null ? nameField.GetValue(infoObj) : null;
+                        if (nameVal != null) cpuName = Sanitize(nameVal.ToString());
                     }
                     _codename = codename;
+                    bool isGraniteRidge = codename.IndexOf("Granite", StringComparison.OrdinalIgnoreCase) >= 0;
                     if (!svi3HintProvided)
                     {
                         _isSvi3 = codename.IndexOf("Raphael", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                  codename.IndexOf("Granite", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  isGraniteRidge ||
                                   codename.IndexOf("Phoenix", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                   codename.IndexOf("Strix", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                   codename.IndexOf("Hawk", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -163,8 +175,32 @@ namespace RyzenTuner.SmuHost
                                   codename.IndexOf("Shimada", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                   codename.IndexOf("Medusa", StringComparison.OrdinalIgnoreCase) >= 0;
                     }
+
+                    // Independent host-side X3D & unknown-CPU fail-closed protection:
+                    // Even if caller passes X3D_LOCKED=0, NEVER unlock Manual OC on unknown CPUs or Zen 3/4 X3D!
+                    bool isKnownCodename = !string.IsNullOrWhiteSpace(codename) &&
+                                           !codename.Equals("Unknown", StringComparison.OrdinalIgnoreCase) &&
+                                           !codename.Equals("Unsupported", StringComparison.OrdinalIgnoreCase) &&
+                                           !codename.Equals("Ryzen", StringComparison.OrdinalIgnoreCase);
+                    bool isX3dCpu = cpuName.IndexOf("X3D", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool isLockedX3d = isX3dCpu && !isGraniteRidge;
+
+                    if (explicitUnlockRequested && isKnownCodename && !isLockedX3d)
+                    {
+                        _manualOcLocked = false;
+                        if (isX3dCpu && isGraniteRidge && _maxSafeMv > 1195u) _maxSafeMv = 1195u;
+                    }
+                    else
+                    {
+                        _manualOcLocked = true;
+                        if (_maxSafeMv > 1150u && (!isKnownCodename || isLockedX3d)) _maxSafeMv = 1150u;
+                    }
                 }
-                catch { }
+                catch
+                {
+                    _manualOcLocked = true;
+                    _maxSafeMv = 1150u;
+                }
 
                 InitializeActiveCoreMap();
 
@@ -199,13 +235,13 @@ namespace RyzenTuner.SmuHost
                         {
                             HandleCo(parts);
                         }
-                        else if (cmd == "OC" && parts.Length >= 3)
+                        else if (cmd == "OC" || cmd == "OC_CCD" || cmd == "OC_CORE" || cmd == "IGPU_SET")
                         {
-                            HandleOc(parts, isMillivolts: false);
+                            WriteLine("ERR|Raw VID commands disabled in SmuHost for hardware safety; use *_MV commands.");
                         }
                         else if (cmd == "OC_MV" && parts.Length >= 3)
                         {
-                            HandleOc(parts, isMillivolts: true);
+                            HandleOcMv(parts);
                         }
                         else if (cmd == "RESET" && parts.Length >= 4)
                         {
@@ -235,33 +271,21 @@ namespace RyzenTuner.SmuHost
                         {
                             HandleCurveShaperSet(parts);
                         }
-                        else if (cmd == "OC_CCD" && parts.Length >= 4)
-                        {
-                            HandleOcCcd(parts, isMillivolts: false);
-                        }
                         else if (cmd == "OC_CCD_MV" && parts.Length >= 4)
                         {
-                            HandleOcCcd(parts, isMillivolts: true);
-                        }
-                        else if (cmd == "OC_CORE" && parts.Length >= 5)
-                        {
-                            HandleOcCore(parts, isMillivolts: false);
+                            HandleOcCcdMv(parts);
                         }
                         else if (cmd == "OC_CORE_MV" && parts.Length >= 6)
                         {
-                            HandleOcCore(parts, isMillivolts: true);
+                            HandleOcCoreMv(parts);
                         }
                         else if (cmd == "IGPU_GET")
                         {
                             HandleIgpuGet();
                         }
-                        else if (cmd == "IGPU_SET" && parts.Length >= 4)
-                        {
-                            HandleIgpuSet(parts, isMillivolts: false);
-                        }
                         else if (cmd == "IGPU_SET_MV" && parts.Length >= 4)
                         {
-                            HandleIgpuSet(parts, isMillivolts: true);
+                            HandleIgpuSetMv(parts);
                         }
                         else if (cmd == "DIAG_RAW")
                         {
@@ -269,8 +293,8 @@ namespace RyzenTuner.SmuHost
                         }
                         else if (cmd == "EXIT_OC")
                         {
-                            bool exited = TryExitManualOcMode();
-                            WriteLine(exited ? "OK|0" : "OK|1");
+                            OcModeState ocState = TryExitManualOcMode();
+                            WriteLine(ocState == OcModeState.Disabled ? "OK|0" : (ocState == OcModeState.Active ? "OK|1" : "ERR|OC_STATE_UNKNOWN"));
                         }
                         else if (cmd == "MCA_CHECK")
                         {
@@ -841,7 +865,14 @@ namespace RyzenTuner.SmuHost
             WriteLine("OK|" + (sb.Length > 0 ? sb.ToString() : "NONE"));
         }
 
-        private static bool ReadOcModeFlag()
+        private enum OcModeState
+        {
+            Unknown = 0,
+            Disabled = 1,
+            Active = 2
+        }
+
+        private static OcModeState ReadOcModeState()
         {
             try
             {
@@ -849,18 +880,19 @@ namespace RyzenTuner.SmuHost
                 if (m != null)
                 {
                     object r = m.Invoke(_cpu, null);
-                    if (r is bool) return (bool)r;
+                    if (r is bool) return ((bool)r) ? OcModeState.Active : OcModeState.Disabled;
                 }
             }
             catch { }
-            return false;
+            return OcModeState.Unknown;
         }
 
         /// <summary>
         /// Safely exits AMD SMU Manual All-Core OC mode so Precision Boost 2 / PBO2 + CO resumes dynamic clocks.
-        /// Retries DisableOcMode + StopBtcMode ONLY (NEVER writes VID=0 which maps to 1.550V on SVI2 / 0.245V blackout on SVI3!).
+        /// Returns an explicit 3-state hardware verification result (Disabled / Active / Unknown) — NEVER assumes
+        /// Disabled when GetOcMode() throws or is unavailable!
         /// </summary>
-        private static bool TryExitManualOcMode()
+        private static OcModeState TryExitManualOcMode()
         {
             for (int attempt = 0; attempt < 3; attempt++)
             {
@@ -872,24 +904,35 @@ namespace RyzenTuner.SmuHost
                 catch { }
 
                 System.Threading.Thread.Sleep(50);
-                if (!ReadOcModeFlag())
+                OcModeState state = ReadOcModeState();
+                if (state == OcModeState.Disabled)
                 {
-                    return true;
+                    return OcModeState.Disabled;
                 }
             }
 
-            return !ReadOcModeFlag();
+            return ReadOcModeState();
         }
 
         /// <summary>
-        /// Encodes millivolts to the exact AMD SVI2 (Zen 2/3) or SVI3 (Zen 4/5) VID using ZenStates.Core.Utils when available.
+        /// Strictly validates millivolts against SmuHost's hardware safety ceiling (_maxSafeMv, max 1350 mV)
+        /// and REJECTS out-of-range requests (never silently clamping!) before encoding to SVI2/SVI3 VID.
         /// </summary>
-        private static uint EncodeMillivoltsToVid(uint mv)
+        private static bool TryEncodeMillivoltsToVid(uint mv, uint? customMaxMv, out uint vid, out string error)
         {
-            uint cappedMv = mv > _maxSafeMv ? _maxSafeMv : mv;
-            double volts = cappedMv / 1000.0;
-            if (volts < 0.800) volts = 0.800;
-            if (volts > 1.350) volts = 1.350;
+            vid = 0u;
+            error = string.Empty;
+            uint ceiling = _maxSafeMv;
+            if (customMaxMv.HasValue && customMaxMv.Value < ceiling) ceiling = customMaxMv.Value;
+            if (ceiling > 1350u) ceiling = 1350u;
+
+            if (mv < 800u || mv > ceiling)
+            {
+                error = "Voltage " + mv.ToString(CultureInfo.InvariantCulture) + " mV outside SmuHost safety bounds (800.." + ceiling.ToString(CultureInfo.InvariantCulture) + " mV)";
+                return false;
+            }
+
+            double volts = mv / 1000.0;
 
             try
             {
@@ -901,8 +944,8 @@ namespace RyzenTuner.SmuHost
                     if (m != null)
                     {
                         object r = m.Invoke(null, new object[] { volts });
-                        if (r is uint) return (uint)r;
-                        if (r is int && (int)r > 0) return (uint)(int)r;
+                        if (r is uint && (uint)r > 0u) { vid = (uint)r; return true; }
+                        if (r is int && (int)r > 0) { vid = (uint)(int)r; return true; }
                     }
                 }
             }
@@ -913,14 +956,16 @@ namespace RyzenTuner.SmuHost
                 int vid3 = (int)Math.Round((volts - 0.245) / 0.005);
                 if (vid3 < 0x6F) vid3 = 0x6F;
                 if (vid3 > 0xDD) vid3 = 0xDD;
-                return (uint)vid3;
+                vid = (uint)vid3;
+                return true;
             }
             else
             {
                 int vid2 = (int)Math.Round((1.550 - volts) / 0.00625);
                 if (vid2 < 0x20) vid2 = 0x20;
                 if (vid2 > 0x78) vid2 = 0x78;
-                return (uint)vid2;
+                vid = (uint)vid2;
+                return true;
             }
         }
 
@@ -1240,8 +1285,15 @@ namespace RyzenTuner.SmuHost
             uint pboScalar = parts.Length >= 6 ? uint.Parse(parts[5], CultureInfo.InvariantCulture) : 0u;
             uint fmaxMHz = parts.Length >= 7 ? uint.Parse(parts[6], CultureInfo.InvariantCulture) : 0u;
 
+            // Host-side hard safety bounds (prevents uint32 overflow on * 1000u and unsafe VRM limits!)
+            if (pptW < 45u || pptW > 300u || tdcA < 35u || tdcA > 220u || edcA < 45u || edcA > 300u)
+            {
+                WriteLine("ERR|PBO limits out of SmuHost hard safety bounds (PPT 45..300W, TDC 35..220A, EDC 45..300A)");
+                return;
+            }
+
             // Reliably exit any Manual / Ryzen Master fixed OC mode first so PBO2 dynamic clocks take full control!
-            bool ocExited = TryExitManualOcMode();
+            bool ocExited = TryExitManualOcMode() == OcModeState.Disabled;
 
             bool okPpt = InvokeSmuStatusUint("SetPPTLimit", pptW * 1000u);
             bool okTdc = InvokeSmuStatusUint("SetTDCVDDLimit", tdcA * 1000u);
@@ -1249,9 +1301,10 @@ namespace RyzenTuner.SmuHost
             bool okThm = tctlMaxC >= 60u && tctlMaxC <= 95u && InvokeSmuStatusUint("SetTctlMax", tctlMaxC);
             bool okScalar = pboScalar >= 1u && pboScalar <= 10u && InvokeSmuStatusUint("SetPBOScalar", pboScalar * 100u);
             bool okFmax = fmaxMHz >= 2500u && fmaxMHz <= 6200u && InvokeBoolUint("SetFMax", fmaxMHz);
+            if (okFmax) _fmaxWasModified = true;
 
             // Re-verify OC mode stayed OFF after PBO limits were written
-            if (!ocExited) ocExited = TryExitManualOcMode();
+            if (!ocExited) ocExited = TryExitManualOcMode() == OcModeState.Disabled;
 
             WriteLine("OK|" + (okPpt ? "1" : "0") + "|" + (okTdc ? "1" : "0") + "|" + (okEdc ? "1" : "0") +
                       "|" + (okThm ? "1" : "0") + "|" + (okScalar ? "1" : "0") + "|" + (okFmax ? "1" : "0") +
@@ -1264,6 +1317,12 @@ namespace RyzenTuner.SmuHost
             uint ccd = uint.Parse(parts[2], CultureInfo.InvariantCulture);
             int margin = int.Parse(parts[3], CultureInfo.InvariantCulture);
             int logicalCore = parts.Length >= 5 ? int.Parse(parts[4], CultureInfo.InvariantCulture) : -1;
+
+            if (margin < -50 || margin > 30 || coreInCcd > 15u || ccd > 7u)
+            {
+                WriteLine("ERR|CO margin or core index out of SmuHost hard safety bounds (-50..+30)");
+                return;
+            }
 
             MethodInfo setSingleMask = _cpuType.GetMethod("SetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(int) });
             MethodInfo setSingleCcd = _cpuType.GetMethod("SetPsmMarginSingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint), typeof(int) });
@@ -1302,7 +1361,7 @@ namespace RyzenTuner.SmuHost
             }
         }
 
-        private static void HandleOc(string[] parts, bool isMillivolts)
+        private static void HandleOcMv(string[] parts)
         {
             if (_manualOcLocked)
             {
@@ -1315,23 +1374,57 @@ namespace RyzenTuner.SmuHost
                 WriteLine("ERR|Frequency out of SmuHost hard safety bounds");
                 return;
             }
-            uint rawArg = uint.Parse(parts[2], CultureInfo.InvariantCulture);
-            uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
+            uint mv = uint.Parse(parts[2], CultureInfo.InvariantCulture);
+            uint vid;
+            string vidErr;
+            if (!TryEncodeMillivoltsToVid(mv, null, out vid, out vidErr))
+            {
+                WriteLine("ERR|" + vidErr);
+                return;
+            }
 
+            // P0-08 Transactional OC: abort IMMEDIATELY if voltage write fails — NEVER send frequency after rejected VID!
             InvokeOptional("EnableOcMode");
             bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
+            if (!okVolt)
+            {
+                TryExitManualOcMode();
+                WriteLine("ERR|OC aborted: SetOverclockCpuVid rejected before frequency write (vid=0x" + vid.ToString("X2") + ")");
+                return;
+            }
             bool okFreq = InvokeBoolUint("SetFrequencyAllCore", freqMHz);
 
-            if (okFreq && okVolt)
+            if (okFreq)
             {
                 WriteLine("OK|0x" + vid.ToString("X2"));
             }
             else
             {
-                // Safety: never leave OC half-applied (e.g., high freq with rejected VID or vice versa!)
+                // Safety: never leave OC half-applied!
                 TryExitManualOcMode();
-                WriteLine("ERR|OC rejected (freqOk=" + (okFreq ? "1" : "0") + ",voltOk=" + (okVolt ? "1" : "0") + ",freq=" + freqMHz + ",vid=0x" + vid.ToString("X2") + ")");
+                WriteLine("ERR|OC rejected (freqOk=0,voltOk=1,freq=" + freqMHz + ",vid=0x" + vid.ToString("X2") + ")");
             }
+        }
+
+        private static uint _baselineFmaxMHz;
+        private static bool _fmaxWasModified;
+
+        private static void CaptureBaselineFmaxIfAvailable()
+        {
+            if (_baselineFmaxMHz > 0u) return;
+            try
+            {
+                MethodInfo m = _cpuType.GetMethod("GetFMax", Type.EmptyTypes);
+                if (m != null)
+                {
+                    object r = m.Invoke(_cpu, null);
+                    if (r is uint && (uint)r >= 2500u && (uint)r <= 6500u)
+                    {
+                        _baselineFmaxMHz = (uint)r;
+                    }
+                }
+            }
+            catch { }
         }
 
         private static void HandleReset(string[] parts)
@@ -1339,19 +1432,65 @@ namespace RyzenTuner.SmuHost
             uint pptW = uint.Parse(parts[1], CultureInfo.InvariantCulture);
             uint tdcA = uint.Parse(parts[2], CultureInfo.InvariantCulture);
             uint edcA = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint tctlMaxC = parts.Length >= 5 ? uint.Parse(parts[4], CultureInfo.InvariantCulture) : 90u;
 
-            bool ocExited = TryExitManualOcMode();
-            InvokeSmuStatusUint("SetPPTLimit", pptW * 1000u);
-            InvokeSmuStatusUint("SetTDCVDDLimit", tdcA * 1000u);
-            InvokeSmuStatusUint("SetEDCVDDLimit", edcA * 1000u);
+            if (pptW < 45u) pptW = 45u; else if (pptW > 300u) pptW = 300u;
+            if (tdcA < 35u) tdcA = 35u; else if (tdcA > 220u) tdcA = 220u;
+            if (edcA < 45u) edcA = 45u; else if (edcA > 300u) edcA = 300u;
+            if (tctlMaxC < 75u) tctlMaxC = 75u; else if (tctlMaxC > 95u) tctlMaxC = 95u;
 
+            OcModeState ocState = TryExitManualOcMode();
+            bool okPpt = InvokeSmuStatusUint("SetPPTLimit", pptW * 1000u);
+            bool okTdc = InvokeSmuStatusUint("SetTDCVDDLimit", tdcA * 1000u);
+            bool okEdc = InvokeSmuStatusUint("SetEDCVDDLimit", edcA * 1000u);
+
+            // P0-08: Reset TctlMax, PBO Scalar, and FMax (if modified) AND require all supported fields for OK!
+            bool hasThm = _cpuType.GetMethod("SetTctlMax", new Type[] { typeof(uint) }) != null;
+            bool okThm = !hasThm || InvokeSmuStatusUint("SetTctlMax", tctlMaxC);
+
+            bool hasScalar = _cpuType.GetMethod("SetPBOScalar", new Type[] { typeof(uint) }) != null;
+            bool okScalar = !hasScalar || InvokeSmuStatusUint("SetPBOScalar", 100u);
+
+            bool okFmax = true;
+            if (_fmaxWasModified)
+            {
+                if (_baselineFmaxMHz >= 2500u && _cpuType.GetMethod("SetFMax", new Type[] { typeof(uint) }) != null)
+                {
+                    okFmax = InvokeBoolUint("SetFMax", _baselineFmaxMHz);
+                    if (okFmax) _fmaxWasModified = false;
+                }
+                else
+                {
+                    okFmax = false;
+                }
+            }
+
+            bool okCo = false;
             MethodInfo setAll = _cpuType.GetMethod("SetPsmMarginAllCores", new Type[] { typeof(int) });
             if (setAll != null)
             {
-                setAll.Invoke(_cpu, new object[] { 0 });
+                object res = setAll.Invoke(_cpu, new object[] { 0 });
+                okCo = res is bool && (bool)res;
             }
 
-            WriteLine(ocExited ? "OK" : "OK|OC_LATCHED");
+            bool allRequiredOk = ocState == OcModeState.Disabled && okPpt && okTdc && okEdc && okCo && okThm && okScalar && okFmax;
+            if (allRequiredOk)
+            {
+                WriteLine("OK");
+            }
+            else
+            {
+                bool anyOk = okPpt || okTdc || okEdc || okCo || okThm || okScalar;
+                string prefix = anyOk ? "PARTIAL|RESET_INCOMPLETE(" : "ERR|RESET_UNVERIFIED(";
+                WriteLine(prefix + "oc=" + ocState.ToString() +
+                          ",ppt=" + (okPpt ? "1" : "0") +
+                          ",tdc=" + (okTdc ? "1" : "0") +
+                          ",edc=" + (okEdc ? "1" : "0") +
+                          ",co=" + (okCo ? "1" : "0") +
+                          ",thm=" + (okThm ? "1" : "0") +
+                          ",scalar=" + (okScalar ? "1" : "0") +
+                          ",fmax=" + (okFmax ? "1" : "0") + ")");
+            }
         }
 
         private static void HandleBiosSync(string[] parts)
@@ -1849,6 +1988,15 @@ namespace RyzenTuner.SmuHost
             int marginMed = int.Parse(parts[3], CultureInfo.InvariantCulture);
             int marginLow = int.Parse(parts[4], CultureInfo.InvariantCulture);
 
+            if (tier < 0 || tier > 4 ||
+                marginHigh < -50 || marginHigh > 30 ||
+                marginMed < -50 || marginMed > 30 ||
+                marginLow < -50 || marginLow > 30)
+            {
+                WriteLine("ERR|Curve Shaper tier/margins out of SmuHost hard safety bounds (tier 0..4, margins -50..+30)");
+                return;
+            }
+
             MethodInfo m = _cpuType.GetMethod("SetCurveShaperMargin", new Type[] { typeof(int), typeof(int), typeof(int), typeof(int) });
             if (m == null)
             {
@@ -1860,7 +2008,7 @@ namespace RyzenTuner.SmuHost
             WriteLine(ok ? "OK" : "ERR|SMU Curve Shaper rejected (" + (res != null ? Sanitize(res.ToString()) : "null") + ")");
         }
 
-        private static void HandleOcCcd(string[] parts, bool isMillivolts)
+        private static void HandleOcCcdMv(string[] parts)
         {
             if (_manualOcLocked)
             {
@@ -1869,16 +2017,29 @@ namespace RyzenTuner.SmuHost
             }
             uint ccdIdx = uint.Parse(parts[1], CultureInfo.InvariantCulture);
             uint freqMHz = uint.Parse(parts[2], CultureInfo.InvariantCulture);
-            if (freqMHz < 2500u || freqMHz > 5700u)
+            if (freqMHz < 2500u || freqMHz > 5700u || ccdIdx > 7u)
             {
-                WriteLine("ERR|CCD frequency out of SmuHost hard safety bounds");
+                WriteLine("ERR|CCD frequency or index out of SmuHost hard safety bounds");
                 return;
             }
-            uint rawArg = uint.Parse(parts[3], CultureInfo.InvariantCulture);
-            uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
+            uint mv = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint vid;
+            string vidErr;
+            if (!TryEncodeMillivoltsToVid(mv, null, out vid, out vidErr))
+            {
+                WriteLine("ERR|" + vidErr);
+                return;
+            }
 
+            // P0-08: Abort before writing CCD frequency if VID was rejected!
             InvokeOptional("EnableOcMode");
             bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
+            if (!okVolt)
+            {
+                TryExitManualOcMode();
+                WriteLine("ERR|SetFrequencyCCD aborted: SetOverclockCpuVid rejected");
+                return;
+            }
             MethodInfo setCcd = _cpuType.GetMethod("SetFrequencyCCD", new Type[] { typeof(uint), typeof(uint) });
             uint? ccdMask = ResolveCoreMask(-1, 0u, ccdIdx);
             uint maskArg = ccdMask.HasValue ? ccdMask.Value : (ccdIdx << 28);
@@ -1899,27 +2060,41 @@ namespace RyzenTuner.SmuHost
             }
         }
 
-        private static void HandleOcCore(string[] parts, bool isMillivolts)
+        private static void HandleOcCoreMv(string[] parts)
         {
             if (_manualOcLocked)
             {
                 WriteLine("ERR|Per-Core Manual OC blocked by SmuHost X3D/safety hardware lock");
                 return;
             }
-            int logicalCore = isMillivolts ? int.Parse(parts[1], CultureInfo.InvariantCulture) : -1;
-            uint coreInCcd = uint.Parse(parts[isMillivolts ? 2 : 1], CultureInfo.InvariantCulture);
-            uint ccdIdx = uint.Parse(parts[isMillivolts ? 3 : 2], CultureInfo.InvariantCulture);
-            uint freqMHz = uint.Parse(parts[isMillivolts ? 4 : 3], CultureInfo.InvariantCulture);
-            if (freqMHz < 2500u || freqMHz > 5700u)
+            int logicalCore = int.Parse(parts[1], CultureInfo.InvariantCulture);
+            uint coreInCcd = uint.Parse(parts[2], CultureInfo.InvariantCulture);
+            uint ccdIdx = uint.Parse(parts[3], CultureInfo.InvariantCulture);
+            uint freqMHz = uint.Parse(parts[4], CultureInfo.InvariantCulture);
+            if (freqMHz < 2500u || freqMHz > 5700u || coreInCcd > 15u || ccdIdx > 7u)
             {
-                WriteLine("ERR|Single-core frequency out of SmuHost hard safety bounds");
+                WriteLine("ERR|Single-core frequency or index out of SmuHost hard safety bounds");
                 return;
             }
-            uint rawArg = uint.Parse(parts[isMillivolts ? 5 : 4], CultureInfo.InvariantCulture);
-            uint vid = isMillivolts ? EncodeMillivoltsToVid(rawArg) : rawArg;
+            uint mv = uint.Parse(parts[5], CultureInfo.InvariantCulture);
+            uint vid;
+            string vidErr;
+            if (!TryEncodeMillivoltsToVid(mv, null, out vid, out vidErr))
+            {
+                WriteLine("ERR|" + vidErr);
+                return;
+            }
 
+            // NOTE: SetOverclockCpuVid sets a global package VID in Manual OC mode (bypassing AMD FIT).
+            // P0-08: Abort before writing single-core frequency if VID was rejected!
             InvokeOptional("EnableOcMode");
             bool okVolt = InvokeSmuStatusUint("SetOverclockCpuVid", vid);
+            if (!okVolt)
+            {
+                TryExitManualOcMode();
+                WriteLine("ERR|SetFrequencySingleCore aborted: SetOverclockCpuVid rejected");
+                return;
+            }
             MethodInfo setSingleMask = _cpuType.GetMethod("SetFrequencySingleCore", new Type[] { typeof(uint), typeof(uint) });
             MethodInfo setSingleCcd = _cpuType.GetMethod("SetFrequencySingleCore", new Type[] { typeof(uint), typeof(uint), typeof(uint), typeof(uint) });
             bool okFreq = false;
@@ -1976,12 +2151,28 @@ namespace RyzenTuner.SmuHost
             }
         }
 
-        private static void HandleIgpuSet(string[] parts, bool isMillivolts)
+        private static void HandleIgpuSetMv(string[] parts)
         {
             int coMargin = int.Parse(parts[1], CultureInfo.InvariantCulture);
             uint gfxFreq = uint.Parse(parts[2], CultureInfo.InvariantCulture);
             uint rawVolt = uint.Parse(parts[3], CultureInfo.InvariantCulture);
-            uint gfxVid = (rawVolt > 0u) ? (isMillivolts ? EncodeMillivoltsToVid(rawVolt) : rawVolt) : 0u;
+
+            if (coMargin < -30 || coMargin > 0)
+            {
+                WriteLine("ERR|iGPU CO margin out of SmuHost hard safety bounds (-30..0)");
+                return;
+            }
+
+            uint gfxVid = 0u;
+            if (rawVolt > 0u)
+            {
+                string vidErr;
+                if (!TryEncodeMillivoltsToVid(rawVolt, 1180u, out gfxVid, out vidErr))
+                {
+                    WriteLine("ERR|iGPU " + vidErr);
+                    return;
+                }
+            }
 
             bool okCo = false;
             try
@@ -2137,98 +2328,40 @@ namespace RyzenTuner.SmuHost
             "f918def302a1375afcc47ef6a780f136ad28c96621893c60f1adb9b671668e7e"
         };
 
-        private static readonly Guid WintrustActionGenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct WINTRUST_FILE_INFO
+        /// <summary>
+        /// Reads ZenStates-Core.dll bytes ONCE and verifies an exact pinned SHA-256 hash match
+        /// (eliminates both arbitrary-publisher Authenticode bypass and TOCTOU race before Assembly.Load).
+        /// </summary>
+        private static bool VerifyPinnedZenStatesCoreDllBytes(string dllPath, out byte[] verifiedBytes, out string computedHash)
         {
-            public uint cbStruct;
-            public string pcwszFilePath;
-            public IntPtr hFile;
-            public IntPtr pgKnownSubject;
-        }
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct WINTRUST_DATA
-        {
-            public uint cbStruct;
-            public IntPtr pPolicyCallbackData;
-            public IntPtr pSIPClientData;
-            public uint dwUIChoice;
-            public uint fdwRevocationChecks;
-            public uint dwUnionChoice;
-            public IntPtr pFile;
-            public uint dwStateAction;
-            public IntPtr hWVTStateData;
-            public IntPtr pwszURLReference;
-            public uint dwProvFlags;
-            public uint dwUIContext;
-            public IntPtr pSignatureSettings;
-        }
-
-        [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
-        private static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID, ref WINTRUST_DATA pWVTData);
-
-        private static bool VerifyTrustedZenStatesCoreDll(string dllPath, out string computedHash)
-        {
+            verifiedBytes = null;
             computedHash = string.Empty;
             try
             {
-                using (FileStream fs = File.OpenRead(dllPath))
+                // Reject reparse points / symlinks on the target DLL
+                FileAttributes attrs = File.GetAttributes(dllPath);
+                if ((attrs & FileAttributes.ReparsePoint) != 0) return false;
+
+                byte[] bytes = File.ReadAllBytes(dllPath);
                 using (SHA256 sha = SHA256.Create())
                 {
-                    byte[] hashBytes = sha.ComputeHash(fs);
+                    byte[] hashBytes = sha.ComputeHash(bytes);
                     computedHash = BitConverter.ToString(hashBytes).Replace("-", string.Empty).ToLowerInvariant();
                 }
 
                 for (int i = 0; i < TrustedZenStatesCoreSha256.Length; i++)
                 {
                     if (string.Equals(computedHash, TrustedZenStatesCoreSha256[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        verifiedBytes = bytes;
                         return true;
+                    }
                 }
-
-                return VerifyAuthenticodeSignature(dllPath);
+                return false;
             }
             catch
             {
                 return false;
-            }
-        }
-
-        private static bool VerifyAuthenticodeSignature(string filePath)
-        {
-            IntPtr fileInfoPtr = IntPtr.Zero;
-            try
-            {
-                WINTRUST_FILE_INFO fileInfo = new WINTRUST_FILE_INFO();
-                fileInfo.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_FILE_INFO));
-                fileInfo.pcwszFilePath = Path.GetFullPath(filePath);
-                fileInfo.hFile = IntPtr.Zero;
-                fileInfo.pgKnownSubject = IntPtr.Zero;
-
-                fileInfoPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)));
-                Marshal.StructureToPtr(fileInfo, fileInfoPtr, false);
-
-                WINTRUST_DATA data = new WINTRUST_DATA();
-                data.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_DATA));
-                data.dwUIChoice = 2u; // WTD_UI_NONE
-                data.fdwRevocationChecks = 0u; // WTD_REVOKE_NONE
-                data.dwUnionChoice = 1u; // WTD_CHOICE_FILE
-                data.pFile = fileInfoPtr;
-                data.dwStateAction = 1u; // WTD_STATEACTION_VERIFY
-
-                int result = WinVerifyTrust(IntPtr.Zero, WintrustActionGenericVerifyV2, ref data);
-                data.dwStateAction = 2u; // WTD_STATEACTION_CLOSE
-                WinVerifyTrust(IntPtr.Zero, WintrustActionGenericVerifyV2, ref data);
-                return result == 0;
-            }
-            catch
-            {
-                return false;
-            }
-            finally
-            {
-                if (fileInfoPtr != IntPtr.Zero) Marshal.FreeHGlobal(fileInfoPtr);
             }
         }
 

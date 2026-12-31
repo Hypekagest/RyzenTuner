@@ -4,11 +4,25 @@ using RyzenTuner.Models;
 
 namespace RyzenTuner.Services;
 
+public enum CheckpointValidationStatus
+{
+    Valid,
+    InvalidKind,
+    CpuMismatch,
+    TopologyMismatch,
+    Expired,
+    MissingPhase
+}
+
 public sealed class TuningCheckpoint
 {
+    public int SchemaVersion { get; set; } = 2;
     public bool Active { get; set; }
-    public string TunerKind { get; set; } = string.Empty; // "GamingOc" | "AllCoreOc"
+    public string TunerKind { get; set; } = string.Empty; // "GamingOc" | "AllCoreOc" | "SingleCoreTableOc"
     public string CpuModelKey { get; set; } = string.Empty;
+    public int PhysicalCores { get; set; }
+    public string AppVersion { get; set; } = string.Empty;
+    public bool LastStableWasVerified { get; set; }
     public int StepMHz { get; set; } = 25;
     public int SecondsPerStep { get; set; } = 12;
     public int ThermalAbortC { get; set; } = 88;
@@ -110,28 +124,82 @@ public sealed class TuningCheckpointService
     }
 
     /// <summary>
-    /// Computes the safe resume frequency (-25 MHz below the crashed frequency) for 2/2 verification.
+    /// P0-05: Validates checkpoint kind, phase, CPU model, physical core count and age BEFORE any side effect
+    /// (profile/ML mutation or tuner routing).
     /// </summary>
-    public static int ComputeResumeVerifyFreqMHz(TuningCheckpoint cp, RyzenSafetyEnvelope env)
+    public static (bool IsValid, CheckpointValidationStatus Status, string Reason) ValidateCheckpoint(
+        TuningCheckpoint? cp,
+        CpuTopologyInfo currentTopology,
+        TimeSpan? maxAge = null)
     {
-        int crashed = cp.AttemptedFreqMHz > 500 ? cp.AttemptedFreqMHz : env.DefaultAllCoreFreqMHz;
-        int candidate = crashed - 25;
-        if (cp.LastStableFreqMHz > 500 && candidate > cp.LastStableFreqMHz + 25)
+        if (cp == null || !cp.Active)
+            return (false, CheckpointValidationStatus.InvalidKind, "Checkpoint assente o non attivo.");
+
+        bool knownKind = cp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase) ||
+                         cp.TunerKind.Equals("AllCoreOc", StringComparison.OrdinalIgnoreCase) ||
+                         cp.TunerKind.Equals("SingleCoreTableOc", StringComparison.OrdinalIgnoreCase);
+        if (!knownKind)
+            return (false, CheckpointValidationStatus.InvalidKind, $"Tipo checkpoint sconosciuto o non supportato: '{cp.TunerKind}'.");
+
+        if (string.IsNullOrWhiteSpace(cp.Phase))
+            return (false, CheckpointValidationStatus.MissingPhase, "Fase del checkpoint mancante.");
+
+        string currentCpuKey = SiliconMlEngine.ExtractCpuModelKey(currentTopology.ProcessorName);
+        if (!string.IsNullOrWhiteSpace(cp.CpuModelKey) &&
+            !string.Equals(cp.CpuModelKey, currentCpuKey, StringComparison.OrdinalIgnoreCase))
         {
-            candidate = cp.LastStableFreqMHz;
+            return (false, CheckpointValidationStatus.CpuMismatch, $"Checkpoint creato su CPU diversa ('{cp.CpuModelKey}' vs '{currentCpuKey}').");
         }
-        return env.ClampFrequencyMHz(candidate);
+
+        if (cp.PhysicalCores > 0 && cp.PhysicalCores != currentTopology.PhysicalCores)
+        {
+            return (false, CheckpointValidationStatus.TopologyMismatch, $"Topologia core diversa ({cp.PhysicalCores} vs {currentTopology.PhysicalCores} core fisici).");
+        }
+
+        TimeSpan limit = maxAge ?? TimeSpan.FromHours(24);
+        if (cp.UpdatedAtUtc != default && (DateTime.UtcNow - cp.UpdatedAtUtc) > limit)
+        {
+            return (false, CheckpointValidationStatus.Expired, $"Checkpoint scaduto (più vecchio di {limit.TotalHours:F0}h).");
+        }
+
+        return (true, CheckpointValidationStatus.Valid, "OK");
     }
 
     /// <summary>
-    /// Computes the proven safe frequency to load immediately if the user chooses not to resume testing.
+    /// P0-05: Computes safe resume verification frequency starting from a VERIFIED LastStableFreqMHz
+    /// (never from an untested AttemptedFreqMHz, and never converting SingleCoreTableOc to All-Core!).
+    /// </summary>
+    public static int ComputeResumeVerifyFreqMHz(TuningCheckpoint cp, RyzenSafetyEnvelope env)
+    {
+        if (cp.TunerKind.Equals("SingleCoreTableOc", StringComparison.OrdinalIgnoreCase))
+            return env.DefaultAllCoreFreqMHz;
+
+        if (cp.LastStableWasVerified && cp.LastStableFreqMHz > 500)
+        {
+            return env.ClampFrequencyMHz(cp.LastStableFreqMHz);
+        }
+
+        if (cp.LastStableFreqMHz > 500)
+        {
+            int conservative = cp.AttemptedFreqMHz > 500
+                ? Math.Min(cp.LastStableFreqMHz, cp.AttemptedFreqMHz - 25)
+                : cp.LastStableFreqMHz;
+            return env.ClampFrequencyMHz(conservative);
+        }
+
+        return env.DefaultAllCoreFreqMHz;
+    }
+
+    /// <summary>
+    /// P0-05: Returns ONLY a verified LastStableFreqMHz; NEVER fabricates a "safe" all-core clock from an
+    /// untested AttemptedFreqMHz or from a SingleCoreTableOc checkpoint!
     /// </summary>
     public static int ComputeRecoveredSafeFreqMHz(TuningCheckpoint cp, RyzenSafetyEnvelope env)
     {
-        if (cp.LastStableFreqMHz > 500)
+        if (cp.TunerKind.Equals("SingleCoreTableOc", StringComparison.OrdinalIgnoreCase))
+            return env.DefaultAllCoreFreqMHz;
+        if (cp.LastStableWasVerified && cp.LastStableFreqMHz > 500)
             return env.ClampFrequencyMHz(cp.LastStableFreqMHz);
-        if (cp.AttemptedFreqMHz > 500)
-            return env.ClampFrequencyMHz(cp.AttemptedFreqMHz - 25);
         return env.DefaultAllCoreFreqMHz;
     }
 }

@@ -8,7 +8,7 @@ using RyzenTuner.Controls;
 namespace RyzenTuner.Services;
 
 /// <summary>
-/// Dynamic live IT / EN UI localization service (v5.1.45).
+/// Dynamic live IT / EN UI localization service (v5.1.46).
 /// - Uses LogicalTreeHelper ONLY (never descends into WPF ControlTemplate visual children,
 ///   so data-bound Button/CheckBox/RadioButton ContentPresenters like the IT/EN switch are NEVER stomped!).
 /// - Translates TextBlocks, inline Runs, Buttons, CheckBoxes, RadioButtons, DataGrid headers,
@@ -168,14 +168,6 @@ public sealed class LocalizationService : INotifyPropertyChanged
             return;
         }
 
-        if (node is LiveChartControl chart)
-        {
-            TranslateDpString(chart, LiveChartControl.TitleProperty, OriginalItTextProperty);
-            TranslateDpString(chart, LiveChartControl.PrimaryLabelProperty, OriginalItAux1Property);
-            TranslateDpString(chart, LiveChartControl.SecondaryLabelProperty, OriginalItAux2Property);
-            return;
-        }
-
         if (node is HeaderedContentControl hcc)
         {
             if (!BindingOperations.IsDataBound(hcc, HeaderedContentControl.HeaderProperty) && hcc.Header is string hdrStr && !string.IsNullOrWhiteSpace(hdrStr))
@@ -254,23 +246,19 @@ public sealed class LocalizationService : INotifyPropertyChanged
         ["NavControl"] = "⚡  Control Center",
         ["NavAutoTuner"] = "🎯  Auto-Tuner CO",
         ["NavHybrid"] = "🔥  Hybrid & Manual OC",
-        ["NavBench"] = "📈  Benchmark & Grafici",
         ["NavBios"] = "🛠  BIOS & Profili",
-        ["NavSystem"] = "🛡  PawnIO, Power & WHEA",
-        ["NavAiCloud"] = "🧠  RyzenPilot AI & Cloud",
+        ["NavSystem"] = "🛡  Sistema, AI & WHEA",
         ["NavEnthusiast"] = "🧪  Enthusiast Lab (PRO)",
         ["NavDram"] = "🧬  DRAM OC Lab",
         ["NavGpu"] = "🎮  GPU Lab (AMD / NV)",
-        ["NavAdvisor"] = "🚀  FPS Bottleneck Advisor",
-        ["NavSettings"] = "⚙   Impostazioni & HUD",
+        ["NavSettings"] = "⚙   Impostazioni & Info",
         ["NavGuide"] = "📖  Guida Completa",
-        ["NavAbout"] = "©   Hypekagest",
 
         ["EzSubtitle"] = "EZ Mode — Controlli rapidi e sicuri in 1 click (clicca 'Advanced Mode' in alto per tutte le funzioni esperte)",
         ["EzCardCpu"] = "⚡ PROCESSORE (CPU)",
         ["EzCardGpu"] = "🎮 SCHEDA VIDEO (GPU)",
         ["EzCardStab"] = "🛡 STABILITÀ SISTEMA",
-        ["EzCardAdvisor"] = "🚀 FRENI FPS & SISTEMA",
+        ["EzCardAdvisor"] = "🧬 SILICIO & DRAM",
         ["EzProfilesHeader"] = "SCEGLI COSA VUOI FARE IN 1 CLICK (PROFILI SICURI)",
         ["EzEcoTitle"] = "🌿 Silenzioso & Fresco",
         ["EzEcoDesc"] = "Riduce consumi, rumore e temperature (limite 75°C). Ideale per lavoro, studio e silenzio totale.",
@@ -291,7 +279,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
         ["EzToggleTray"] = "Riduci nella barra di sistema (Tray) alla chiusura",
         ["EzGpuCardHeader"] = "SCHEDA VIDEO & OTTIMIZZAZIONE FPS",
         ["EzGpuApplyBtn"] = "⚡ Applica Profilo GPU Sicuro",
-        ["EzAdvisorBtn"] = "🔍 Controlla Freni FPS (Advisor)",
+        ["EzAdvisorBtn"] = "🎮 Apri GPU Lab",
         ["EzRestoreStockBtn"] = "↩ Ripristina Tutto a Stock",
         ["EzAdvancedBtn"] = "⚙ Advanced Mode",
 
@@ -331,23 +319,19 @@ public sealed class LocalizationService : INotifyPropertyChanged
         ["NavControl"] = "⚡  Control Center",
         ["NavAutoTuner"] = "🎯  Auto-Tuner CO",
         ["NavHybrid"] = "🔥  Hybrid & Manual OC",
-        ["NavBench"] = "📈  Benchmark & Charts",
         ["NavBios"] = "🛠  BIOS & Profiles",
-        ["NavSystem"] = "🛡  PawnIO, Power & WHEA",
-        ["NavAiCloud"] = "🧠  RyzenPilot AI & Cloud",
+        ["NavSystem"] = "🛡  System, AI & WHEA",
         ["NavEnthusiast"] = "🧪  Enthusiast Lab (PRO)",
         ["NavDram"] = "🧬  DRAM OC Lab",
         ["NavGpu"] = "🎮  GPU Lab (AMD / NV)",
-        ["NavAdvisor"] = "🚀  FPS Bottleneck Advisor",
-        ["NavSettings"] = "⚙   Settings & HUD",
+        ["NavSettings"] = "⚙   Settings & About",
         ["NavGuide"] = "📖  Complete Guide",
-        ["NavAbout"] = "©   Hypekagest",
 
         ["EzSubtitle"] = "EZ Mode — Safe 1-click quick controls (click 'Advanced Mode' at top-right for all expert tabs)",
         ["EzCardCpu"] = "⚡ PROCESSOR (CPU)",
         ["EzCardGpu"] = "🎮 GRAPHICS CARD (GPU)",
         ["EzCardStab"] = "🛡 SYSTEM STABILITY",
-        ["EzCardAdvisor"] = "🚀 FPS BOTTLENECKS & AUDIT",
+        ["EzCardAdvisor"] = "🧬 SILICON & DRAM",
         ["EzProfilesHeader"] = "CHOOSE YOUR 1-CLICK PROFILE (SAFE PRESETS)",
         ["EzEcoTitle"] = "🌿 Quiet & Cool",
         ["EzEcoDesc"] = "Lowers power, fan noise and temperatures (75°C thermal cap). Ideal for work, study and silence.",
@@ -368,7 +352,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
         ["EzToggleTray"] = "Minimize to System Tray on Close",
         ["EzGpuCardHeader"] = "GRAPHICS CARD & FPS OPTIMIZATION",
         ["EzGpuApplyBtn"] = "⚡ Apply Safe GPU Profile",
-        ["EzAdvisorBtn"] = "🔍 Check FPS Bottlenecks (Advisor)",
+        ["EzAdvisorBtn"] = "🎮 Open GPU Lab",
         ["EzRestoreStockBtn"] = "↩ Restore Everything to Stock",
         ["EzAdvancedBtn"] = "⚙ Advanced Mode",
 
@@ -797,7 +781,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
         ["(Media "] = "(Avg ",
 
         // Complete Guide headings & paragraphs
-        ["📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.45"] = "📖  COMPLETE BEGINNER GUIDE — RYZENTUNER v5.1.45",
+        ["📖  GUIDA COMPLETA PER PRINCIPIANTI — RYZENTUNER v5.1.46"] = "📖  COMPLETE BEGINNER GUIDE — RYZENTUNER v5.1.46",
         ["2. AUTO-TUNER CO (TROVA DA SOLO L'UNDERVOLT PER OGNI CORE)"] = "2. AUTO-TUNER CO (AUTOMATIC PER-CORE UNDERVOLT)",
         ["4. BENCHMARK & GRAFICI, BIOS/PROFILI, PAWNIO/WHEA & RYZENPILOT AI"] = "4. BENCHMARK & CHARTS, BIOS/PROFILES, PAWNIO/WHEA & RYZENPILOT AI",
         ["5. ENTHUSIAST LAB (STRUMENTI AVANZATI FILTRATI PER LA TUA CPU)"] = "5. ENTHUSIAST LAB (ADVANCED TOOLS FILTERED FOR YOUR CPU)",
@@ -840,7 +824,66 @@ public sealed class LocalizationService : INotifyPropertyChanged
         ["• Timing troppo stretti possono impedire il POST (richiedendo un Clear CMOS sulla scheda madre) o causare errori silenziosi in memoria / corruzione file di sistema se non verificati."] = "• Overly tight memory timings may prevent POST (requiring a motherboard Clear CMOS) or cause silent memory errors if not stability-tested.",
         ["• Tutte le schede BIOS generate rispettano limiti termici daily conservativi senza ventola RAM dedicata (DDR4 ≤ 1.42V, AM4 VSoC ≤ 1.15V; DDR5 ≤ 1.40V, AM5 VSoC ≤ 1.25V). Testa sempre la stabilità prima dell'uso quotidiano."] = "• All generated BIOS sheets respect conservative daily voltage limits without dedicated RAM airflow (DDR4 ≤ 1.42V, AM4 VSoC ≤ 1.15V; DDR5 ≤ 1.40V, AM5 VSoC ≤ 1.25V). Always test stability before daily use.",
         ["• Supporto nativo per AMD Radeon RX 6000 / 7000 / 9000 (RDNA 2/3/4) e NVIDIA GeForce GTX 1000 / GTX 1600 / RTX 2000 / 3000 / 4000 / 5000. GPU integrate o legacy precedenti non vengono mai modificate."] = "• Native support for AMD Radeon RX 6000 / 7000 / 9000 (RDNA 2/3/4) and NVIDIA GeForce GTX 1000 / GTX 1600 / RTX 2000 / 3000 / 4000 / 5000. Integrated or legacy GPUs are never modified.",
-        ["• Ogni profilo applica limiti rigidi di frequenza, voltaggio, Power Limit e pavimento ventole minimo di sicurezza; in caso di crash driver (TDR 4101) il profilo salvato torna automaticamente a default."] = "• Every profile enforces strict frequency, voltage, power limit and minimum fan safety floors; on driver crash (TDR 4101) saved settings automatically revert to stock."
+        ["• Ogni profilo applica limiti rigidi di frequenza, voltaggio, Power Limit e pavimento ventole minimo di sicurezza; in caso di crash driver (TDR 4101) il profilo salvato torna automaticamente a default."] = "• Every profile enforces strict frequency, voltage, power limit and minimum fan safety floors; on driver crash (TDR 4101) saved settings automatically revert to stock.",
+
+        // View 13 & HUD: Stuttermeter ETW Flight-Recorder (Clean-Room Dashcam)
+        ["⚡ Stuttermeter Live HUD (Hitch & Causa Probabile — opzionale)"] = "⚡ Live Stuttermeter HUD (Hitch & Probable Cause — optional)",
+        ["⚡  STUTTERMETER — FLIGHT-RECORDER ETW (280ms DASHCAM)"] = "⚡  STUTTERMETER — ETW FLIGHT RECORDER (280ms DASHCAM)",
+        ["Ring-buffer 262.144×64B zero-alloc + flush 100ms + VBlank Hz dinamico: congela −250/+30 ms e correla DPC/ISR (.sys), CSwitch (.exe), D3D12 PSO, Hardware SMI, VRAM, Disk I/O, DWM ID24 e Audio Ch.20."] = "Zero-alloc 262,144×64B ring + 100ms active flush + dynamic VBlank Hz: freezes −250/+30 ms and correlates DPC/ISR (.sys), CSwitch (.exe), D3D12 PSO, Hardware SMI, VRAM, Disk I/O, DWM ID24 & Audio Ch.20.",
+        ["💾 Esporta JSON"] = "💾 Export JSON",
+        ["🗑 Pulisci"] = "🗑 Clear",
+        ["Attiva Dashcam ETW Stuttermeter (sempre armata, zero GC)"] = "Enable Stuttermeter ETW Dashcam (always armed, zero GC)",
+        ["Mostra pill Stuttermeter nell'Overlay HUD in gioco"] = "Show Stuttermeter pill in Gaming HUD Overlay",
+        ["HITCH RILEVATI"] = "HITCHES DETECTED",
+        ["SPIKE PEGGIORE"] = "WORST SPIKE",
+        ["ULTIMA CAUSA PROBABILE"] = "LAST PROBABLE CAUSE",
+        ["BUFFER DASHCAM ETW"] = "ETW DASHCAM BUFFER",
+
+        // View 14: Auto Game-Boost & Per-Game Profiles (v5.1.46)
+        ["⚡  AUTO GAME-BOOST ENGINE (NO-INJECTION • APP BACKGROUND & TIMER OS)"] = "⚡  AUTO GAME-BOOST ENGINE (NO-INJECTION • BACKGROUND APPS & OS TIMER)",
+        ["🧹 Pulisci Standby RAM Ora"] = "🧹 Purge Standby RAM Now",
+        ["TIMER OS WINDOWS"] = "WINDOWS OS TIMER",
+        ["0.50 ms attivo solo in gioco"] = "0.50 ms active only while gaming",
+        ["RAM DISPONIBILE (STANDBY GUARD)"] = "AVAILABLE RAM (STANDBY GUARD)",
+        ["APP BACKGROUND CONFINATE"] = "RESTRAINED BACKGROUND APPS",
+        ["ULTIMA PULIZIA RAM"] = "LAST RAM PURGE",
+        ["Attiva Switch Automatico Per-Gioco (CPU + GPU + Game-Boost)"] = "Enable Auto Per-Game Switching (CPU + GPU + Game-Boost)",
+        ["Abilita Auto Game-Boost quando parte un gioco"] = "Enable Auto Game-Boost when a game starts",
+        ["Timer Resolution 0.5 ms in gioco (ripristino automatico all'uscita)"] = "0.5 ms Timer Resolution in-game (auto-restored on exit)",
+        ["Background Restraint (Browser, Discord, Launcher → BelowNormal + ultimi core/CCD1)"] = "Background Restraint (Browser, Discord, Launchers → BelowNormal + tail cores/CCD1)",
+        ["Proteggi app Streaming (non limitare OBS / Streamlabs)"] = "Protect Streaming apps (never restrain OBS / Streamlabs)",
+        ["Pulizia automatica Standby RAM (ISLC) sotto"] = "Auto Standby RAM Purge (ISLC) below",
+        ["Sincronizza Profilo GPU (AMD / NVIDIA) + Ventole all'avvio del gioco"] = "Sync GPU Profile (AMD / NVIDIA) + Fans on game launch",
+        ["Ripristina automaticamente Profilo GPU Desktop alla chiusura del gioco"] = "Auto-restore Desktop GPU Profile when game closes",
+        ["Profilo GPU Desktop (vuoto = pre-gioco):"] = "Desktop GPU Profile (empty = pre-game):",
+        ["Auto Piano Prestazioni Elevate in gioco"] = "Auto High Performance Power Plan in-game",
+        ["🎮  PROFILI PER-GIOCO COMPLETI (CPU + GPU + HYBRID OC + GAME-BOOST)"] = "🎮  FULL PER-GAME PROFILES (CPU + GPU + HYBRID OC + GAME-BOOST)",
+        ["Ogni gioco può avere il proprio profilo CPU, profilo GPU salvato, Hybrid OC dinamico e Game-Boost. Tutto torna automaticamente a Desktop alla chiusura."] = "Each game can bind its own CPU profile, saved GPU profile, dynamic Hybrid OC and Game-Boost. Everything restores cleanly on exit.",
+        ["🔍 Scansiona Giochi (Steam / Epic / Battle.net)"] = "🔍 Scan Installed Games (Steam / Epic / Battle.net)",
+        ["📂 Aggiungi .exe..."] = "📂 Add .exe...",
+        ["💾 Salva Regole"] = "💾 Save Rules",
+        ["📦 Giochi installati rilevati sul PC (1-click per aggiungerli ai Profili Per-Gioco):"] = "📦 Installed games detected on this PC (1-click import to Per-Game Profiles):",
+        ["➕ Importa Tutti i Nuovi"] = "➕ Import All New",
+        ["➕ Importa"] = "➕ Import",
+        ["➕ Aggiungi Regola"] = "➕ Add Rule",
+        ["🛡  AUDIT & OTTIMIZZAZIONE WINDOWS GAMING (100% REVERSIBILE CON BACKUP)"] = "🛡  WINDOWS GAMING OS AUDIT & OPTIMIZATION (100% REVERSIBLE)",
+        ["Solo parametri Windows reali e documentati (MMCSS, Game Mode, MPO multi-monitor, HAGS, Power Plan). Ogni modifica salva un backup originale."] = "Only real, documented Windows gaming parameters (MMCSS, Game Mode, MPO multi-monitor, HAGS, Power Plan). Every tweak backs up original values.",
+        ["🔄 Ricontrolla OS"] = "🔄 Re-Audit OS",
+        ["⚡ Applica"] = "⚡ Apply",
+        ["↩ Ripristina"] = "↩ Restore",
+        ["Gioco / App"] = "Game / App",
+        ["Processo (.exe)"] = "Process (.exe)",
+        ["Profilo CPU"] = "CPU Profile",
+        ["Profilo GPU"] = "GPU Profile",
+        ["🧬  MONITOR VRAM SPILLOVER (PCIe) & VRAM PERFORMANCE-FIRST TUNER"] = "🧬  VRAM SPILLOVER MONITOR (PCIe) & PERFORMANCE-FIRST VRAM TUNER",
+        ["🧪 Avvia VRAM Performance-First Tuner"] = "🧪 Start Performance-First VRAM Tuner",
+        ["📊  CONFRONTO A/B IN-GAME REALE (PRIMA vs DOPO — ETW PRESENTMON)"] = "📊  REAL IN-GAME A/B BENCHMARK (BEFORE vs AFTER — ETW PRESENTMON)",
+        ["Durata:"] = "Duration:",
+        ["🔴 Registra A (Prima)"] = "🔴 Record A (Before)",
+        ["🟢 Registra B (Dopo)"] = "🟢 Record B (After)",
+        ["⏹ Ferma & Salva"] = "⏹ Stop & Save",
+        ["📋 Copia MD"] = "📋 Copy MD",
+        ["🗑 Reset"] = "🗑 Reset"
     };
 
     private static readonly KeyValuePair<string, string>[] FallbackReplacements =

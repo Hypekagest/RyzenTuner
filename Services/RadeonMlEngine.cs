@@ -30,7 +30,9 @@ public sealed class RadeonMlState
     public double WeightVramPush { get; set; } = -0.30;
     public double Bias { get; set; } = 1.40;
     public int LocalSamples { get; set; }
-    public int FleetSamples { get; set; } = 480; // Seeded community RDNA 2/3/4 baseline
+    // P2-01: Separate synthetic seed baseline from actual remote fleet downloads (starts at 0 offline!)
+    public int FleetSamples { get; set; }
+    public int SyntheticSeedSamples { get; set; } = 480;
     public Dictionary<string, RadeonPerGpuLearnedLimits> PerGpuLimits { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }

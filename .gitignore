@@ -1,5 +1,9 @@
 bin/
 obj/
+SmuHost/bin/
+SmuHost/obj/
+publish/
+symbols/
 Release_v*/
 .nuget_cfg/
 .nuget_pkg/
@@ -8,9 +12,12 @@ Modules/
 Profiles/
 crash.log
 *.pdb
+*.exe
 *.user
 *.suo
 *.zip
+checksums.txt
+checksums.txt.sig
 .vs/
 *.pem
 *.key

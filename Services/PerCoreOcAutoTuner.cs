@@ -15,6 +15,9 @@ public sealed class PerCoreOcProgressEventArgs : EventArgs
 public sealed class SingleCoreTierOcResult
 {
     public bool Success { get; init; }
+    public bool Avx2Certified { get; init; }
+    public bool LiveHardwareVerified { get; init; }
+    public bool MidTiersInterpolated { get; init; } = true;
     public Dictionary<int, int> CertifiedMaxMHzByCore { get; init; } = new();
     public bool TestedEveryCoreIndividually { get; init; }
     public bool EscalatedAllCoreFromScratch { get; init; }
@@ -29,7 +32,18 @@ public sealed class SingleCoreTierOcResult
     public int CertifiedAvx2FreqMHz { get; init; }
     public double CertifiedAvx2VoltageV { get; init; }
     public bool UsedActiveSingleCoreOc { get; init; }
+    public string CertifiedConfigFingerprint { get; init; } = string.Empty;
     public string Summary { get; init; } = string.Empty;
+
+    public bool IsCertificationValidFor(int allGameFreqMHz, double allGameVoltV, int avx2FreqMHz, double avx2VoltV)
+    {
+        if (!Success || !LiveHardwareVerified || !Avx2Certified) return false;
+        string expected = string.IsNullOrEmpty(CertifiedConfigFingerprint)
+            ? PerCoreOcAutoTuner.ComputeCertificationFingerprint(CertifiedAllGameFreqMHz, CertifiedAllGameVoltageV, CertifiedAvx2FreqMHz, CertifiedAvx2VoltageV, null)
+            : CertifiedConfigFingerprint;
+        string current = PerCoreOcAutoTuner.ComputeCertificationFingerprint(allGameFreqMHz, allGameVoltV, avx2FreqMHz, avx2VoltV, null);
+        return string.Equals(expected, current, StringComparison.Ordinal);
+    }
 }
 
 public sealed class PerCoreOcResult
@@ -43,7 +57,18 @@ public sealed class PerCoreOcResult
     public bool UsedActiveFreqOverclock { get; init; }
     public bool DoubleConfirmed { get; init; }
     public bool AppliedLiveToSmu { get; init; }
+    public string CertifiedConfigFingerprint { get; init; } = string.Empty;
     public string Summary { get; init; } = string.Empty;
+
+    public bool IsCertificationValidFor(int freqMHz, double voltV, IReadOnlyDictionary<int, int>? coByCore)
+    {
+        if (!Success || !DoubleConfirmed || !AppliedLiveToSmu) return false;
+        string expected = string.IsNullOrEmpty(CertifiedConfigFingerprint)
+            ? PerCoreOcAutoTuner.ComputeCertificationFingerprint(MeasuredAllGameMHz, ValidatedGamingVoltageV, 0, 0, OptimalCoPerCore)
+            : CertifiedConfigFingerprint;
+        string current = PerCoreOcAutoTuner.ComputeCertificationFingerprint(freqMHz, voltV, 0, 0, coByCore);
+        return string.Equals(expected, current, StringComparison.Ordinal);
+    }
 }
 
 /// <summary>
@@ -56,6 +81,18 @@ public sealed class PerCoreOcResult
 /// </summary>
 public sealed class PerCoreOcAutoTuner
 {
+    public static string ComputeCertificationFingerprint(
+        int freqMHz,
+        double voltV,
+        int secondaryFreqMHz,
+        double secondaryVoltV,
+        IReadOnlyDictionary<int, int>? coByCore)
+    {
+        string coPart = coByCore == null || coByCore.Count == 0
+            ? string.Empty
+            : string.Join(",", coByCore.OrderBy(k => k.Key).Select(k => $"{k.Key}:{k.Value}"));
+        return $"{freqMHz}@{voltV:F3}|{secondaryFreqMHz}@{secondaryVoltV:F3}|{coPart}";
+    }
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentThread();
 
@@ -106,6 +143,24 @@ public sealed class PerCoreOcAutoTuner
         TuningCheckpoint? resumeFromCrash = null)
     {
         var env = topology.SafetyEnvelope;
+
+        // P0-05 HARD GUARD: Reject incompatible checkpoints (e.g. SingleCoreTableOc, AllCoreOc, wrong CPU/topology)
+        if (resumeFromCrash != null)
+        {
+            var (cpOk, cpStatus, cpReason) = TuningCheckpointService.ValidateCheckpoint(resumeFromCrash, topology);
+            if (!cpOk || !resumeFromCrash.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase))
+            {
+                string rejectMsg = $"[Gaming OC Auto-Tuner] Checkpoint rifiutato ({cpStatus}, kind='{resumeFromCrash.TunerKind}'): {cpReason}";
+                Log(rejectMsg);
+                return new PerCoreOcResult
+                {
+                    Success = false,
+                    GeneratedGamingProfile = BuildAutoGamingProfile(topology, new Dictionary<int, int>(), new Dictionary<int, int>(), env.DefaultAllCoreFreqMHz, env.DefaultAllCoreVoltageV),
+                    Summary = rejectMsg
+                };
+            }
+        }
+
         int step = AllCoreOcAutoTuner.NormalizeStepMHz(stepMHz);
         int sec = Math.Clamp(secondsPerCore, 8, 90);
         int safeThermalAbort = Math.Min(thermalAbortC, env.HardMaxThermalC);
@@ -130,6 +185,9 @@ public sealed class PerCoreOcAutoTuner
             Active = true,
             TunerKind = "GamingOc",
             CpuModelKey = SiliconMlEngine.ExtractCpuModelKey(topology.ProcessorName),
+            PhysicalCores = topology.PhysicalCores,
+            AppVersion = AutoUpdateService.GetCurrentAppVersion(),
+            LastStableWasVerified = resumeFromCrash?.LastStableWasVerified ?? false,
             StepMHz = step,
             SecondsPerStep = sec,
             ThermalAbortC = safeThermalAbort,
@@ -246,22 +304,70 @@ public sealed class PerCoreOcAutoTuner
                 }
                 else
                 {
+                    // Mandatory CO backoff re-test loop (never mark an untested backoff CO as verified/converged!)
+                    var policy = ConfigCatalogService.Hardware.AutoTunerPolicy;
+                    int backoffStep = policy.CoFailureBackoffStep;
+                    int maxRetries = policy.MaxCoBackoffRetries;
                     stage1Passed = false;
-                    bestStableCo = env.ClampCo(currentCo + 5);
-                    currentCo = bestStableCo;
-                    Log($"[Core #{core.CoreIndex}] Instabilità intercettata a CO {startCo} ({reason1}) -> margine Gaming sicuro +5 -> CO {bestStableCo}.");
-                    if (_smuBridge.LiveSmuWriteReady && env.SupportsCurveOptimizer)
+                    int candidateCo = currentCo;
+                    Log($"[Core #{core.CoreIndex}] Instabilità intercettata a CO {startCo} ({reason1}) -> avvio backoff +{backoffStep} con RI-TEST obbligatorio...");
+
+                    for (int retry = 1; retry <= maxRetries && candidateCo < 0; retry++)
                     {
-                        _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [core.CoreIndex] = bestStableCo });
+                        cancellationToken.ThrowIfCancellationRequested();
+                        candidateCo = env.ClampCo(Math.Min(0, candidateCo + backoffStep));
+                        cp.AttemptedCoreCo = candidateCo;
+                        _checkpointService?.SaveCheckpoint(cp);
+
+                        if (_smuBridge.LiveSmuWriteReady && env.SupportsCurveOptimizer)
+                        {
+                            var coApply = _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [core.CoreIndex] = candidateCo });
+                            if (!coApply.Success || coApply.SimulatedOnly)
+                            {
+                                Log($"[Core #{core.CoreIndex}] Scrittura CO {candidateCo} rifiutata dallo SMU ({coApply.Message}) -> stop core.");
+                                break;
+                            }
+                        }
+
+                        int retestSec = Math.Clamp(sec / 2, 6, 15);
+                        Log($"[Core #{core.CoreIndex}] Ri-test backoff {retry}/{maxRetries} a CO {candidateCo} ({retestSec}s)...");
+                        var (retestPass, retestPeak, retestReason) = await RunCoreMultiWorkloadBurstAsync(
+                            topology, core, candidateCo, retestSec, safeThermalAbort,
+                            idx, cores.Count, 0.80, 1.0, $"Retest CO {candidateCo}", cancellationToken);
+                        peakClockMHz = Math.Max(peakClockMHz, retestPeak);
+
+                        if (retestPass)
+                        {
+                            bestStableCo = candidateCo;
+                            currentCo = candidateCo;
+                            stage1Passed = true;
+                            Log($"[Core #{core.CoreIndex}] ✓ Ri-test superato a CO {bestStableCo}!");
+                            break;
+                        }
+                        Log($"[Core #{core.CoreIndex}] ⚠ Ri-test fallito a CO {candidateCo} ({retestReason}).");
+                    }
+
+                    if (!stage1Passed)
+                    {
+                        bestStableCo = 0;
+                        currentCo = 0;
+                        if (_smuBridge.LiveSmuWriteReady && env.SupportsCurveOptimizer)
+                        {
+                            _smuBridge.ApplyPerCoreCurveOptimizer(new Dictionary<int, int> { [core.CoreIndex] = 0 });
+                        }
+                        Log($"[Core #{core.CoreIndex}] ⚠ Nessun CO negativo superato nel ri-test -> core marcato Instabile e riportato a CO 0.");
                     }
                 }
 
-                int measuredPeak = (int)Math.Round(peakClockMHz > 500 ? peakClockMHz : env.DefaultAllCoreFreqMHz);
-                peakByCore[core.CoreIndex] = measuredPeak;
+                int measuredPeak = peakClockMHz > 500 ? (int)Math.Round(peakClockMHz) : 0;
+                peakByCore[core.CoreIndex] = measuredPeak > 0 ? measuredPeak : env.DefaultAllCoreFreqMHz;
                 coByCore[core.CoreIndex] = bestStableCo;
                 completedStage1.Add(core.CoreIndex);
 
-                cp.VerifiedCoByCore = new Dictionary<int, int>(coByCore);
+                if (stage1Passed)
+                {
+                    cp.VerifiedCoByCore = new Dictionary<int, int>(coByCore);
+                }
                 cp.MeasuredPeakMHzByCore = new Dictionary<int, int>(peakByCore);
                 cp.CompletedStage1Cores = completedStage1.ToList();
                 _checkpointService?.SaveCheckpoint(cp);
@@ -269,10 +375,14 @@ public sealed class PerCoreOcAutoTuner
                 core.MeasuredMaxBoostMHz = measuredPeak;
                 core.CurveOptimizerOffset = bestStableCo;
                 core.RecommendedCoOffset = bestStableCo;
-                core.HasConverged = true;
-                core.QualityBadge = CurveOptimizerAdvisor.ClassifyConvergedCoreQuality(bestStableCo);
+                core.HasConverged = stage1Passed;
+                core.QualityBadge = stage1Passed
+                    ? CurveOptimizerAdvisor.ClassifyConvergedCoreQuality(bestStableCo)
+                    : "⚠ Non verificato";
                 core.DiagnosticState = stage1Passed ? CoreDiagnosticState.StableConverged : CoreDiagnosticState.Unstable;
-                core.StatusNote = $"Max Boost: {measuredPeak} MHz • CO {bestStableCo}";
+                core.StatusNote = stage1Passed
+                    ? $"Max Boost: {(measuredPeak > 0 ? $"{measuredPeak} MHz" : "N/D")} • CO {bestStableCo}"
+                    : $"Instabile (CO riportato a {bestStableCo} — non certificato)";
 
                 _mlEngine.ObserveCoreTest(
                     topology, core.CoreIndex, startCo, measuredPeak,
@@ -341,13 +451,16 @@ public sealed class PerCoreOcAutoTuner
                     _checkpointService?.SaveCheckpoint(cp);
 
                     var applyOc = _smuBridge.ApplySafeAllCoreOc(testFreq, validatedGamingVoltV);
-                    Log($"[ALL (GAME) Salita +{step}MHz] Applico {testFreq} MHz @ {validatedGamingVoltV:F3}V ({(applyOc.SimulatedOnly ? "Validazione" : "SMU Live")})...");
-                    if (!applyOc.Success)
+                    if (!applyOc.Success || applyOc.SimulatedOnly)
                     {
                         hitInstability = true;
-                        Log($"[ALL (GAME)] SMU ha rifiutato {testFreq} MHz ({applyOc.Message}) -> torno indietro + doppia verifica 2/2!");
+                        Log(applyOc.SimulatedOnly
+                            ? $"[ALL (GAME)] ⚠ SMU Live non attivo (SimulatedOnly) -> impossibile certificare OC hardware reale a {testFreq} MHz!"
+                            : $"[ALL (GAME)] SMU ha rifiutato {testFreq} MHz ({applyOc.Message}) -> torno indietro + doppia verifica 2/2!");
+                        if (applyOc.SimulatedOnly) usedActiveFreqOc = false;
                         break;
                     }
+                    Log($"[ALL (GAME) Salita +{step}MHz] Applico {testFreq} MHz @ {validatedGamingVoltV:F3}V (SMU Live)...");
                     await Task.Delay(150, cancellationToken);
 
                     double pctStart = 45.0 + (Math.Min(stepsDone, estSteps - 2) / (double)estSteps) * 40.0;
@@ -450,20 +563,35 @@ public sealed class PerCoreOcAutoTuner
             }
 
             int allGameSec = Math.Clamp(sec, 10, 25);
-            var (okMulti, avgMhz, multiReason) = await RunMultiCoreGameBurstAsync(
+            var (okMulti1, avgMhz1, multiReason1) = await RunMultiCoreGameBurstAsync(
                 topology, activeThreads, allGameSec, safeThermalAbort,
                 0, env.DefaultAllCoreFreqMHz, env.DefaultAllCoreVoltageV,
-                75.0, "Fase 2: Verifica Multi-Core ALL (GAME) PBO2", cancellationToken);
+                75.0, "Fase 2 (1/2): Verifica Multi-Core ALL (GAME) PBO2", cancellationToken);
 
-            measuredAllGameMHz = avgMhz > 500 ? (int)Math.Round(avgMhz) : (int)Math.Round(peakByCore.Values.Average());
-            if (!okMulti)
+            if (okMulti1 && avgMhz1 > 500)
             {
-                foreach (int k in coByCore.Keys.ToList()) coByCore[k] = env.ClampCo(coByCore[k] + 2);
-                Log($"[ALL (GAME)] Rilevata {multiReason} in multi-core -> backoff preventivo +2 CO su tutti i core.");
+                // P1-04: Require 2/2 confirmation passes on PBO2 too before setting DoubleConfirmed=true!
+                var (okMulti2, avgMhz2, multiReason2) = await RunMultiCoreGameBurstAsync(
+                    topology, activeThreads, allGameSec, safeThermalAbort,
+                    0, env.DefaultAllCoreFreqMHz, env.DefaultAllCoreVoltageV,
+                    88.0, "Fase 2 (2/2): Conferma Multi-Core ALL (GAME) PBO2", cancellationToken);
+                if (okMulti2 && avgMhz2 > 500)
+                {
+                    measuredAllGameMHz = (int)Math.Round((avgMhz1 + avgMhz2) / 2.0);
+                    doubleConfirmed = true;
+                }
+                else
+                {
+                    measuredAllGameMHz = (int)Math.Round(avgMhz1);
+                    foreach (int k in coByCore.Keys.ToList()) coByCore[k] = env.ClampCo(coByCore[k] + 2);
+                    Log($"[ALL (GAME)] Conferma 2/2 PBO2 fallita ({multiReason2}) -> backoff +2 CO (non certificato finché non ritestato).");
+                }
             }
             else
             {
-                doubleConfirmed = true;
+                measuredAllGameMHz = peakByCore.Count > 0 ? (int)Math.Round(peakByCore.Values.Average()) : env.DefaultAllCoreFreqMHz;
+                foreach (int k in coByCore.Keys.ToList()) coByCore[k] = env.ClampCo(coByCore[k] + 2);
+                Log($"[ALL (GAME)] Rilevata {multiReason1} in multi-core -> backoff preventivo +2 CO su tutti i core (non certificato).");
             }
         }
         }
@@ -538,16 +666,21 @@ public sealed class PerCoreOcAutoTuner
         {
             if (usedActiveFreqOc && doubleConfirmed)
             {
-                if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coByCore);
-                var ocFinal = _smuBridge.ApplySafeAllCoreOc(measuredAllGameMHz, validatedGamingVoltV);
-                appliedLive = ocFinal.Success;
+                var coFinal = env.SupportsCurveOptimizer
+                    ? _smuBridge.ApplyPerCoreCurveOptimizer(coByCore)
+                    : new SmuApplyResult { Success = true, Status = HardwareApplyStatus.Verified };
+                var ocFinal = _smuBridge.ApplySafeAllCoreOc(measuredAllGameMHz, validatedGamingVoltV, ProfileRowScope.AllCoreGaming);
+                appliedLive = ocFinal.IsFullyVerified && coFinal.Success && !coFinal.SimulatedOnly;
                 Log($"[ALL (GAME)] Overclock Gaming applicato LIVE su SMU: {ocFinal.Message}");
             }
             else
             {
                 var pboFinal = _smuBridge.ApplyPboLimits(targetPpt, targetTdc, targetEdc, safeThermalAbort, gamingProfile.PboScalar);
-                var coFinal = env.SupportsCurveOptimizer ? _smuBridge.ApplyPerCoreCurveOptimizer(coByCore) : new SmuApplyResult { Success = true };
-                appliedLive = pboFinal.Success || coFinal.Success;
+                var coFinal = env.SupportsCurveOptimizer
+                    ? _smuBridge.ApplyPerCoreCurveOptimizer(coByCore)
+                    : new SmuApplyResult { Success = true, Status = HardwareApplyStatus.Verified };
+                // P0-07 & P1-03: Require BOTH PBO AND CO to succeed live (AND, never OR!)
+                appliedLive = pboFinal.Success && coFinal.Success && !pboFinal.SimulatedOnly && !coFinal.SimulatedOnly;
                 Log($"[ALL (GAME)] Override SMU Live applicato: {pboFinal.Message} | {coFinal.Message}");
             }
         }
@@ -555,11 +688,26 @@ public sealed class PerCoreOcAutoTuner
         // Clean completion -> clear crash checkpoint!
         _checkpointService?.ClearCheckpoint();
 
+        bool fullSuccess = appliedLive && doubleConfirmed;
+        string certFingerprint = fullSuccess
+            ? ComputeCertificationFingerprint(measuredAllGameMHz, validatedGamingVoltV, 0, 0, coByCore)
+            : string.Empty;
+        if (fullSuccess)
+        {
+            gamingProfile.MarkHardwareCertified();
+        }
+        else
+        {
+            gamingProfile.InvalidateCertification();
+        }
+
         string modeSummary = usedActiveFreqOc
             ? $"OC Gaming attivo {measuredAllGameMHz} MHz @ {validatedGamingVoltV:F3}V"
             : $"PBO2 + CO ({measuredAllGameMHz} MHz)";
-        string confirmSuffix = doubleConfirmed ? " • Doppia verifica 2/2 OK" : "";
-        string summary = $"Profilo 'ALL (GAME)' salvato e {(appliedLive ? "applicato LIVE su SMU" : "pronto")}: {modeSummary}{confirmSuffix} • Media CO: {coByCore.Values.Average():F1}";
+        string confirmSuffix = doubleConfirmed ? " • Doppia verifica 2/2 OK" : " • NON confermato 2/2";
+        string summary = fullSuccess
+            ? $"Profilo 'ALL (GAME)' certificato e applicato LIVE su SMU: {modeSummary}{confirmSuffix} • Media CO: {coByCore.Values.Average():F1}"
+            : $"⚠ Profilo 'ALL (GAME)' NON certificato (appliedLive={appliedLive}, doubleConfirmed={doubleConfirmed}): {modeSummary}{confirmSuffix}";
         Log($"[ALL (GAME)] {summary}");
 
         ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
@@ -572,7 +720,7 @@ public sealed class PerCoreOcAutoTuner
 
         return new PerCoreOcResult
         {
-            Success = true,
+            Success = fullSuccess,
             GeneratedGamingProfile = gamingProfile,
             MeasuredPeakMHzPerCore = peakByCore,
             OptimalCoPerCore = coByCore,
@@ -581,6 +729,7 @@ public sealed class PerCoreOcAutoTuner
             UsedActiveFreqOverclock = usedActiveFreqOc,
             DoubleConfirmed = doubleConfirmed,
             AppliedLiveToSmu = appliedLive,
+            CertifiedConfigFingerprint = certFingerprint,
             Summary = summary
         };
     }
@@ -696,7 +845,8 @@ public sealed class PerCoreOcAutoTuner
             try { await Task.WhenAll(tasks); } catch { }
         }
 
-        return (!cancellationToken.IsCancellationRequested, samples.Count > 0 ? samples.Average() : topology.SafetyEnvelope.DefaultAllCoreFreqMHz, "OK");
+        string? workerFault = ExtractNonCancellationWorkerError(tasks);
+        return EvaluateBurstCompletion(cancellationToken, workerFault, samples);
     }
 
     private async Task<(bool Passed, double PeakMHz, string Reason)> RunCoreMultiWorkloadBurstAsync(
@@ -832,7 +982,18 @@ public sealed class PerCoreOcAutoTuner
                 try { await Task.WhenAll(workers); } catch { }
             }
 
+            string? stageFault = ExtractNonCancellationWorkerError(workers);
+            if (stageFault != null)
+            {
+                return (false, peakClockMHz, $"Eccezione worker stress: {stageFault}");
+            }
+
             elapsedTotal += stageSec;
+        }
+
+        if (peakClockMHz <= 500)
+        {
+            return (false, 0, "Inconclusive: telemetria frequenza core mancante durante il test.");
         }
 
         return (true, peakClockMHz, "OK");
@@ -872,12 +1033,29 @@ public sealed class PerCoreOcAutoTuner
             startBaseVolt = baseAllCoreVoltageV >= env.MinSafeVoltageV ? env.ClampVoltage(baseAllCoreVoltageV) : env.DefaultAllCoreVoltageV;
         }
 
-        // Safe light-load Single-Core voltage ceiling:
-        // At 1-2 active cores (current ~15-25A, temp 45-55°C), AMD stock FIT safely runs 1.38-1.45V with zero degradation.
-        // We allow up to 1.350V on Zen 3 / 1.300V on Zen 4/5 ONLY during 1-core light load (strictly clamped to HardMaxVoltageV),
-        // while Multi-Core / ALL (GAME) / ALL (AVX2) stay strictly <= VoltageWarningThresholdV (<= 1.275V on Zen 3)!
+        // Light-load Single-Core voltage ceiling (softcoded from Config\hardware_catalog.json, strictly clamped to HardMaxVoltageV):
+        // IMPORTANT: Manual OC mode bypasses AMD FIT and sets a global package VID across the CCD,
+        // so parked cores also sit at this static VID during the brief single-core probe.
+        var policyCfg = ConfigCatalogService.Hardware.AutoTunerPolicy;
         bool isZen3 = env.Generation == RyzenGeneration.Zen3Vermeer;
-        double lightMaxSafeVolt = Math.Round(Math.Min(env.HardMaxVoltageV, isZen3 ? 1.350 : 1.300), 3);
+        double policyLightMax = isZen3 ? policyCfg.Zen3LightSingleCoreMaxV : policyCfg.Zen4Zen5LightSingleCoreMaxV;
+        double lightMaxSafeVolt = Math.Round(Math.Min(env.HardMaxVoltageV, policyLightMax), 3);
+
+        // STRICT HARDWARE GATE (Astra 1.2): never certify live OC when SMU hardware writes are unavailable!
+        if (!env.SupportsManualAllCoreOc || !_smuBridge.LiveSmuWriteReady)
+        {
+            string noSmuMsg = !env.SupportsManualAllCoreOc
+                ? $"OC Manuale disabilitato per sicurezza su {env.Codename} (usa PBO2 + Curve Optimizer)."
+                : "SMU Live non disponibile (PawnIO / SmuHost non connesso): impossibile certificare overclock hardware reale in modalità simulata.";
+            Log($"[Sequenza Completa OC] ⚠ {noSmuMsg}");
+            return new SingleCoreTierOcResult
+            {
+                Success = false,
+                Avx2Certified = false,
+                LiveHardwareVerified = false,
+                Summary = noSmuMsg
+            };
+        }
         var certifiedByCore = new Dictionary<int, int>();
         bool usedActive1T = false;
         var coresToTest = testEveryCoreIndividually
@@ -889,6 +1067,9 @@ public sealed class PerCoreOcAutoTuner
             Active = true,
             TunerKind = "SingleCoreTableOc",
             CpuModelKey = SiliconMlEngine.ExtractCpuModelKey(topology.ProcessorName),
+            PhysicalCores = topology.PhysicalCores,
+            AppVersion = AutoUpdateService.GetCurrentAppVersion(),
+            LastStableWasVerified = false,
             StepMHz = step,
             SecondsPerStep = perCoreSec,
             ThermalAbortC = safeThermalAbort,
@@ -896,6 +1077,8 @@ public sealed class PerCoreOcAutoTuner
             LastStableVoltageV = startBaseVolt
         };
 
+        try
+        {
         // ============================================================
         // PHASE A (0..50%): PER-CORE MAX STABLE CLOCK — CORE BY CORE!
         // Uses SetFrequencySingleCore (OC_CORE_MV) so non-tested weak cores stay anchored at safe base clock
@@ -939,7 +1122,7 @@ public sealed class PerCoreOcAutoTuner
                 // Ensure ALL non-tested cores are parked safely at startBaseFreq before raising this single core!
                 _smuBridge.ApplySafeAllCoreOc(startBaseFreq, startBaseVolt);
 
-                Log($"[Core #{core.CoreIndex}] Ricerca clock massimo Single-Core reale via SetFrequencySingleCore ({startBaseFreq + step} -> {max1TFreqCeiling} MHz, fino a {lightMaxSafeVolt:F3}V)...");
+                Log($"[Core #{core.CoreIndex}] Ricerca clock massimo singolo core via SetFrequencySingleCore (frequenza per-core, VID globale di package: {startBaseFreq + step} -> {max1TFreqCeiling} MHz, fino a {lightMaxSafeVolt:F3}V)...");
 
                 for (int tryFreq = env.ClampFrequencyMHz(startBaseFreq + step); tryFreq <= max1TFreqCeiling; tryFreq += step)
                 {
@@ -973,6 +1156,7 @@ public sealed class PerCoreOcAutoTuner
                     {
                         lastStableCoreFreq = tryFreq;
                         lastStableCoreVolt = tryVolt;
+                        cp.LastStableWasVerified = true;
                     }
                     else
                     {
@@ -993,21 +1177,48 @@ public sealed class PerCoreOcAutoTuner
         }
         else
         {
-            // X3D, read-only SMU, or boards without SetFrequencySingleCore:
-            // Measure real PBO2 + Per-Core CO + FMax (+200 MHz) 1T boost peak on EVERY core one by one (100% FIT safe!)
+            // N08 FIX: NEVER discard (pboPassed, avgClk, pboReason) and NEVER fabricate a certified frequency
+            // from historical/fallback values when a burst fails or lacks live clock samples!
+            var failedPboCores = new List<string>();
             for (int cIdx = 0; cIdx < coresToTest.Count; cIdx++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var core = coresToTest[cIdx];
                 double pct = ((cIdx + 1.0) / Math.Max(1, coresToTest.Count)) * 50.0;
-                var (_, avgClk, _) = await RunLightThreadBurstAsync(
+                var (pboPassed, avgClk, pboReason) = await RunLightThreadBurstAsync(
                     topology, new[] { core }, Math.Clamp(perCoreSec, 3, 8), safeThermalAbort, 0, startBaseFreq, startBaseVolt, pct,
                     $"Fase A • Core #{core.CoreIndex} misura boost PBO2+CO+FMax", cancellationToken);
-                int measured = env.ClampFrequencyMHz((int)Math.Round(avgClk > 500 ? avgClk : (core.MeasuredMaxBoostMHz > 500 ? core.MeasuredMaxBoostMHz : startBaseFreq + 150)));
-                certifiedByCore[core.CoreIndex] = measured;
-                core.MeasuredMaxBoostMHz = measured;
-                core.StatusNote = $"CO {core.CurveOptimizerOffset} • Boost 1T: {measured} MHz (PBO2)";
-                Log($"[Core #{core.CoreIndex}] ✓ Boost PBO2+CO misurato = {measured} MHz.");
+                if (pboPassed && avgClk > 500)
+                {
+                    int measured = env.ClampFrequencyMHz((int)Math.Round(avgClk));
+                    certifiedByCore[core.CoreIndex] = measured;
+                    core.MeasuredMaxBoostMHz = measured;
+                    core.StatusNote = $"CO {core.CurveOptimizerOffset} • Boost 1T: {measured} MHz (PBO2)";
+                    Log($"[Core #{core.CoreIndex}] ✓ Boost PBO2+CO misurato = {measured} MHz.");
+                }
+                else
+                {
+                    failedPboCores.Add($"Core #{core.CoreIndex} ({pboReason})");
+                    core.StatusNote = $"Misura 1T incompleta: {pboReason}";
+                    Log($"[Core #{core.CoreIndex}] ⚠ Misura boost PBO2+CO fallita/inconcludente ({pboReason}) — escluso da certifiedByCore.");
+                }
+            }
+
+            if (failedPboCores.Count > 0)
+            {
+                string pboFailSummary = $"⚠ Fase A PBO2 incompleta: core non certificati [{string.Join(", ", failedPboCores)}] — livello 1T lasciato in bozza.";
+                Log($"[Sequenza Completa OC] {pboFailSummary}");
+                _checkpointService?.ClearCheckpoint();
+                return new SingleCoreTierOcResult
+                {
+                    Success = false,
+                    Avx2Certified = false,
+                    LiveHardwareVerified = false,
+                    CertifiedMaxMHzByCore = certifiedByCore,
+                    TestedEveryCoreIndividually = testEveryCoreIndividually,
+                    EscalatedAllCoreFromScratch = escalateAllCoreFromScratch,
+                    Summary = pboFailSummary
+                };
             }
         }
 
@@ -1075,26 +1286,52 @@ public sealed class PerCoreOcAutoTuner
                 }
             }
 
-            // Confirm certified ALL (GAME) frequency
+            // P1-04: Confirm certified ALL (GAME) frequency; if confirmation fails, drop -25 MHz AND RE-TEST before accepting!
             certifiedGameFreq = lastStableGameFreq;
             certifiedGameVolt = lastStableGameVolt;
-            _smuBridge.ApplySafeAllCoreOc(certifiedGameFreq, certifiedGameVolt);
-            var (confGameOk, _, confGameReason) = await RunMultiCoreGameBurstAsync(
-                topology, activeThreads, Math.Clamp(multiSec, 6, 12), safeThermalAbort, certifiedGameFreq, startBaseFreq, certifiedGameVolt, 78.0,
-                $"Fase B • Conferma ALL (GAME): {certifiedGameFreq} MHz @ {certifiedGameVolt:F3}V", cancellationToken);
-            if (!confGameOk)
+            bool gameConfirmed = false;
+            for (int confTry = 0; confTry < 2; confTry++)
             {
+                var applyConf = _smuBridge.ApplySafeAllCoreOc(certifiedGameFreq, certifiedGameVolt, ProfileRowScope.AllCoreGaming);
+                if (!applyConf.IsFullyVerified) break;
+                var (confGameOk, _, confGameReason) = await RunMultiCoreGameBurstAsync(
+                    topology, activeThreads, Math.Clamp(multiSec, 6, 12), safeThermalAbort, certifiedGameFreq, startBaseFreq, certifiedGameVolt, 78.0,
+                    $"Fase B • Conferma ALL (GAME): {certifiedGameFreq} MHz @ {certifiedGameVolt:F3}V", cancellationToken);
+                if (confGameOk)
+                {
+                    gameConfirmed = true;
+                    break;
+                }
                 certifiedGameFreq = env.ClampFrequencyMHz(Math.Max(env.MinManualFreqMHz, certifiedGameFreq - 25));
-                Log($"[ALL (GAME)] Conferma al limite ({confGameReason}) -> margine extra -25 MHz ({certifiedGameFreq} MHz).");
+                Log($"[ALL (GAME)] Conferma fallita ({confGameReason}) -> ritesto a {certifiedGameFreq} MHz.");
+            }
+            if (!gameConfirmed)
+            {
+                string gameFailMsg = $"⚠ Fase B ALL (GAME) non confermata stabilmente (ultimo target {certifiedGameFreq} MHz) — profilo non certificato.";
+                Log($"[Sequenza Completa OC] {gameFailMsg}");
+                _checkpointService?.ClearCheckpoint();
+                return new SingleCoreTierOcResult
+                {
+                    Success = false,
+                    Avx2Certified = false,
+                    LiveHardwareVerified = false,
+                    CertifiedMaxMHzByCore = certifiedByCore,
+                    TestedEveryCoreIndividually = testEveryCoreIndividually,
+                    EscalatedAllCoreFromScratch = escalateAllCoreFromScratch,
+                    Summary = gameFailMsg
+                };
             }
             Log($"[ALL (GAME)] ✓ Certificato All-Core Gaming = {certifiedGameFreq} MHz @ {certifiedGameVolt:F3}V.");
         }
 
         // ============================================================
         // PHASE C (80..98%): HEAVY ALL (AVX2) CERTIFICATION!
+        // Mandatory gate: if ALL AVX2 attempts fail, NEVER return Success=true!
         // ============================================================
         int avx2Freq = env.ClampFrequencyMHz(Math.Max(env.MinManualFreqMHz, certifiedGameFreq - 50));
         double avx2Volt = Math.Round(env.ClampVoltage(Math.Max(env.MinSafeVoltageV, certifiedGameVolt - 0.030)), 3);
+        bool avx2Certified = false;
+        string lastAvx2FailReason = "Non testato";
 
         if (env.SupportsManualAllCoreOc && _smuBridge.LiveSmuWriteReady)
         {
@@ -1103,7 +1340,11 @@ public sealed class PerCoreOcAutoTuner
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var applyAvx = _smuBridge.ApplySafeAllCoreOc(avx2Freq, avx2Volt);
-                if (!applyAvx.Success) break;
+                if (!applyAvx.Success || applyAvx.SimulatedOnly)
+                {
+                    lastAvx2FailReason = applyAvx.SimulatedOnly ? "SMU simulato (non applicato)" : applyAvx.Message;
+                    break;
+                }
 
                 var (avxOk, _, avxReason) = await RunAvx2AllCoreBurstAsync(
                     topology, Math.Clamp(multiSec, 6, 12), safeThermalAbort, avx2Freq, avx2Volt, 82.0 + attempt * 4.0,
@@ -1111,17 +1352,44 @@ public sealed class PerCoreOcAutoTuner
 
                 if (avxOk)
                 {
+                    avx2Certified = true;
                     Log($"[ALL (AVX2)] ✓ Certificato {avx2Freq} MHz @ {avx2Volt:F3}V (stabile sotto AVX2 pesante)!");
                     break;
                 }
+                lastAvx2FailReason = avxReason;
                 Log($"[ALL (AVX2)] ⚠ {avx2Freq} MHz instabile/caldo ({avxReason}) -> -50 MHz per margine AVX2.");
                 avx2Freq = env.ClampFrequencyMHz(Math.Max(env.MinManualFreqMHz, avx2Freq - 50));
             }
         }
 
+        if (!avx2Certified)
+        {
+            string failSummary = $"⚠ Fase C ALL (AVX2) NON superata ({lastAvx2FailReason}) — profilo NON certificato e NON applicato automaticamente!";
+            Log($"[Sequenza Completa OC] {failSummary}");
+            _checkpointService?.ClearCheckpoint();
+            return new SingleCoreTierOcResult
+            {
+                Success = false,
+                Avx2Certified = false,
+                LiveHardwareVerified = false,
+                CertifiedMaxMHzByCore = certifiedByCore,
+                TestedEveryCoreIndividually = testEveryCoreIndividually,
+                EscalatedAllCoreFromScratch = escalateAllCoreFromScratch,
+                Summary = failSummary
+            };
+        }
+
+        // Apply a conservative softcoded daily margin on quick calibration (vs unstable ceiling) and mark provisional
+        // until the user runs a longer 15-30 min stability verification!
+        int provMargin = ConfigCatalogService.Hardware.AutoTunerPolicy.ProvisionalBackoffMHz;
+        int extraDrop = Math.Max(0, provMargin - 25);
+        int safe1T4T = best1T4TFreq > startBaseFreq + provMargin ? env.ClampFrequencyMHz(best1T4TFreq - extraDrop) : best1T4TFreq;
+        int safeGameFreq = certifiedGameFreq > startBaseFreq + provMargin ? env.ClampFrequencyMHz(certifiedGameFreq - extraDrop) : certifiedGameFreq;
+
         // Guarantee monotonic ordering: 1T-4T >= 5T-8T >= ALL (GAME) >= 9T-16T >= ALL (AVX2)
-        best1T4TFreq = env.ClampFrequencyMHz(Math.Max(best1T4TFreq, Math.Max(certifiedGameFreq, avx2Freq)));
-        int gameFreq = env.ClampFrequencyMHz(RadeonGpuBridge.SafeClamp(certifiedGameFreq, avx2Freq, best1T4TFreq));
+        // NOTE: 5T-8T and 9T-16T are interpolated candidates unless validated individually (MidTiersInterpolated = true).
+        best1T4TFreq = env.ClampFrequencyMHz(Math.Max(safe1T4T, Math.Max(safeGameFreq, avx2Freq)));
+        int gameFreq = env.ClampFrequencyMHz(RadeonGpuBridge.SafeClamp(safeGameFreq, avx2Freq, best1T4TFreq));
         int mid5T8TFreq = env.ClampFrequencyMHz(RadeonGpuBridge.SafeClamp((int)Math.Round(medianCoreFreq / 25.0) * 25, gameFreq, best1T4TFreq));
         if (mid5T8TFreq == gameFreq && best1T4TFreq > gameFreq + 25)
         {
@@ -1133,18 +1401,10 @@ public sealed class PerCoreOcAutoTuner
         double mid5T8TVolt = Math.Round(env.ClampVoltage((best1T4TVolt + gameVolt) / 2.0), 3);
         double high9T16TVolt = Math.Round(env.ClampVoltage((gameVolt + avx2Volt) / 2.0), 3);
 
-        // Safely release SMU back to PBO2 + CO after calibration (Hybrid OC takes over dynamically!)
         _checkpointService?.ClearCheckpoint();
-        if (_smuBridge.LiveSmuWriteReady)
-        {
-            _smuBridge.ApplyPboLimits(env.DefaultPptW, env.DefaultTdcA, env.DefaultEdcA, safeThermalAbort, 1,
-                targetFmaxMHz: env.IsX3D ? 0 : env.ClampFrequencyMHz(startBaseFreq + 200));
-            var coMap = cores.ToDictionary(c => c.CoreIndex, c => env.ClampCo(c.CurveOptimizerOffset));
-            if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
-        }
 
         string coreRange = sortedCoreFreqs.Count > 0 ? $" (Core 1T: {sortedCoreFreqs.Min()}–{sortedCoreFreqs.Max()} MHz)" : string.Empty;
-        string summary = $"Sequenza Completa OK{coreRange}! 1T-4T: {best1T4TFreq} MHz @ {best1T4TVolt:F3}V • 5T-8T: {mid5T8TFreq} MHz • ALL (GAME): {gameFreq} MHz @ {gameVolt:F3}V • ALL (AVX2): {avx2Freq} MHz @ {avx2Volt:F3}V";
+        string summary = $"Sequenza Completa OK [Provvisorio — 5T-8T/9T-16T stimati; consiglia test lungo 15–30 min]{coreRange}! 1T-4T: {best1T4TFreq} MHz @ {best1T4TVolt:F3}V • 5T-8T*: {mid5T8TFreq} MHz • ALL (GAME): {gameFreq} MHz @ {gameVolt:F3}V • ALL (AVX2): {avx2Freq} MHz @ {avx2Volt:F3}V";
         Log($"[Sequenza Completa OC] {summary}");
         ProgressChanged?.Invoke(this, new PerCoreOcProgressEventArgs
         {
@@ -1157,6 +1417,9 @@ public sealed class PerCoreOcAutoTuner
         return new SingleCoreTierOcResult
         {
             Success = true,
+            Avx2Certified = true,
+            LiveHardwareVerified = true,
+            MidTiersInterpolated = true,
             CertifiedMaxMHzByCore = certifiedByCore,
             TestedEveryCoreIndividually = testEveryCoreIndividually,
             EscalatedAllCoreFromScratch = escalateAllCoreFromScratch,
@@ -1171,8 +1434,26 @@ public sealed class PerCoreOcAutoTuner
             CertifiedAvx2FreqMHz = avx2Freq,
             CertifiedAvx2VoltageV = avx2Volt,
             UsedActiveSingleCoreOc = usedActive1T,
+            CertifiedConfigFingerprint = ComputeCertificationFingerprint(gameFreq, gameVolt, avx2Freq, avx2Volt, null),
             Summary = summary
         };
+        }
+        finally
+        {
+            // GUARANTEED HARDWARE ROLLBACK: ALWAYS exit Manual OC back to safe PBO2 + Per-Core CO
+            // even on cancellation or exception — never leave the CPU latched in static manual VID/clock!
+            if (_smuBridge.LiveSmuWriteReady)
+            {
+                try
+                {
+                    _smuBridge.ApplyPboLimits(env.DefaultPptW, env.DefaultTdcA, env.DefaultEdcA, safeThermalAbort, 1,
+                        targetFmaxMHz: env.IsX3D ? 0 : env.ClampFrequencyMHz(startBaseFreq + 200));
+                    var coMap = cores.ToDictionary(c => c.CoreIndex, c => env.ClampCo(c.CurveOptimizerOffset));
+                    if (env.SupportsCurveOptimizer) _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+                }
+                catch { }
+            }
+        }
     }
 
     private async Task<(bool Passed, double AvgClockMHz, string Reason)> RunLightThreadBurstAsync(
@@ -1284,7 +1565,7 @@ public sealed class PerCoreOcAutoTuner
             cts.Cancel();
             try { await Task.WhenAll(tasks); } catch { }
         }
-        return (true, samples.Count > 0 ? samples.Average() : targetFreqMHz, "OK");
+        return EvaluateBurstCompletion(cancellationToken, ExtractNonCancellationWorkerError(tasks), samples);
     }
 
     private async Task<(bool Passed, double AvgClockMHz, string Reason)> RunAvx2AllCoreBurstAsync(
@@ -1301,14 +1582,21 @@ public sealed class PerCoreOcAutoTuner
         var samples = new List<double>();
         DateTime startUtc = DateTime.UtcNow;
         int threads = Math.Clamp(topology.LogicalProcessors, 2, 32);
+        long[] heartbeats = new long[threads];
+        long initTick = Environment.TickCount64;
+        for (int i = 0; i < threads; i++) heartbeats[i] = initTick;
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var tasks = new List<Task>();
         for (int t = 0; t < threads; t++)
         {
+            int hbIdx = t;
             tasks.Add(Task.Factory.StartNew(() =>
             {
-                var (_, ok) = PerCoreStressEngine.ExecuteWorkload(WorkloadMode.Avx2Heavy, cts.Token);
+                var (_, ok) = PerCoreStressEngine.ExecuteWorkload(
+                    WorkloadMode.Avx2Heavy,
+                    cts.Token,
+                    onHeartbeat: () => Volatile.Write(ref heartbeats[hbIdx], Environment.TickCount64));
                 if (!ok) Interlocked.Exchange(ref mismatch, 1);
             }, cts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
         }
@@ -1324,8 +1612,17 @@ public sealed class PerCoreOcAutoTuner
                     cts.Cancel();
                     return (false, 0, "Errore calcolo AVX2");
                 }
+                long nowTick = Environment.TickCount64;
+                bool workerStalled = sw.ElapsedMilliseconds > 2000 &&
+                                     heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 2000);
+                if (workerStalled)
+                {
+                    cts.Cancel();
+                    return (false, 0, "Stallo worker thread AVX2 (> 2000ms)");
+                }
+
                 var (currMhz, _, _) = _telemetryService.SamplePerLogicalProcessor();
-                double avgClk = currMhz.Length > 0 ? currMhz.Average() : targetFreqMHz;
+                double avgClk = currMhz.Length > 0 ? currMhz.Average() : 0.0;
                 if (avgClk > 500) samples.Add(avgClk);
                 var sensors = _smuBridge.ReadLiveSensors();
                 if (sensors.TctlTempC.HasValue && sensors.TctlTempC.Value >= safeThermalAbort)
@@ -1344,7 +1641,7 @@ public sealed class PerCoreOcAutoTuner
                     CurrentCoreIndex = -1,
                     ProgressPercent = progressPct,
                     LiveClockMHz = avgClk,
-                    StatusText = $"{statusLabel} ({sw.Elapsed.TotalSeconds:F0}/{durationSec}s • {avgClk:F0} MHz)"
+                    StatusText = $"{statusLabel} ({sw.Elapsed.TotalSeconds:F0}/{durationSec}s • {(avgClk > 500 ? $"{avgClk:F0} MHz" : "N/D")})"
                 });
             }
         }
@@ -1353,7 +1650,47 @@ public sealed class PerCoreOcAutoTuner
             cts.Cancel();
             try { await Task.WhenAll(tasks); } catch { }
         }
-        return (true, samples.Count > 0 ? samples.Average() : targetFreqMHz, "OK");
+        return EvaluateBurstCompletion(cancellationToken, ExtractNonCancellationWorkerError(tasks), samples);
+    }
+
+    /// <summary>
+    /// Extracts any real (non-cancellation) worker exception so stress worker failures are NEVER silently swallowed.
+    /// </summary>
+    public static string? ExtractNonCancellationWorkerError(IEnumerable<Task> tasks)
+    {
+        foreach (var t in tasks)
+        {
+            if (t.IsFaulted && t.Exception != null)
+            {
+                var flat = t.Exception.Flatten();
+                foreach (var inner in flat.InnerExceptions)
+                {
+                    if (inner is not OperationCanceledException)
+                        return $"{inner.GetType().Name}: {inner.Message}";
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Strict burst verdict: NEVER fabricates a passing clock when telemetry samples are missing/insufficient!
+    /// </summary>
+    public static (bool Passed, double AvgClockMHz, string Reason) EvaluateBurstCompletion(
+        CancellationToken ct,
+        string? workerFault,
+        IReadOnlyList<double> samples)
+    {
+        if (ct.IsCancellationRequested)
+            return (false, 0, "Annullato dall'utente");
+        if (!string.IsNullOrWhiteSpace(workerFault))
+            return (false, 0, $"Eccezione worker stress: {workerFault}");
+
+        int minSamples = ConfigCatalogService.Hardware.AutoTunerPolicy.MinTelemetrySamplesPerBurst;
+        if (samples == null || samples.Count < minSamples)
+            return (false, 0, $"Inconclusive: telemetria frequenza insufficiente ({samples?.Count ?? 0}/{minSamples} campioni validi).");
+
+        return (true, samples.Average(), "OK");
     }
 
     public static TuningProfile BuildAutoGamingProfile(

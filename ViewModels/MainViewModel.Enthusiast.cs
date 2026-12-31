@@ -27,18 +27,12 @@ public sealed partial class MainViewModel
     private readonly Dictionary<int, ClockStretchingIpcDetector> _perCoreIpcDetectors = new();
     private double _autoTunerStockAllCoreOps;
     private readonly VrmLlcAdvisorService _vrmLlcAdvisor = new();
-    private readonly FrametimeMonitorService _frametimeMonitor = new();
-    private System.Windows.Threading.DispatcherTimer? _hudFpsTimer;
-    private string _lastHudFpsText = "Idle (No 3D)";
-    private string _lastHudFpsHex = "#8B95A5";
     private CpuCapabilityProfile _capabilities = new();
-    private AppAwareProfileService? _appAwareService;
     private CancellationTokenSource? _vrmLlcCts;
     private int _enthusiastTickCounter;
     private int _cppcRefreshInFlight;
     private LiveHardwareSensors? _lastSensorsForEnthusiast;
-    private string _x3dHealthSummary = "Analisi X3D Core Parking pronta.";
-    private string _backupStatusText = "Esporta/importa in 1 click tutti i profili CPU, Profiles Table, DRAM/GPU AI e Impostazioni HUD (.zip).";
+    private string _backupStatusText = "Esporta/importa in 1 click tutti i profili CPU, Profiles Table, DRAM/GPU AI e Impostazioni (.zip).";
 
     // Disclaimer gate state
     private bool _disclaimerCheckboxChecked;
@@ -62,13 +56,6 @@ public sealed partial class MainViewModel
     // #6 IPC Clock Stretching Guard status
     private string _ipcStretchGuardStatus = "Attivo: misura IPC reale a ogni step CO e ferma l'undervolt prima del Clock Stretching.";
 
-    // #7 App-Aware Switcher state
-    private string _appAwareStatusText = "Disattivo (rileva giochi/app e cambia profilo SMU automaticamente).";
-    private string _customAppProcessInput = string.Empty;
-    private string _customAppProfileChoice = "ALL (GAME)";
-    public ObservableCollection<AppProfileRule> AppAwareRules { get; } = new();
-    public IReadOnlyList<string> AppProfileChoices { get; } = new[] { "ALL (GAME)", "1T-4T", "5T-8T", "ALL (AVX2)", "CUSTOM #1" };
-
     // #8 RAM & IMC Timings Snapshot
     private MemoryTimingsSnapshot _memoryTimings = new();
 
@@ -86,11 +73,7 @@ public sealed partial class MainViewModel
         ExpectedGainSummary = "Premi 'Avvia Auto-Calibrazione LLC (10s)' per analizzare i VRM della tua scheda madre."
     };
 
-    // #11 Gaming Micro-HUD Overlay & Global Hotkeys events
-    public event EventHandler<bool>? GamingOverlayToggled;
-    public event EventHandler<HudTelemetrySnapshot>? GamingOverlayTelemetryUpdated;
-    public event EventHandler<(string Text, string Hex)>? GamingOverlayFpsUpdated;
-    public event EventHandler<HudOverlaySettings>? HudSettingsUpdated;
+    // Global Hotkey event (Ctrl+Alt+S Emergency Stock Revert)
     public event EventHandler<bool>? GlobalHotkeysChanged;
 
     // #12 Silicon Certificate status
@@ -103,27 +86,7 @@ public sealed partial class MainViewModel
     private string _igpuStatusText = "Per APU Ryzen 8000G / iGPU Radeon su Ryzen 7000/9000 (limiti conservativi: CO -30..0, max 2900 MHz @ 1.18V; 0 MHz = solo CO).";
 
     public bool IsEnthusiastView => ActiveNavIndex == 8;
-    public bool IsGuideView => ActiveNavIndex == 9;
-    public bool IsHudSettingsView => ActiveNavIndex == 12;
-
-    public HudOverlaySettings HudSettings => _appSettings.HudSettings ??= new HudOverlaySettings();
-    public IReadOnlyList<HudPosition> AvailableHudPositions { get; } = Enum.GetValues<HudPosition>();
-
-    public HudPosition HudPositionSetting { get => HudSettings.Position; set { HudSettings.Position = value; SaveAndNotifyHudSettings(); } }
-    public bool HudVerticalLayout { get => HudSettings.IsVerticalLayout; set { HudSettings.IsVerticalLayout = value; SaveAndNotifyHudSettings(); } }
-    public int HudOpacityPercent { get => HudSettings.OpacityPercent; set { HudSettings.OpacityPercent = Math.Clamp(value, 40, 95); SaveAndNotifyHudSettings(); } }
-    public int HudFontSize { get => HudSettings.FontSize; set { HudSettings.FontSize = Math.Clamp(value, 10, 15); SaveAndNotifyHudSettings(); } }
-    public bool HudShowProfile { get => HudSettings.ShowProfile; set { HudSettings.ShowProfile = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowCpuClock { get => HudSettings.ShowCpuClock; set { HudSettings.ShowCpuClock = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowCpuLoad { get => HudSettings.ShowCpuLoad; set { HudSettings.ShowCpuLoad = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowCpuTemp { get => HudSettings.ShowCpuTemp; set { HudSettings.ShowCpuTemp = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowVdroop { get => HudSettings.ShowVdroop; set { HudSettings.ShowVdroop = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowCpuPower { get => HudSettings.ShowCpuPower; set { HudSettings.ShowCpuPower = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowLimiter { get => HudSettings.ShowLimiter; set { HudSettings.ShowLimiter = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowGpuClockVram { get => HudSettings.ShowGpuClockVram; set { HudSettings.ShowGpuClockVram = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowGpuTemp { get => HudSettings.ShowGpuTemp; set { HudSettings.ShowGpuTemp = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowGpuPowerFan { get => HudSettings.ShowGpuPowerFan; set { HudSettings.ShowGpuPowerFan = value; SaveAndNotifyHudSettings(); } }
-    public bool HudShowFrametime { get => HudSettings.ShowFrametime; set { HudSettings.ShowFrametime = value; SaveAndNotifyHudSettings(); SyncHudFpsTimerState(); } }
+    public bool IsSettingsView => ActiveNavIndex == 12;
 
     public bool MinimizeToTray
     {
@@ -146,60 +109,7 @@ public sealed partial class MainViewModel
         }
     }
 
-    public bool SyncGpuProfileWithGame
-    {
-        get => _appSettings.SyncGpuProfileWithGame;
-        set { if (_appSettings.SyncGpuProfileWithGame != value) { _appSettings.SyncGpuProfileWithGame = value; _settingsService.Save(_appSettings); OnPropertyChanged(); } }
-    }
-
-    public string X3dHealthSummary { get => _x3dHealthSummary; private set { _x3dHealthSummary = value; OnPropertyChanged(); } }
     public string BackupStatusText { get => _backupStatusText; private set { _backupStatusText = value; OnPropertyChanged(); } }
-
-    private void SaveAndNotifyHudSettings([System.Runtime.CompilerServices.CallerMemberName] string? propName = null)
-    {
-        _settingsService.Save(_appSettings);
-        OnPropertyChanged(propName);
-        HudSettingsUpdated?.Invoke(this, HudSettings);
-    }
-
-    public void ApplyHudPreset(string presetName)
-    {
-        var s = HudSettings;
-        if (presetName == "RadeonVertical")
-        {
-            s.Position = HudPosition.TopRight;
-            s.IsVerticalLayout = true;
-            s.OpacityPercent = 84;
-            s.FontSize = 11;
-            s.ShowProfile = true; s.ShowCpuClock = true; s.ShowCpuLoad = true; s.ShowCpuTemp = true;
-            s.ShowVdroop = true; s.ShowCpuPower = true; s.ShowLimiter = true;
-            s.ShowGpuClockVram = true; s.ShowGpuTemp = true; s.ShowGpuPowerFan = true;
-        }
-        else if (presetName == "Minimal")
-        {
-            s.Position = HudPosition.TopLeft;
-            s.IsVerticalLayout = false;
-            s.OpacityPercent = 80;
-            s.FontSize = 11;
-            s.ShowProfile = false; s.ShowCpuClock = true; s.ShowCpuLoad = false; s.ShowCpuTemp = true;
-            s.ShowVdroop = false; s.ShowCpuPower = false; s.ShowLimiter = false;
-            s.ShowGpuClockVram = true; s.ShowGpuTemp = true; s.ShowGpuPowerFan = false;
-        }
-        else
-        {
-            s.Position = HudPosition.TopCenter;
-            s.IsVerticalLayout = false;
-            s.OpacityPercent = 86;
-            s.FontSize = 11;
-            s.ShowProfile = true; s.ShowCpuClock = true; s.ShowCpuLoad = true; s.ShowCpuTemp = true;
-            s.ShowVdroop = true; s.ShowCpuPower = true; s.ShowLimiter = true;
-            s.ShowGpuClockVram = true; s.ShowGpuTemp = true; s.ShowGpuPowerFan = true;
-        }
-        _settingsService.Save(_appSettings);
-        foreach (string p in new[] { nameof(HudPositionSetting), nameof(HudVerticalLayout), nameof(HudOpacityPercent), nameof(HudFontSize), nameof(HudShowProfile), nameof(HudShowCpuClock), nameof(HudShowCpuLoad), nameof(HudShowCpuTemp), nameof(HudShowVdroop), nameof(HudShowCpuPower), nameof(HudShowLimiter), nameof(HudShowGpuClockVram), nameof(HudShowGpuTemp), nameof(HudShowGpuPowerFan), nameof(HudShowFrametime) })
-            OnPropertyChanged(p);
-        HudSettingsUpdated?.Invoke(this, HudSettings);
-    }
 
     public CpuCapabilityProfile Capabilities
     {
@@ -213,7 +123,6 @@ public sealed partial class MainViewModel
             OnPropertyChanged(nameof(ShowCurveShaperCard));
             OnPropertyChanged(nameof(ShowManualOcEnthusiastCard));
             OnPropertyChanged(nameof(ShowIgpuTunerCard));
-            OnPropertyChanged(nameof(ShowX3dSmartParkingOption));
             OnPropertyChanged(nameof(AsymmetricOcCardTitle));
         }
     }
@@ -221,7 +130,6 @@ public sealed partial class MainViewModel
     public bool ShowCurveShaperCard => _capabilities.SupportsCurveShaper15Pt;
     public bool ShowManualOcEnthusiastCard => _capabilities.SupportsManualOc;
     public bool ShowIgpuTunerCard => _capabilities.HasIntegratedRadeonGpu;
-    public bool ShowX3dSmartParkingOption => _capabilities.IsDualCcdX3d;
     public string AsymmetricOcCardTitle => _capabilities.AsymmetricOcCardTitle;
 
     public bool EnthusiastDisclaimerAccepted
@@ -317,57 +225,6 @@ public sealed partial class MainViewModel
         private set { _ipcStretchGuardStatus = value; OnPropertyChanged(); }
     }
 
-    public bool AppAwareSwitcherEnabled
-    {
-        get => _appSettings.AppAwareSwitcherEnabled;
-        set
-        {
-            if (_appSettings.AppAwareSwitcherEnabled != value)
-            {
-                _appSettings.AppAwareSwitcherEnabled = value;
-                _settingsService.Save(_appSettings);
-                _appAwareService?.ResetState();
-                OnPropertyChanged();
-                AppAwareStatusText = value
-                    ? "Monitoraggio attivo (ogni 2s): switch automatico tra Silent/Eco, ALL (GAME) e ALL (AVX2)."
-                    : "Disattivo (rileva giochi/app e cambia profilo SMU automaticamente).";
-                AppendLog($"[Enthusiast Lab] App-Aware Auto Profile Switcher {(value ? "ATTIVATO" : "DISATTIVATO")}.");
-            }
-        }
-    }
-
-    public bool X3dSmartParkingEnabled
-    {
-        get => _appSettings.X3dSmartParkingEnabled;
-        set
-        {
-            if (_appSettings.X3dSmartParkingEnabled != value)
-            {
-                _appSettings.X3dSmartParkingEnabled = value;
-                _settingsService.Save(_appSettings);
-                OnPropertyChanged();
-            }
-        }
-    }
-
-    public string AppAwareStatusText
-    {
-        get => _appAwareStatusText;
-        private set { _appAwareStatusText = value; OnPropertyChanged(); }
-    }
-
-    public string CustomAppProcessInput
-    {
-        get => _customAppProcessInput;
-        set { _customAppProcessInput = value; OnPropertyChanged(); }
-    }
-
-    public string CustomAppProfileChoice
-    {
-        get => _customAppProfileChoice;
-        set { _customAppProfileChoice = value; OnPropertyChanged(); }
-    }
-
     public MemoryTimingsSnapshot MemoryTimings
     {
         get => _memoryTimings;
@@ -379,10 +236,10 @@ public sealed partial class MainViewModel
     public bool IsVrmLlcRunning
     {
         get => _isVrmLlcRunning;
-        private set { _isVrmLlcRunning = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanStartVrmLlc)); }
+        private set { _isVrmLlcRunning = value; OnPropertyChanged(); NotifyAllOperationGuardsChanged(); }
     }
 
-    public bool CanStartVrmLlc => !IsVrmLlcRunning && !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning;
+    public bool CanStartVrmLlc => !IsAnyExclusiveOperationRunning;
 
     public string VrmLlcStatus
     {
@@ -394,24 +251,6 @@ public sealed partial class MainViewModel
     {
         get => _vrmLlcResult;
         private set { _vrmLlcResult = value; OnPropertyChanged(); }
-    }
-
-    public bool GamingOverlayEnabled
-    {
-        get => _appSettings.GamingOverlayEnabled;
-        set
-        {
-            if (_appSettings.GamingOverlayEnabled != value)
-            {
-                _appSettings.GamingOverlayEnabled = value;
-                _settingsService.Save(_appSettings);
-                OnPropertyChanged();
-                GamingOverlayToggled?.Invoke(this, value);
-                if (!value) _frametimeMonitor.Stop();
-                SyncHudFpsTimerState();
-                AppendLog($"[Enthusiast Lab] Gaming Micro-HUD Overlay {(value ? "ATTIVATO" : "DISATTIVATO")}.");
-            }
-        }
     }
 
     public string CertificateStatusText
@@ -463,19 +302,6 @@ public sealed partial class MainViewModel
         CurveShaperBands.Add(new CurveShaperBandRow { FrequencyTierIndex = 3, BandName = "High Freq", BandHint = "Gaming 4T-8T (sweet-spot FPS)", LowTempMargin = -10, MedTempMargin = -15, HighTempMargin = -20 });
         CurveShaperBands.Add(new CurveShaperBandRow { FrequencyTierIndex = 4, BandName = "Max Freq (Boost)", BandHint = "Boost 1T-2T massimo (prudenza per zero WHEA)", LowTempMargin = -5, MedTempMargin = -10, HighTempMargin = -15 });
 
-        _appAwareService = new AppAwareProfileService(Topology, _appSettings.CustomAppRules);
-        AppAwareRules.Clear();
-        foreach (var r in _appAwareService.Rules) AppAwareRules.Add(r);
-
-        if (_appSettings.AppAwareSwitcherEnabled)
-        {
-            AppAwareStatusText = "Monitoraggio attivo (ogni 2s): switch automatico tra Silent/Eco, ALL (GAME) e ALL (AVX2).";
-        }
-
-        _hudFpsTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        _hudFpsTimer.Tick += (_, _) => TickFastHudFps();
-        SyncHudFpsTimerState();
-
         // Initial live reads if PawnIO SMU is already connected
         if (_smuBridge.LiveSmuWriteReady)
         {
@@ -489,7 +315,6 @@ public sealed partial class MainViewModel
         }
 
         RebuildVfCurve();
-        AuditX3dHealth();
     }
 
     public bool UnlockEnthusiastLab()
@@ -511,8 +336,6 @@ public sealed partial class MainViewModel
     {
         DisclaimerCheckboxChecked = false;
         EnthusiastDisclaimerAccepted = false;
-        if (GamingOverlayEnabled) GamingOverlayEnabled = false;
-        if (AppAwareSwitcherEnabled) AppAwareSwitcherEnabled = false;
         AppendLog("[Enthusiast Lab] Sezione Enthusiast ribloccata in sicurezza.");
     }
 
@@ -666,27 +489,6 @@ public sealed partial class MainViewModel
         AppendLog($"[Zen 5 Curve Shaper] {LastSmuActionBanner}");
     }
 
-    public X3dParkingHealthReport AuditX3dHealth()
-    {
-        var report = X3dAffinityOptimizerService.AuditHealth(Topology, PowerPlans);
-        X3dHealthSummary = report.Summary;
-        return report;
-    }
-
-    public int PinBackgroundAppsToCcd1Now()
-    {
-        int moved = X3dAffinityOptimizerService.PinBackgroundAppsToCcd1(Topology);
-        string msg = moved > 0
-            ? $"✓ X3D Affinity: spostati {moved} processi in background (Discord/OBS/Browser) su CCD1 → CCD0 (3D V-Cache) libero per i giochi!"
-            : (Topology.CcdCount >= 2
-                ? "Nessuna app background pesante rilevata da spostare su CCD1 in questo momento."
-                : "La tua CPU è Single-CCD: tutte le app condividono già l'unico CCD.");
-        X3dHealthSummary = msg;
-        LastSmuActionBanner = msg;
-        AppendLog($"[X3D Optimizer] {msg}");
-        return moved;
-    }
-
     public ProfileBackupSummary ExportFullBackupZip(string destinationZipPath)
     {
         SaveCurrentProfile();
@@ -715,19 +517,13 @@ public sealed partial class MainViewModel
             _appSettings.HybridOcAutoStart = restoredSettings.HybridOcAutoStart;
             _appSettings.CloudFleetOptIn = restoredSettings.CloudFleetOptIn;
             _appSettings.IpcClockStretchGuardEnabled = restoredSettings.IpcClockStretchGuardEnabled;
-            _appSettings.AppAwareSwitcherEnabled = restoredSettings.AppAwareSwitcherEnabled;
-            _appSettings.X3dSmartParkingEnabled = restoredSettings.X3dSmartParkingEnabled;
-            _appSettings.GamingOverlayEnabled = restoredSettings.GamingOverlayEnabled;
             _appSettings.AutoCheckUpdatesOnStartup = restoredSettings.AutoCheckUpdatesOnStartup;
             _appSettings.GameCrashGuardEnabled = restoredSettings.GameCrashGuardEnabled;
             _appSettings.AutoWatchdogTelemetryEnabled = restoredSettings.AutoWatchdogTelemetryEnabled;
             _appSettings.MinimizeToTray = restoredSettings.MinimizeToTray;
             _appSettings.GlobalHotkeysEnabled = restoredSettings.GlobalHotkeysEnabled;
-            _appSettings.SyncGpuProfileWithGame = restoredSettings.SyncGpuProfileWithGame;
             _appSettings.Am5McrEnabled = restoredSettings.Am5McrEnabled;
             _appSettings.Am5PdmEnabled = restoredSettings.Am5PdmEnabled;
-            _appSettings.HudSettings = restoredSettings.HudSettings ?? new HudOverlaySettings();
-            _appSettings.CustomAppRules = restoredSettings.CustomAppRules ?? new List<AppProfileRule>();
 
             var reloaded = _profileService.LoadAllProfiles(Topology.PhysicalCores, Safety);
             Profiles.Clear();
@@ -739,18 +535,13 @@ public sealed partial class MainViewModel
 
             foreach (string prop in new[]
             {
-                nameof(MinimizeToTray), nameof(GlobalHotkeysEnabled), nameof(SyncGpuProfileWithGame),
-                nameof(AppAwareSwitcherEnabled), nameof(X3dSmartParkingEnabled), nameof(GamingOverlayEnabled),
+                nameof(MinimizeToTray), nameof(GlobalHotkeysEnabled),
                 nameof(GameCrashGuardEnabled), nameof(AutoWatchdogTelemetryEnabled), nameof(Am5McrEnabled), nameof(Am5PdmEnabled),
-                nameof(Am5NitroAdvice), nameof(HudPositionSetting), nameof(HudVerticalLayout), nameof(HudOpacityPercent),
-                nameof(HudFontSize), nameof(HudShowProfile), nameof(HudShowCpuClock), nameof(HudShowCpuLoad), nameof(HudShowCpuTemp),
-                nameof(HudShowVdroop), nameof(HudShowCpuPower), nameof(HudShowLimiter), nameof(HudShowGpuClockVram),
-                nameof(HudShowGpuTemp), nameof(HudShowGpuPowerFan), nameof(HudShowFrametime)
+                nameof(Am5NitroAdvice)
             })
             {
                 OnPropertyChanged(prop);
             }
-            HudSettingsUpdated?.Invoke(this, HudSettings);
             GlobalHotkeysChanged?.Invoke(this, GlobalHotkeysEnabled);
         }
         return res;
@@ -836,8 +627,15 @@ public sealed partial class MainViewModel
     public async Task StartVrmLlcCalibrationAsync()
     {
         if (!CanStartVrmLlc) return;
+        if (!_hwCoordinator.TryBeginOperation(HardwareOperationState.CpuTuning, "VRM/LLC Advisor", out var opLease, out string reject))
+        {
+            VrmLlcStatus = reject;
+            return;
+        }
         IsVrmLlcRunning = true;
         _vrmLlcCts = new CancellationTokenSource();
+        using var ctsReg = _hwCoordinator.RegisterCancellable(_vrmLlcCts);
+        using var leaseScope = opLease;
         AppendLog("[VRM/LLC Advisor] Avvio calibrazione automatica 10s (Idle → Multi-Core Load)...");
 
         try
@@ -867,30 +665,6 @@ public sealed partial class MainViewModel
         }
     }
 
-    public void AddCustomAppRule()
-    {
-        string raw = (CustomAppProcessInput ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(raw)) return;
-        if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            raw = raw[..^4];
-
-        var rule = new AppProfileRule
-        {
-            ProcessName = raw,
-            DisplayName = raw,
-            TargetProfileRowName = CustomAppProfileChoice,
-            PinToX3dCcd0 = CustomAppProfileChoice.Contains("GAME", StringComparison.OrdinalIgnoreCase) || CustomAppProfileChoice == "1T-4T",
-            Enabled = true
-        };
-
-        _appAwareService?.Rules.Insert(0, rule);
-        AppAwareRules.Insert(0, rule);
-        _appSettings.CustomAppRules.Add(rule);
-        _settingsService.Save(_appSettings);
-        CustomAppProcessInput = string.Empty;
-        AppendLog($"[App-Aware] Aggiunta regola: {rule.ProcessName}.exe → {rule.TargetProfileRowName}.");
-    }
-
     public SmuApplyResult ApplyIgpuTuningLive()
     {
         var res = _smuBridge.ApplySafeIgpuTuning(IgpuCoMargin, IgpuBoostFreqMHz, IgpuVoltageV);
@@ -909,7 +683,9 @@ public sealed partial class MainViewModel
 
         var gameRow = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase));
         var coMap = Cores.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset);
-        int percentile = Math.Clamp(SiliconScore, 5, 99);
+        // P2-04: NEVER fabricate a FleetPercentile from SiliconScore or force FleetTotalSamples >= 1 when zero remote observations exist!
+        int realFleetCount = Math.Max(0, CloudFleetSamples);
+        int percentile = realFleetCount > 0 ? Math.Clamp(SiliconScore, 5, 99) : 0;
 
         var certData = new SiliconCertificateData
         {
@@ -922,10 +698,10 @@ public sealed partial class MainViewModel
             GamingTargetFreqMHz = gameRow?.TargetFreqMHz ?? ActiveManualFreqMHz,
             VrmImpedanceMilliohm = ProTelemetry.VrmImpedanceMilliohm ?? VrmLlcResult.VrmImpedanceMilliohm,
             PeakVdroopMv = Math.Max(ProTelemetry.PeakVdroopMv, VrmLlcResult.MeasuredVdroopMv),
-            BenchmarkSingleCore = LatestSingleCoreScore,
-            BenchmarkMultiCore = LatestMultiCoreScore,
+            BenchmarkSingleCore = 0,
+            BenchmarkMultiCore = 0,
             FleetPercentile = percentile,
-            FleetTotalSamples = Math.Max(1, CloudFleetSamples),
+            FleetTotalSamples = realFleetCount,
             RamSummary = MemoryTimings.Tcl > 0 ? $"{MemoryTimings.EffectiveMtps:F0} {MemoryTimings.SpeedUnit} CL{MemoryTimings.Tcl}" : MemoryTimings.SyncRatioLabel,
             IssuedAtUtc = DateTime.UtcNow
         };
@@ -938,8 +714,7 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
-    /// Called every 1s from SampleTelemetry(): updates Gaming Overlay, polls CPPC/CCD every 3s,
-    /// polls App-Aware Process Switcher every 2s, and refreshes V/F Curve when viewing Enthusiast Lab.
+    /// Called every 1s from SampleTelemetry(): polls CPPC/CCD every 3s and refreshes V/F Curve when viewing Enthusiast Lab.
     /// </summary>
     private void TickEnthusiastTelemetry(LiveHardwareSensors sensors)
     {
@@ -951,95 +726,23 @@ public sealed partial class MainViewModel
             _ = RefreshCppcAndCcdHotspotsAsync();
         }
 
-        if (AppAwareSwitcherEnabled && _appAwareService != null && (_enthusiastTickCounter % 2 == 0) &&
-            !IsDiagnosticRunning && !IsAllCoreTuning && !IsPerCoreGamingOcRunning)
+        if (IsRadeonGpuView && (_enthusiastTickCounter % 2 == 0))
         {
-            var swEvent = _appAwareService.PollOnce(X3dSmartParkingEnabled);
-            if (swEvent != null)
-            {
-                AppAwareStatusText = swEvent.DetailMessage;
-                AppendLog(swEvent.DetailMessage);
-
-                if (swEvent.TargetProfileRowName == "SILENT_ECO")
-                {
-                    ActiveMode = OperatingMode.StockEco;
-                    _smuBridge.ApplyPboLimits(Math.Max(65, Safety.DefaultPptW - 20), Math.Max(45, Safety.DefaultTdcA - 15), Math.Max(70, Safety.DefaultEdcA - 20), 75, 1);
-                }
-                else
-                {
-                    var row = ProfilesTable.FirstOrDefault(r => r.Name.Equals(swEvent.TargetProfileRowName, StringComparison.OrdinalIgnoreCase));
-                    if (row != null)
-                    {
-                        ActivateProfileTableRow(row);
-                    }
-                    // Coordinated CPU + GPU Game Auto-Switch (AMD Radeon or NVIDIA GeForce)!
-                    if (swEvent.IsGameDetected && SyncGpuProfileWithGame)
-                    {
-                        if (IsRadeonGpuSupported && _radeonBridge != null)
-                        {
-                            var gpuRes = _radeonBridge.ApplyProfileLive(RadeonProfile);
-                            AppendLog($"[App-Aware GPU Sync] Applicato profilo Radeon per '{swEvent.ActiveAppName}': {gpuRes.Message}");
-                        }
-                        else if (IsNvidiaGpuSupported && _nvidiaBridge != null)
-                        {
-                            var nvRes = _nvidiaBridge.ApplyProfileLive(NvidiaProfile);
-                            AppendLog($"[App-Aware GPU Sync] Applicato profilo NVIDIA per '{swEvent.ActiveAppName}': {nvRes.Message}");
-                        }
-                    }
-                    if (swEvent.IsGameDetected && X3dSmartParkingEnabled && IsDualCcdX3d)
-                    {
-                        X3dAffinityOptimizerService.PinBackgroundAppsToCcd1(Topology);
-                    }
-                }
-            }
-        }
-
-        if (GamingOverlayEnabled)
-        {
-            string activeRowName = ProfilesTable.FirstOrDefault(r => r.IsActive)?.Name ?? ActiveProfileDisplay;
-            bool hasGpu = HasAnyLiveGpuTelemetry;
-            var liveGpu = GetUnifiedLiveGpuTelemetry();
-            string gpuTempStr = IsRadeonGpuSupported
-                ? $"{liveGpu.EdgeTempC:F0}° / {liveGpu.HotspotTempC:F0}°C"
-                : $"{liveGpu.EdgeTempC:F0}°C";
-            string gpuFanStr = liveGpu.FanRpm > 0 ? $"{liveGpu.FanRpm} RPM" : $"{liveGpu.FanPercent}%";
-
-            GamingOverlayTelemetryUpdated?.Invoke(this, new HudTelemetrySnapshot
-            {
-                Profile = activeRowName,
-                CpuClock = $"{PeakClockMHz:F0} MHz",
-                CpuLoad = $"{AverageLoadPercent:F0}%",
-                CpuTemp = LiveTempDisplay,
-                Vdroop = ProTelemetry.VdroopDisplay,
-                VdroopHex = ProTelemetry.VdroopColorHex,
-                CpuPower = LivePowerDisplay,
-                Limiter = ProTelemetry.ActiveLimiterLabel,
-                LimiterHex = ProTelemetry.ActiveLimiterColorHex,
-                HasGpuData = hasGpu,
-                GpuClockVram = hasGpu ? $"{liveGpu.CoreClockMHz} / {liveGpu.MemoryClockMHz} MHz" : "N/D",
-                GpuTemp = hasGpu ? gpuTempStr : "N/D",
-                GpuPowerFan = hasGpu ? $"{liveGpu.BoardPowerWatts:F0}W • {gpuFanStr}" : "N/D",
-                FrametimeText = HudSettings.ShowFrametime ? _lastHudFpsText : "-",
-                FrametimeHex = _lastHudFpsHex
-            });
+            SampleVramSpillover();
         }
 
         if (IsEnthusiastView && (_enthusiastTickCounter % 3 == 0))
         {
             RebuildVfCurve();
         }
-
-        TickFpsAdvisor(sensors);
     }
 
     /// <summary>
-    /// Feature #6 hook inside Auto-Tuner CO (v5.1.31 Performance-First):
-    /// Uses a dedicated PER-CORE detector (with Stock CO=0 AVX2 baseline!) to stop deeper
-    /// undervolts the instant real AVX2 IPC or Effective Clock drops — rolling back to the exact peak-IPC CO!
+    /// P1-06: Pure non-blocking evaluation of pre-measured worker IPC throughput (zero blocking work on Dispatcher!).
     /// </summary>
-    private bool CheckIpcClockStretchRegressionOnCore(CoreTelemetry core, int testedCo, ref AdaptiveCoDecision decision)
+    private bool EvaluatePreMeasuredIpcStretchOnCore(CoreTelemetry core, int testedCo, double preMeasuredOps, ref AdaptiveCoDecision decision)
     {
-        if (!IpcClockStretchGuardEnabled || core.LogicalIndices.Count == 0) return false;
+        if (!IpcClockStretchGuardEnabled || preMeasuredOps <= 0) return false;
 
         if (!_perCoreIpcDetectors.TryGetValue(core.CoreIndex, out var det))
         {
@@ -1047,15 +750,13 @@ public sealed partial class MainViewModel
             _perCoreIpcDetectors[core.CoreIndex] = det;
         }
 
-        double ops = det.MeasureCoreIpcThroughput(core.LogicalIndices[0], 240);
         double effClk = core.EffectiveClockMHz > 500 ? core.EffectiveClockMHz : core.CurrentClockMHz;
-        var probe = det.EvaluateStep(testedCo, ops, core.CurrentClockMHz, effClk);
+        var probe = det.EvaluateStep(testedCo, preMeasuredOps, core.CurrentClockMHz, effClk);
         IpcStretchGuardStatus = probe.DiagnosticMessage;
 
         if (probe.StretchingDetected)
         {
             int safeBest = Safety.ClampCo(det.BestCoOffset);
-            // If even testedCo == bestCo (e.g. hardware effective-clock ratio stretched on first step), back off +5 towards 0!
             if (safeBest == testedCo && testedCo < 0)
             {
                 safeBest = Safety.ClampCo(Math.Min(0, testedCo + 5));
@@ -1081,38 +782,56 @@ public sealed partial class MainViewModel
         _autoTunerStockAllCoreOps = 0;
         if (!IpcClockStretchGuardEnabled || targets.Count == 0) return;
 
-        // Apply CO=0 temporarily if SMU live write is available so we measure TRUE Stock CO=0 AVX2 baselines!
+        // P0-03 & P1-05: Capture OperationEpoch, track actual applied/partial zeroing, abort baseline if zeroing fails,
+        // and ONLY restore saved CO offsets in finally if the captured OperationEpoch is STILL current!
+        long sessionEpoch = _hwCoordinator.CurrentEpoch;
         var savedCo = targets.ToDictionary(c => c.CoreIndex, c => c.CurveOptimizerOffset);
-        if (_smuBridge.LiveSmuWriteReady && Safety.SupportsCurveOptimizer)
+        bool anyCoreZeroed = false;
+        try
         {
-            var zeroMap = targets.ToDictionary(c => c.CoreIndex, _ => 0);
-            _smuBridge.ApplyPerCoreCurveOptimizer(zeroMap);
+            if (_smuBridge.LiveSmuWriteReady && Safety.SupportsCurveOptimizer)
+            {
+                var zeroMap = targets.ToDictionary(c => c.CoreIndex, _ => 0);
+                var zeroRes = _smuBridge.ApplyPerCoreCurveOptimizer(zeroMap);
+                anyCoreZeroed = zeroRes.Success || zeroRes.Status == HardwareApplyStatus.Partial || zeroRes.Status == HardwareApplyStatus.AppliedUnverified;
+                if (!zeroRes.Success)
+                {
+                    AppendLog($"[Auto-Tuner CO • Anti-Stretch] Baseline CO=0 interrotta: azzeramento CO non completo ({zeroRes.Status}: {zeroRes.Message}).");
+                    return;
+                }
+            }
+
+            DiagnosticStatus = "📏 Fase 0: misurazione baseline AVX2 Stock (CO 0) per prevenire Clock Stretching...";
+            AppendLog("[Auto-Tuner CO • Anti-Stretch] Acquisizione baseline reale AVX2 a CO 0 per ogni core...");
+
+            await Task.Run(() =>
+            {
+                foreach (var core in targets)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (core.LogicalIndices.Count == 0) continue;
+                    var det = new ClockStretchingIpcDetector();
+                    double baseOps = det.MeasureCoreIpcThroughput(core.LogicalIndices[0], 240, ct);
+                    det.RecordStockBaseline(baseOps);
+                    _perCoreIpcDetectors[core.CoreIndex] = det;
+                }
+                if (targets.Count > 1)
+                {
+                    _autoTunerStockAllCoreOps = ClockStretchingIpcDetector.MeasureAllCoreAvx2Throughput(Topology.LogicalProcessors, 1400, ct);
+                }
+            }, ct);
         }
-
-        DiagnosticStatus = "📏 Fase 0: misurazione baseline AVX2 Stock (CO 0) per prevenire Clock Stretching...";
-        AppendLog("[Auto-Tuner CO • Anti-Stretch] Acquisizione baseline reale AVX2 a CO 0 per ogni core...");
-
-        await Task.Run(() =>
+        finally
         {
-            foreach (var core in targets)
+            // P0-03: NEVER restore stale CO offsets if EmergencyReset/Shutdown invalidated our OperationEpoch!
+            if (anyCoreZeroed &&
+                _hwCoordinator.IsEpochCurrent(sessionEpoch) &&
+                _hwCoordinator.CurrentState is not (HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown) &&
+                _smuBridge.LiveSmuWriteReady &&
+                Safety.SupportsCurveOptimizer)
             {
-                ct.ThrowIfCancellationRequested();
-                if (core.LogicalIndices.Count == 0) continue;
-                var det = new ClockStretchingIpcDetector();
-                double baseOps = det.MeasureCoreIpcThroughput(core.LogicalIndices[0], 240);
-                det.RecordStockBaseline(baseOps);
-                _perCoreIpcDetectors[core.CoreIndex] = det;
+                _smuBridge.ApplyPerCoreCurveOptimizer(savedCo);
             }
-            if (targets.Count > 1)
-            {
-                _autoTunerStockAllCoreOps = ClockStretchingIpcDetector.MeasureAllCoreAvx2Throughput(Topology.LogicalProcessors, 1400, ct);
-            }
-        }, ct);
-
-        // Restore starting CO offsets before stress sweep begins
-        if (_smuBridge.LiveSmuWriteReady && Safety.SupportsCurveOptimizer)
-        {
-            _smuBridge.ApplyPerCoreCurveOptimizer(savedCo);
         }
         if (_autoTunerStockAllCoreOps > 0)
         {
@@ -1120,33 +839,53 @@ public sealed partial class MainViewModel
         }
     }
 
-    private async Task VerifyAllCoreMultiThreadNoStretchAsync(List<CoreTelemetry> targets, CancellationToken ct)
+    private async Task<(bool Verified, string Summary)> VerifyAllCoreMultiThreadNoStretchAsync(List<CoreTelemetry> targets, CancellationToken ct)
     {
         if (!IpcClockStretchGuardEnabled || !_smuBridge.LiveSmuWriteReady || !Safety.SupportsCurveOptimizer ||
-            targets.Count <= 1 || _autoTunerStockAllCoreOps <= 0)
+            targets.Count <= 1)
         {
-            return;
+            return (true, "Verifica MC non richiesta");
+        }
+        if (_autoTunerStockAllCoreOps <= 0)
+        {
+            return (false, "Baseline MC Stock (CO 0) assente: anti-stretch non verificato");
         }
 
-        for (int attempt = 1; attempt <= 3; attempt++)
+        // P1-05: Loop up to 4 checks so even after a 3rd backoff, the final backed-off CO is ALWAYS re-verified!
+        for (int attempt = 1; attempt <= 4; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             var coMap = targets.ToDictionary(c => c.CoreIndex, c => Safety.ClampCo(c.RecommendedCoOffset));
-            _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+            var applyRes = _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+            if (!applyRes.Success)
+            {
+                return (false, $"Scrittura CO fallita durante verifica MC ({applyRes.Status})");
+            }
 
-            DiagnosticStatus = $"🧪 Verifica finale Multi-Core Anti-Stretch (controllo {attempt}/3 vs Stock CO 0)...";
+            DiagnosticStatus = $"🧪 Verifica finale Multi-Core Anti-Stretch (controllo {attempt}/4 vs Stock CO 0)...";
             double tunedOps = await Task.Run(() =>
                 ClockStretchingIpcDetector.MeasureAllCoreAvx2Throughput(Topology.LogicalProcessors, 1400, ct), ct);
-            if (tunedOps <= 0) return;
+            if (tunedOps <= 0)
+            {
+                return (false, "Misura MC AVX2 non disponibile (0 ops)");
+            }
 
             double deltaPct = ((tunedOps - _autoTunerStockAllCoreOps) / _autoTunerStockAllCoreOps) * 100.0;
             if (deltaPct >= -0.8)
             {
-                AppendLog($"[Auto-Tuner CO • Verifica MC] OK! Prestazioni Multi-Core {deltaPct:+0.0;-0.0;0.0}% vs Stock CO 0 (zero Clock Stretching!).");
-                return;
+                string okMsg = $"OK ({deltaPct:+0.0;-0.0;0.0}% vs Stock CO 0)";
+                AppendLog($"[Auto-Tuner CO • Verifica MC] {okMsg} (zero Clock Stretching!).");
+                return (true, okMsg);
             }
 
-            // Multi-Core stretched below Stock! Back off all negative cores by +5 (towards 0) and re-verify!
+            if (attempt >= 4)
+            {
+                string failMsg = $"Stretching MC persistente ({deltaPct:F1}% vs Stock dopo 3 arretramenti)";
+                AppendLog($"[Auto-Tuner CO • Verifica MC] ⚠ {failMsg} — configurazione NON certificata.");
+                return (false, failMsg);
+            }
+
+            // Multi-Core stretched below Stock! Back off all negative cores by +5 (towards 0) and RE-TEST on next loop!
             bool backedOffAny = false;
             foreach (var c in targets)
             {
@@ -1163,40 +902,19 @@ public sealed partial class MainViewModel
                 }
             }
 
-            AppendLog($"[Auto-Tuner CO • Verifica MC] ⚠ Rilevato Clock Stretching Multi-Core ({deltaPct:F1}% vs Stock) → alzo automaticamente tutti i CO negativi di +5 (tentativo {attempt}/3).");
-            if (!backedOffAny) return;
+            AppendLog($"[Auto-Tuner CO • Verifica MC] ⚠ Rilevato Clock Stretching Multi-Core ({deltaPct:F1}% vs Stock) → alzo CO di +5 e ritesto ({attempt}/3).");
+            if (!backedOffAny)
+            {
+                return (false, $"Stretching MC ({deltaPct:F1}%) con CO già a 0");
+            }
         }
-    }
 
-    private void SyncHudFpsTimerState()
-    {
-        if (_hudFpsTimer == null) return;
-        bool shouldRun = GamingOverlayEnabled && HudSettings.ShowFrametime;
-        if (shouldRun && !_hudFpsTimer.IsEnabled) _hudFpsTimer.Start();
-        else if (!shouldRun && _hudFpsTimer.IsEnabled) _hudFpsTimer.Stop();
-    }
-
-    private void TickFastHudFps()
-    {
-        if (!GamingOverlayEnabled || !HudSettings.ShowFrametime) return;
-        bool hasGpu = IsRadeonGpuSupported && RadeonTelemetry.IsLiveData;
-        int? driverFps = hasGpu && RadeonTelemetry.CurrentFps >= 5 ? RadeonTelemetry.CurrentFps : null;
-        var ft = _frametimeMonitor.Sample(driverFps);
-        _lastFrametimeSnapshot = ft;
-        _lastHudFpsHex = !ft.IsLive
-            ? "#8B95A5"
-            : (ft.StutterPercent >= 8.0 ? "#E05D66" : (ft.StutterPercent >= 2.5 ? "#E5A93C" : "#43C481"));
-        _lastHudFpsText = ft.IsLive
-            ? $"{ft.AverageFps:F0} FPS ({ft.AverageFrametimeMs:F1}ms • 1%L {ft.OnePercentLowFps:F0})"
-            : ft.StatusBadge;
-        GamingOverlayFpsUpdated?.Invoke(this, (_lastHudFpsText, _lastHudFpsHex));
+        return (false, "Verifica MC incompleta");
     }
 
     private void DisposeEnthusiastLab()
     {
-        _hudFpsTimer?.Stop();
         _vrmLlcCts?.Cancel();
         _vrmLlcCts?.Dispose();
-        _frametimeMonitor.Dispose();
     }
 }

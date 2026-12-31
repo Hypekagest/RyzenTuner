@@ -92,20 +92,21 @@ public sealed class DramStabilityEngine
             if (idx == -1 && checksum == 1) errors++; // prevent dead-code elimination
             double latencyNs = Math.Round((sw.Elapsed.TotalSeconds * 1e9) / hops, 1);
 
-            // 5. Walking-bit & Inverted-pattern stability passes for remaining seconds
-            onProgress?.Invoke($"Fase 3/3: Verifica stabilità bit-error DRAM ({seconds}s)...");
+            // 5. P1-24 (T17): FULL-buffer walking-bit & inverted-pattern stability passes (stride = 1, 100% coverage)
+            //    and require >= 1 completed pass before ever declaring Passed!
+            onProgress?.Invoke($"Fase 3/3: Verifica stabilità bit-error DRAM 100% copertura ({seconds}s)...");
             int pass = 0;
             ulong[] patterns = { 0x5555555555555555UL, 0xAAAAAAAAAAAAAAAAUL, 0x0F0F0F0FF0F0F0F0UL, 0xFFFFFFFF00000000UL };
-            while (swTotal.Elapsed.TotalSeconds < seconds && !ct.IsCancellationRequested)
+            while ((pass == 0 || swTotal.Elapsed.TotalSeconds < seconds) && !ct.IsCancellationRequested)
             {
                 ulong pat = patterns[pass % patterns.Length];
-                for (int i = 0; i < count; i += 4)
+                for (int i = 0; i < count; i++)
                 {
                     ulong val = pat ^ (ulong)(i + pass);
                     bufA[i] = val;
                     bufB[i] = ~val;
                 }
-                for (int i = 0; i < count; i += 4)
+                for (int i = 0; i < count; i++)
                 {
                     ulong expected = pat ^ (ulong)(i + pass);
                     if (bufA[i] != expected || bufB[i] != ~expected) errors++;
@@ -115,10 +116,7 @@ public sealed class DramStabilityEngine
             }
 
             swTotal.Stop();
-            bool passed = errors == 0 && !ct.IsCancellationRequested;
-            string summary = passed
-                ? $"DRAM STABILE (0 errori in {pass} pass) • Banda R/W/C: {readGBs:F1}/{writeGBs:F1}/{copyGBs:F1} GB/s • Latenza: {latencyNs:F1} ns"
-                : $"INSTABILITÀ DRAM RILEVATA: {errors} bit-error! Rilassa tRFC/tCL o alza leggermente VDIMM.";
+            var (passed, summary) = EvaluateDramOutcome(pass, errors, ct.IsCancellationRequested, readGBs, writeGBs, copyGBs, latencyNs);
 
             return new DramStabilityTestResult
             {
@@ -129,8 +127,30 @@ public sealed class DramStabilityEngine
                 CopyBandwidthGBs = Math.Round(copyGBs, 1),
                 MeasuredLatencyNs = latencyNs,
                 DurationSeconds = Math.Round(swTotal.Elapsed.TotalSeconds, 1),
+                PassesCompleted = pass,
                 Summary = summary
             };
         }, ct);
+    }
+
+    /// <summary>
+    /// P1-24 (T17) Deterministic DRAM test verdict: requires >= 1 completed pass, separates cancellation from instability.
+    /// </summary>
+    public static (bool Passed, string Summary) EvaluateDramOutcome(
+        int completedPasses,
+        int bitErrors,
+        bool cancelled,
+        double readGBs,
+        double writeGBs,
+        double copyGBs,
+        double latencyNs)
+    {
+        if (cancelled)
+            return (false, $"Test DRAM annullato dall'utente dopo {completedPasses} pass.");
+        if (completedPasses < 1)
+            return (false, "Inconcludente: 0 pass DRAM completati.");
+        if (bitErrors > 0)
+            return (false, $"INSTABILITÀ DRAM RILEVATA: {bitErrors} bit-error in {completedPasses} pass! Rilassa tRFC/tCL o verifica le tensioni.");
+        return (true, $"DRAM STABILE (0 errori in {completedPasses} pass • 100% copertura) • Banda R/W/C: {readGBs:F1}/{writeGBs:F1}/{copyGBs:F1} GB/s • Latenza: {latencyNs:F1} ns");
     }
 }

@@ -17,6 +17,7 @@ public sealed class HybridOcTransitionEventArgs : EventArgs
     public int TargetFreqMHz { get; init; }
     public int TargetVidMv { get; init; }
     public bool IsManualTier { get; init; }
+    public bool ResetVerified { get; init; } = true;
     public string Reason { get; init; } = string.Empty;
     public SmuApplyResult? ApplyResult { get; init; }
 }
@@ -41,7 +42,15 @@ public sealed class HybridOcEngine
     private DateTime? _lowLoadSinceUtc;
     private string? _pendingTierName;
     private DateTime? _pendingTierSinceUtc;
+    private DateTime? _lastValidTempUtc;
     private int _consecutiveNullTempTicksInHeavy;
+
+    /// <summary>
+    /// Optional unified emergency coordinator + callback (P0-02) so sensor-loss/thermal/WHEA reverts
+    /// acquire the exact same EmergencyReset fence as Ctrl+Alt+S and suspend App-Aware too.
+    /// </summary>
+    public HardwareOperationCoordinator? Coordinator { get; set; }
+    public Func<string, SmuApplyResult>? EmergencyResetCallback { get; set; }
 
     public HybridOcState CurrentState { get; private set; } = HybridOcState.Inactive;
     public string ActiveTierName { get; private set; } = string.Empty;
@@ -76,8 +85,10 @@ public sealed class HybridOcEngine
             ActiveTierTargetFreqMHz = 0;
             ActiveTierVidMv = 0;
             ActiveTierIsManual = false;
+            _consecutiveNullTempTicksInHeavy = 0;
             SmuApplyResult? revertRes = null;
-            if (wasManual)
+            bool inEmergencyOrShutdown = Coordinator?.CurrentState is HardwareOperationState.EmergencyReset or HardwareOperationState.ShuttingDown;
+            if (wasManual && !inEmergencyOrShutdown)
             {
                 revertRes = _smuBridge.ApplyPboLimits(
                     activeProfile.PptWatts, activeProfile.TdcAmps, activeProfile.EdcAmps,
@@ -220,34 +231,46 @@ public sealed class HybridOcEngine
             return;
         }
 
-        bool desiredIsHeavyManual = (!desired.Dynamic || desired.IsManualOcRow || desired.Name.Equals("ALL (AVX2)", StringComparison.OrdinalIgnoreCase))
-            && _topology.SafetyEnvelope.SupportsManualAllCoreOc;
-
-        // Refuse entering any heavy/manual frequency tier blind without a live temperature sensor!
-        if (desiredIsHeavyManual && !liveTempC.HasValue)
+        // P0-02: Evaluate sensor-loss risk strictly on the ACTUALLY APPLIED hardware state + elapsed time since last valid sample,
+        // NOT merely on whether the next desired row is heavy!
+        DateTime nowSensorCheck = DateTime.UtcNow;
+        if (liveTempC.HasValue)
         {
-            if (ActiveTierIsManual)
+            _lastValidTempUtc = nowSensorCheck;
+            _consecutiveNullTempTicksInHeavy = 0;
+        }
+        else if (ActiveTierIsManual || CurrentState == HybridOcState.ProfileP2HeavyAllCore)
+        {
+            _consecutiveNullTempTicksInHeavy++;
+            double secondsBlind = _lastValidTempUtc.HasValue ? (nowSensorCheck - _lastValidTempUtc.Value).TotalSeconds : 0;
+            if (_consecutiveNullTempTicksInHeavy >= 5 || secondsBlind >= 5.0)
             {
-                _consecutiveNullTempTicksInHeavy++;
-                if (_consecutiveNullTempTicksInHeavy >= 5)
-                {
-                    _consecutiveNullTempTicksInHeavy = 0;
-                    var safeRow = profilesTable.FirstOrDefault(r => r.Enabled && r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase));
-                    EnterP1(activeProfile, safeRow, "WATCHDOG SENSORE: temperatura non leggibile per 5s -> ritorno sicuro a 1T-4T PBO2.");
-                }
+                _consecutiveNullTempTicksInHeavy = 0;
+                TriggerSensorLossEmergencyRevert("WATCHDOG SENSORE: temperatura CPU non leggibile per >=5s durante stato manuale -> emergenza e ripristino Stock.");
+                return;
             }
             _pendingTierName = null;
             _pendingTierSinceUtc = null;
             return;
         }
 
-        if (liveTempC.HasValue) _consecutiveNullTempTicksInHeavy = 0;
+        bool desiredIsHeavyManual = desired.PermitsGlobalAllCoreOc &&
+            (!desired.Dynamic || desired.IsManualOcRow || desired.Name.Equals("ALL (AVX2)", StringComparison.OrdinalIgnoreCase))
+            && _topology.SafetyEnvelope.SupportsManualAllCoreOc;
+
+        // Refuse entering any heavy/manual frequency tier blind without a live temperature sensor!
+        if (desiredIsHeavyManual && !liveTempC.HasValue)
+        {
+            _pendingTierName = null;
+            _pendingTierSinceUtc = null;
+            return;
+        }
 
         // ZERO-HYSTERESIS HIGH-VOLTAGE MULTI-CORE SAFETY GUARD:
-        // If 1T-4T is running at elevated light-load Single-Core voltage (> VoltageWarningThresholdV, e.g. 1.325-1.350V),
+        // If 1T-4T is running with elevated light-load Single-Core voltage (> VoltageWarningThresholdV, e.g. 1.325-1.350V),
         // IMMEDIATELY drop (0s delay!) as soon as multi-core load, power, current, or temp rises!
         int highLightVoltMv = (int)Math.Round(_topology.SafetyEnvelope.VoltageWarningThresholdV * 1000.0);
-        if (ActiveTierIsManual && ActiveTierVidMv > highLightVoltMv)
+        if ((ActiveTierIsManual || ActiveTierName.Equals("1T-4T", StringComparison.OrdinalIgnoreCase)) && ActiveTierVidMv > highLightVoltMv)
         {
             double refPpt = Math.Max(45.0, activeProfile.PptWatts > 0 ? activeProfile.PptWatts : 88.0);
             double refEdc = Math.Max(60.0, activeProfile.EdcAmps > 0 ? activeProfile.EdcAmps : 110.0);
@@ -298,44 +321,57 @@ public sealed class HybridOcEngine
         int activeThreads,
         bool isGameRunning)
     {
-        bool isAvxOrManual = row.Name.Equals("ALL (AVX2)", StringComparison.OrdinalIgnoreCase) ||
+        var effectiveScope = row.ResolveEffectiveScope();
+        bool isAvxOrManual = effectiveScope is ProfileRowScope.AllCoreAvx2 or ProfileRowScope.ManualAllCore ||
+                             row.Name.Equals("ALL (AVX2)", StringComparison.OrdinalIgnoreCase) ||
                              row.Name.Equals("MANUAL OC", StringComparison.OrdinalIgnoreCase) ||
                              row.IsManualOcRow;
 
-        // Decide whether this tier executes as direct SMU frequency+voltage OC or PBO2 + Per-Core CO:
-        // - Locked X3D CPUs ALWAYS use PBO2 + CO (never manual all-core frequency lock!)
-        // - Non-X3D CPUs use direct SMU SafeAllCoreOc when row.Dynamic == false OR on ALL (AVX2)/MANUAL OC!
+        // P0-01: Binding scope enforcement — NEVER send ApplySafeAllCoreOc for SingleCoreOnly / DynamicPbo / 1T-4T rows!
         bool applyManualFreqVolt = _topology.SafetyEnvelope.SupportsManualAllCoreOc &&
+                                   row.PermitsGlobalAllCoreOc &&
                                    (!row.Dynamic || isAvxOrManual) &&
                                    row.TargetFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz &&
                                    row.VidMv >= 850;
 
         SmuApplyResult res;
-        bool is1T4TTier = row.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase);
+        bool is1T4TTier = effectiveScope is ProfileRowScope.SingleCoreOnly or ProfileRowScope.PerCore ||
+                          row.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase);
 
-        if (applyManualFreqVolt && is1T4TTier)
+        if (is1T4TTier && !row.Dynamic && _topology.SafetyEnvelope.SupportsManualAllCoreOc &&
+            row.TargetFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz && row.VidMv >= 850)
         {
-            // NEVER force weak cores above their certified per-core limit during 1T-4T!
-            // If per-core certified frequencies exist, apply each core's own safe clock via ApplySingleCoreOc;
-            // if SMU rejects SetFrequencySingleCore, fall back safely to PBO2 + Per-Core CO + FMax (+200 MHz)!
+            // P0-01: NEVER force weak cores above their certified per-core limit during 1T-4T!
+            // Validate every physical core ID (0..PhysicalCores-1) and complete map before per-core apply;
+            // otherwise fall back strictly to safe PBO2 + Per-Core CO + optional FMax (ZERO global all-core OC!).
             double voltV = Math.Round(row.VidMv / 1000.0, 3);
             int safeBaseAllCore = activeProfile.ManualAllCoreFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz
                 ? _topology.SafetyEnvelope.ClampFrequencyMHz(activeProfile.ManualAllCoreFreqMHz)
                 : _topology.SafetyEnvelope.DefaultAllCoreFreqMHz;
             bool perCoreApplied = false;
-            if (activeProfile.PerCoreMaxFreqMHz != null && activeProfile.PerCoreMaxFreqMHz.Count > 0)
+            var validCoreMap = activeProfile.PerCoreMaxFreqMHz != null
+                ? activeProfile.PerCoreMaxFreqMHz
+                    .Where(kv => kv.Key >= 0 && kv.Key < _topology.PhysicalCores && kv.Value >= _topology.SafetyEnvelope.MinManualFreqMHz)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value)
+                : new Dictionary<int, int>();
+
+            if (validCoreMap.Count == _topology.PhysicalCores)
             {
-                var anchor = _smuBridge.ApplySafeAllCoreOc(safeBaseAllCore, Math.Min(voltV, _topology.SafetyEnvelope.VoltageWarningThresholdV));
-                if (anchor.Success)
+                var anchor = _smuBridge.ApplySafeAllCoreOc(safeBaseAllCore, Math.Min(voltV, _topology.SafetyEnvelope.VoltageWarningThresholdV), ProfileRowScope.AllCoreGaming);
+                if (anchor.Success && !anchor.SimulatedOnly)
                 {
                     int okCount = 0;
-                    foreach (var kv in activeProfile.PerCoreMaxFreqMHz)
+                    foreach (var kv in validCoreMap)
                     {
                         int cFreq = _topology.SafetyEnvelope.ClampFrequencyMHz(Math.Min(kv.Value, row.TargetFreqMHz));
                         var sr = _smuBridge.ApplySingleCoreOc(kv.Key, cFreq, voltV);
-                        if (sr.Success) okCount++;
+                        if (sr.Success && !sr.SimulatedOnly) okCount++;
                     }
-                    perCoreApplied = okCount > 0;
+                    perCoreApplied = okCount == validCoreMap.Count;
+                    if (!perCoreApplied)
+                    {
+                        _smuBridge.ApplyPboLimits(activeProfile.PptWatts, activeProfile.TdcAmps, activeProfile.EdcAmps, activeProfile.ThermalThrottleLimitC, activeProfile.PboScalar);
+                    }
                 }
             }
 
@@ -367,18 +403,29 @@ public sealed class HybridOcEngine
                 applyManualFreqVolt = false;
             }
         }
-        else if (applyManualFreqVolt)
+        else if (applyManualFreqVolt && row.PermitsGlobalAllCoreOc)
         {
             // Enforce strict safe multi-core voltage cap (<= VoltageWarningThresholdV) on ALL multi-core tiers!
             double safeMultiVolt = Math.Round(Math.Min(_topology.SafetyEnvelope.VoltageWarningThresholdV, row.VidMv / 1000.0), 3);
-            res = _smuBridge.ApplySafeAllCoreOc(row.TargetFreqMHz, safeMultiVolt);
-            if (res.Success)
+            res = _smuBridge.ApplySafeAllCoreOc(row.TargetFreqMHz, safeMultiVolt, effectiveScope);
+            if (res.Success && !res.SimulatedOnly)
             {
                 CurrentState = isAvxOrManual ? HybridOcState.ProfileP2HeavyAllCore : HybridOcState.ProfileP1GamingPbo;
                 ActiveTierName = row.Name;
                 ActiveTierTargetFreqMHz = row.TargetFreqMHz;
                 ActiveTierVidMv = (int)Math.Round(safeMultiVolt * 1000.0);
                 ActiveTierIsManual = true;
+            }
+            else if (ActiveTierName.Equals("1T-4T", StringComparison.OrdinalIgnoreCase) && ActiveTierVidMv > (int)Math.Round(_topology.SafetyEnvelope.VoltageWarningThresholdV * 1000.0))
+            {
+                // Safety fallback: if manual All-Core OC is rejected/offline during a multi-core spike out of high-volt 1T-4T,
+                // IMMEDIATELY drop to safe PBO2+CO so we never stay latched at elevated 1T voltage!
+                _smuBridge.ApplyPboLimits(activeProfile.PptWatts, activeProfile.TdcAmps, activeProfile.EdcAmps, activeProfile.ThermalThrottleLimitC, activeProfile.PboScalar);
+                CurrentState = isAvxOrManual ? HybridOcState.ProfileP2HeavyAllCore : HybridOcState.ProfileP1GamingPbo;
+                ActiveTierName = row.Name;
+                ActiveTierTargetFreqMHz = row.TargetFreqMHz;
+                ActiveTierVidMv = (int)Math.Round(safeMultiVolt * 1000.0);
+                ActiveTierIsManual = false;
             }
         }
         else
@@ -488,7 +535,7 @@ public sealed class HybridOcEngine
                 if (_consecutiveNullTempTicksInHeavy >= 5)
                 {
                     _consecutiveNullTempTicksInHeavy = 0;
-                    EnterP1(activeProfile, singleCoreTierRow, "WATCHDOG SENSORE: temperatura CPU non leggibile per 5s in P2 -> ritorno sicuro a P1 1T-4T PBO2.");
+                    TriggerSensorLossEmergencyRevert("WATCHDOG SENSORE: temperatura CPU non leggibile per 5s in P2 -> Hybrid OC sospeso e ripristino Stock eseguito.");
                     return;
                 }
             }
@@ -529,21 +576,14 @@ public sealed class HybridOcEngine
             ? singleCoreTierRow.PerCoreCo
             : profile.PerCoreCoOffsets;
 
-        SmuApplyResult resPbo;
-        if (use1T && !singleCoreTierRow!.Dynamic && _topology.SafetyEnvelope.SupportsManualAllCoreOc && targetFreq >= _topology.SafetyEnvelope.MinManualFreqMHz)
-        {
-            resPbo = _smuBridge.ApplySafeAllCoreOc(targetFreq, Math.Round(vidMv / 1000.0, 3));
-            ActiveTierIsManual = resPbo.Success;
-        }
-        else
-        {
-            int fmax = (!_topology.SafetyEnvelope.IsX3D && use1T && singleCoreTierRow!.TargetFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz)
-                ? singleCoreTierRow.TargetFreqMHz
-                : 0;
-            resPbo = _smuBridge.ApplyPboLimits(ppt, tdc, edc, thermal, profile.PboScalar, targetFmaxMHz: fmax);
-            _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
-            ActiveTierIsManual = false;
-        }
+        // P0-01 GUARD: EnterP1 MUST NEVER apply a 1T-4T single-core frequency globally via ApplySafeAllCoreOc!
+        // Always stay in safe PBO2 + Per-Core CO (+ optional FMax) so weak cores are never forced to the best core's 1T clock.
+        int fmax = (!_topology.SafetyEnvelope.IsX3D && use1T && singleCoreTierRow!.TargetFreqMHz >= _topology.SafetyEnvelope.MinManualFreqMHz)
+            ? singleCoreTierRow.TargetFreqMHz
+            : 0;
+        SmuApplyResult resPbo = _smuBridge.ApplyPboLimits(ppt, tdc, edc, thermal, profile.PboScalar, targetFmaxMHz: fmax);
+        _smuBridge.ApplyPerCoreCurveOptimizer(coMap);
+        ActiveTierIsManual = false;
 
         ActiveTierName = "1T-4T";
         ActiveTierTargetFreqMHz = targetFreq;
@@ -605,18 +645,74 @@ public sealed class HybridOcEngine
         });
     }
 
-    private void TriggerSafetyRevert(string reason)
+    /// <summary>
+    /// P0-02 Independent Sensor-Loss Emergency Revert:
+    /// Uses the EXACT same emergency coordinator fence as Ctrl+Alt+S so App-Aware and all automations stay suspended,
+    /// never routes through customizable ProfilesTable rows, and reports ResetVerified honestly.
+    /// </summary>
+    private void TriggerSensorLossEmergencyRevert(string reason)
     {
         CurrentState = HybridOcState.SafetyReverted;
         ActiveTierName = string.Empty;
+        ActiveTierTargetFreqMHz = 0;
+        ActiveTierVidMv = 0;
         ActiveTierIsManual = false;
-        var res = _smuBridge.RevertToSafeStock();
+        _pendingTierName = null;
+        _pendingTierSinceUtc = null;
+        _highLoadSinceUtc = null;
+        _lowLoadSinceUtc = null;
+
+        SmuApplyResult res = ExecuteUnifiedEmergencyRevert("HybridSensorLoss");
+        bool verified = res.IsFullyVerified;
+        string fullReason = verified
+            ? reason
+            : $"{reason} [ATTENZIONE: stato hardware SCONOSCIUTO / reset non verificato: {res.Message}]";
+
         StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
         {
             NewState = CurrentState,
             ActiveTierName = string.Empty,
-            Reason = reason,
+            ResetVerified = verified,
+            Reason = fullReason,
             ApplyResult = res
         });
+    }
+
+    private void TriggerSafetyRevert(string reason)
+    {
+        CurrentState = HybridOcState.SafetyReverted;
+        ActiveTierName = string.Empty;
+        ActiveTierTargetFreqMHz = 0;
+        ActiveTierVidMv = 0;
+        ActiveTierIsManual = false;
+        _pendingTierName = null;
+        _pendingTierSinceUtc = null;
+
+        SmuApplyResult res = ExecuteUnifiedEmergencyRevert("HybridWatchdog");
+        bool verified = res.IsFullyVerified;
+        StateChanged?.Invoke(this, new HybridOcTransitionEventArgs
+        {
+            NewState = CurrentState,
+            ActiveTierName = string.Empty,
+            ResetVerified = verified,
+            Reason = verified ? reason : $"{reason} [Stato SCONOSCIUTO — reset non verificato: {res.Message}]",
+            ApplyResult = res
+        });
+    }
+
+    private SmuApplyResult ExecuteUnifiedEmergencyRevert(string emergencyTag)
+    {
+        if (EmergencyResetCallback != null)
+        {
+            return EmergencyResetCallback(emergencyTag);
+        }
+
+        if (Coordinator != null)
+        {
+            using var emLease = Coordinator.BeginEmergencyReset(emergencyTag);
+            return _smuBridge.RevertToSafeStock(emLease.Epoch);
+        }
+
+        return _smuBridge.RevertToSafeStock();
     }
 }

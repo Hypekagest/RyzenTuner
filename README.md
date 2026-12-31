@@ -1,66 +1,89 @@
-# RyzenTuner v5.1.10 — by Hypekagest © 2026
+# RyzenTuner v5.2.1 — Pure Hardware Edition (by Hypekagest © 2026)
 
-> **Copyright © 2026 Hypekagest — Tutti i diritti riservati. È vietata la distribuzione, copia o modifica senza il consenso dell'autore.**
+> **Copyright © 2026 Hypekagest — Tutti i diritti riservati. È vietata la distribuzione, copia o modifica senza il consenso scritto dell'autore.**
 
-Applicazione desktop Windows (WPF / .NET 10) sviluppata da zero (*clean-room*) da **Hypekagest** per telemetria live, diagnostica per-core, monitoraggio WHEA, benchmark e tuning PBO2 / Curve Optimizer / Hybrid OC su processori **AMD Ryzen** — **Zero-WinRing0**, 100% compatibile con Windows Defender, Core Isolation (HVCI) e sistemi anti-cheat.
+Applicazione desktop Windows (WPF / .NET 10) sviluppata da zero (*clean-room*) da **Hypekagest**, dedicata esclusivamente al **tuning hardware puro di CPU AMD Ryzen, DRAM e GPU AMD/NVIDIA** — **Zero-WinRing0**, 100% compatibile con Windows Defender, Core Isolation (HVCI) e sistemi anti-cheat.
 
-> Clean-room Windows desktop tuning & diagnostic utility for **AMD Ryzen 3000 / 5000 / 7000 / 9000** processors without vulnerable kernel drivers (`WinRing0`).
+> Clean-room Windows Pure-Silicon hardware tuning & stability suite for **AMD Ryzen 3000 / 5000 / 7000 / 9000**, **DDR4 / DDR5 DRAM**, **AMD Radeon RX 6000 / 7000 / 9000 (RDNA 2 / 3 / 4)** and **NVIDIA GeForce GTX 1000 → RTX 5000** — with zero vulnerable kernel drivers (`WinRing0`).
+
+---
+
+## Novità Principali — v5.2.1 Pure Hardware Edition
+
+- **Architettura Pure-Silicon (Zero sovrapposizione con HypeBoost v4.0)**:
+  - Tutto il tuning hardware puro (CPU PBO2/CO/Hybrid/Manual OC, DRAM OC Lab, GPU Lab AMD/NVIDIA, VRAM Anti-ECC, Enthusiast Lab, RyzenPilot AI & WHEA) vive in **RyzenTuner**.
+  - **Bridge Cooperativo Read-Only (`%LocalAppData%\RyzenTuner\live_status.json`)**: pubblica atomicamente stato profilo attivo, Vdroop, Clock Stretching, temperature CPU/GPU e stato SMU così la suite gemella **HypeBoost v4.0** (FPS/Stuttermeter, Micro-HUD e OS Game-Boost) può leggerli **senza doppio polling SMU/ADLX** e con zero conflitti hotkey (`Ctrl+Alt+S` resta l'emergenza Stock globale).
+- **UI Snellita, Raggruppata per Domini & Zero-Overhead**:
+  - Sidebar pulita raggruppata in **`CPU & SILICIO`** / **`RAM & GPU`** / **`SISTEMA`** (rimosso il tab separato *Benchmark & Grafici*; **RyzenPilot AI & Cloud** integrato con sub-tab scure dentro **Sistema, AI & WHEA**; *Info & Copyright* integrato in **Impostazioni & Info**).
+  - **Mappa Silicio CCD0/CCD1 Heatmap** in tempo reale nel Control Center (carico per core, CPPC Gold Core, CO attivo e stato WHEA).
+  - **Tray Low-Power Mode**: quando ridotta nella System Tray con Hybrid OC spento, rallenta automaticamente il polling da `1000 ms` a `4500 ms` per **0% overhead in gioco**, con isolamento su task paralleli tra polling CPU/SMU e driver GPU.
+- **Protezione Hardware Pro**:
+  - **Dead-Man Switch 15 secondi ("Conferma Stabilità")**: conto alla rovescia automatico dopo Manual All-Core OC o GPU OC/Undervolt aggressivi con **rollback automatico immediato** allo snapshot precedente se non confermi.
+  - **S3 Sleep / Hibernate Resume SMU Guard**: rileva i reset silenziosi dello SMU dopo la sospensione di Windows e riapplica in sicurezza PBO2/CO (senza mai forzare alla cieca un Manual OC).
+  - **Pre-Apply Hardware Diff Preview**: barra delta live (`🔍 PRE-APPLY DIFF`) nel Control Center e nel GPU Lab prima di scrivere su SMU/ADLX.
+  - **Progetto dedicato `SmuHost.csproj` + simboli `.pdb` separati**: build riproducibile x64 con `.pdb` conservati separatamente per l'analisi dei crash.
+- **Nuovi Strumenti Pure-Silicon**:
+  - **Micro-Benchmark DRAM nativo (`ns` & `GB/s`)** dentro **DRAM OC Lab**: pointer-chasing casuale Sattolo (buffer `≥ 2× L3` anti-prefetcher) + banda SIMD multi-thread Read/Write/Copy con confronto `Δ vs Baseline` (stile mini-AIDA64, zero dipendenze esterne).
+  - **Verifica Rapida Idle / C-State CO ("Anti-Reboot a Riposo")**: test core-per-core dei transitori rapidi C0 ↔ C6 (1–5% carico) con checksum deterministico e rilevamento WHEA per individuare i core instabili a riposo.
+  - **Profili Condivisibili Firmati (`.rtprofile`)**: export/import con integrità **SHA-256** e clamp automatico ai limiti `RyzenSafetyEnvelope` della CPU destinataria (inclusa protezione automatica X3D).
 
 ---
 
 ## CPU supportate & Limiti hardware di sicurezza (`RyzenSafetyEnvelope`)
 
-Ogni operazione su tensioni, frequenze, limiti PBO2 e Curve Optimizer viene filtrata a monte da limiti rigidi specifici per architettura, per evitare valori pericolosi per il processore:
+Tutti i parametri inviati allo SMU vengono validati sia lato UI che autonomamente nel processo privilegiato `RyzenTuner.SmuHost.exe` (*fail-closed* su CPU non mappate o 3D V-Cache protette):
 
 | Generazione | Codename / Socket | Curve Optimizer | Curve Shaper | Vcore Daily Consigliato | Tetto Rigido Vcore | Abort Termico |
 |:---|:---|:---:|:---:|:---:|:---:|:---:|
-| **Ryzen 3000** | Matisse (Zen 2 • AM4) | — | — | ≤ 1.225 V | 1.300 V | 88 °C |
-| **Ryzen 5000** | Vermeer (Zen 3 • AM4) | `-30 .. +30` | — | ≤ 1.250 V | 1.325 V | 88 °C |
-| **Ryzen 7000** | Raphael (Zen 4 • AM5) | `-35 .. +30` | — | ≤ 1.220 V | 1.280 V | 92 °C |
-| **Ryzen 9000** | Granite Ridge (Zen 5 • AM5) | `-40 .. +30` | Min/Med/High/Max | ≤ 1.200 V | 1.260 V | 92 °C |
+| **Ryzen 3000** | Matisse (Zen 2 • AM4) | — | — | ≤ 1.225 V | 1.300 V | 86 °C |
+| **Ryzen 5000** | Vermeer (Zen 3 • AM4) | `-30 .. +30` | — | ≤ 1.275 V | 1.350 V | 88 °C |
+| **Ryzen 5000X3D** | Vermeer X3D (AM4) | `-30 .. 0` | — | Manual OC Bloccato | 1.150 V | 89 °C |
+| **Ryzen 7000** | Raphael (Zen 4 • AM5) | `-35 .. +30` | — | ≤ 1.220 V | 1.300 V | 92 °C |
+| **Ryzen 7000X3D** | Raphael X3D (AM5) | `-35 .. +30` | — | Manual OC Bloccato | 1.120 V | 89 °C |
+| **Ryzen 9000** | Granite Ridge (Zen 5 • AM5) | `-40 .. +30` | 15 punti Live | ≤ 1.200 V | 1.280 V | 95 °C |
+| **Ryzen 9000X3D** | Granite Ridge X3D (AM5) | `-40 .. +30` | 15 punti Live | ≤ 1.140 V | 1.195 V | 92 °C |
 
 ---
 
-## Funzionalità principali
+## Funzionalità Complete della Suite
 
-- **Interfaccia dark integrata (v4.0.1)**:
-  - Finestra scura continua senza barra titolo bianca classica (`WindowChrome` + DWM dark frame), tipografia pulita `Segoe UI Variable Text` con pesi calibrati e contrasto riposante.
-  - Barra laterale con viste (*Control Center*, *Auto-Tuner CO*, *Hybrid & Manual OC*, *Benchmark & Grafici*, *BIOS & Profili*, *PawnIO, Power & WHEA*, *RyzenPilot AI & Cloud*, *Hypekagest*).
-  - **6 indicatori radiali live** sempre visibili: Clock Picco, Carico CPU, Temp Tctl, Vcore/VID, PPT Power, Eventi WHEA (14 gg).
-  - **Card per singolo core** con barra di carico live, badge qualità e stepper rapidi `-` / `+` per Curve Optimizer.
-- **Frequenze CPU dinamiche live (Zero-WinRing0)**:
-  - Lettura reale del boost per singolo thread tramite `pdh.dll` (`% Processor Performance`) e fallback diretto kernel `NtQuerySystemInformation(100)` (APERF/MPERF), più topologia CCD e cache L2/L3 via `GetLogicalProcessorInformationEx`.
-- **Auto-Tuner Curve Optimizer Adattivo (Coarse-to-Fine)**:
-  - Ricerca progressiva a passi `-5` / `-10` con backoff automatico su errori WHEA/calcolo e margine di sicurezza 24/7 (`+2`).
-  - Modalità predefinita **`GamingSim`** (simula il carico reale dei videogiochi moderni con SIMD, branch integer, accessi L2/L3 e micro-pause *frame-pacing*), oltre a `TransientBurst`, `MixedFloatInt`, `CacheStress`, `Avx2Heavy` e supporto a tool esterni (**`y-cruncher.exe`** / **`prime95.exe`**) con affinità hardware per singolo core.
-  - **Console Eventi Live** ampia in primo piano con divisore ridimensionabile.
-- **Hybrid OC Dinamico (1-Click ON/OFF) & All-Core OC Auto-Tuner**:
-  - Interruttore immediato **ON / OFF**: passa automaticamente tra **P1** (Gaming: PBO2 + Curve Optimizer) e **P2** (Carichi pesanti: All-Core efficiente) con **Watchdog Termico e WHEA**.
-  - **Auto-Tuner All-Core OC** integrato con 3 profili (*Sicuro*, *Bilanciato*, *Performance*).
-- **Benchmark Single-Core / Multi-Core & Grafici Live (60s)**:
-  - Carico ripetibile AVX2/FMA + Integer con storico salvato, MP Ratio e Delta % rispetto alla baseline.
-- **Profili portatili (`.json`), Scheda BIOS & Report `.md`**:
-  - Salvataggio, **Esporta / Importa Profilo `.json`** con validazione automatica dei limiti di sicurezza, export guida BIOS/UEFI `.txt` (incluso **Curve Shaper** su Ryzen 9000) ed export report diagnostico completo `.md`.
-- **Bridge SMU Live opzionale via PawnIO + `ZenStates-Core.dll`**:
-  - Installazione guidata 1-click dalla scheda *PawnIO, Power & WHEA* per abilitare sensori hardware live (Tctl/Vcore/PPT) e applicazione diretta in tempo reale su Windows senza `WinRing0`.
-- **Gestione Piani Energetici Windows & WHEA Inspector**:
-  - Switch rapido dei Piani Energetici Windows via `powrprof.dll` e scansione nativa Registro Eventi `Microsoft-Windows-WHEA-Logger` (`wevtapi.dll`) con mappatura `APIC ID → Core fisico`.
-
-- **Pro Telemetry & Vdroop SVI2 (v4.6.x)** + **Enthusiast Lab PRO (v5.0.0 con Disclaimer di Sicurezza)**:
-  - **Telemetria Vdroop reale SVI2 (`VID − Vcore` mV)**, impedenza VRM (`mΩ`), valutazione LLC, Clock Stretching `%`, Bottleneck Limiter, VSoC & Infinity Fabric `FCLK/UCLK/MCLK`, e grafico live 60s.
-  - **Sezione dedicata Enthusiast Lab** protetta da disclaimer esplicito di responsabilità: Lettura Live BIOS/SMU, ranking **CPPC Preferred Cores + CCD0/CCD1 Hotspot**, **Zen 5 Curve Shaper 15-punti live**, **Overclock Asimmetrico per-CCD / per-Core**, **DCFR Idle/C-State Transient Tester**, **IPC Clock-Stretching Guard**, **App-Aware Auto Profile Switcher + X3D Smart Parking**, **RAM Timings & IMC Analyzer (stile ZenTimings)**, **Curva V/F Interattiva**, **Auto-Calibrazione VRM/LLC 10s**, **Gaming Micro-HUD Click-Through**, **Silicon Lottery Certificate (.png con SHA-256)** e **iGPU Curve Optimizer & Boost Tuner**.
+- **Control Center & EZ Mode / Advanced Mode**:
+  - Modalità **EZ Mode** 1-click (*Silenzioso*, *Gaming Bilanciato*, *Prestazioni Max*, Auto-Calibrazione, Before/After Compare) e cockpit completo **Advanced Mode**.
+  - **6 indicatori radiali live** + barra Pro Telemetry (**Vdroop reale SVI2**, impedenza VRM `mΩ`, Clock Stretching `%`, Bottleneck Limiter, VSoC/FCLK, MHz/W) + **Profiles Table** (`1T-4T`, `5T-8T`, `9T-16T`, `ALL GAME`, `ALL AVX2`, `AUTO-TUNER`, `CUSTOM`, `MANUAL OC`).
+- **Auto-Tuner Curve Optimizer & Hybrid OC Dinamico**:
+  - Ricerca adattiva per-core con baseline IPC CO=0, verifica anti-Clock-Stretching, modalità **CoreCycler 24/7**, supporto `y-cruncher` / `Prime95`, sequenza completa Single-Core 1T + All-Core + AVX2 e **Verifica Idle/C-State**.
+  - **Hybrid OC Dinamico Multi-Tier** con watchdog termico e WHEA + ripristino emergenza globale `Ctrl+Alt+S`.
+- **DRAM OC Lab (DDR4 / DDR5)**:
+  - Identificazione SPD chip/die RAM, calcolatore live-anchored POST-safe con mappatura **1:1 AMD Ryzen Master** + finestra floating affiancabile, ML locale, test stabilità e **Micro-Benchmark Latenza (`ns`) & Banda (`GB/s`)**.
+- **GPU Lab (AMD Radeon RX 6000–9000 & NVIDIA GeForce GTX 1000–RTX 5000)**:
+  - Controllo live nativo **ADLX / ADL** (RDNA 2/3/4 inclusi offset nativi RX 9000) e **NVML / NVAPI** (NVIDIA), curva ventole interattiva a 5 punti, readback per-parametro verificato, profili salvati, **VRAM Spillover Monitor & Performance-First Auto-Tuner**, export XML Adrenalin e **Game Crash Guard (TDR 4101 + WHEA)**.
+- **Enthusiast Lab (PRO)**:
+  - Sync live BIOS/SMU, **Zen 5 Curve Shaper 15-punti live**, OC asimmetrico per-CCD/per-Core, **Auto-Calibrazione VRM/LLC 10s**, Curva V/F interattiva, Analizzatore RAM/IMC, **Silicon Lottery Certificate (`.png` con SHA-256)** e tuning iGPU.
+- **Aggiornamenti Automatici Sicuri (ECDSA P-256)**:
+  - Auto-updater integrato tramite GitHub Releases con verifica firma crittografica offline `checksums.txt.sig` (ECDSA P-256), protezione anti-downgrade/anti-retag `version=X.Y.Z`, staging atomico con rollback automatico e supporto a versioni minori a 4 cifre (`5.2.1.1`) e maggiori (`5.2.2`).
 
 ---
 
-## Compilazione da sorgente
+## Politica di Versionamento
+
+- **Modifiche maggiori / nuove funzionalità**: incremento del terzo numero (es. `5.2.0` → `5.2.1` → `5.2.2`).
+- **Hotfix / modifiche minori**: incremento del quarto numero (es. `5.2.1` → `5.2.1.1`), senza mai sovrascrivere una release già pubblicata.
+
+---
+
+## Compilazione e Test da Sorgente
 
 Requisiti: Windows 10/11 x64 e **.NET 10 SDK** (`net10.0-windows`).
 
 ```powershell
-dotnet build RyzenTuner.csproj -c Release -o publish
+# Compila RyzenTuner + SmuHost.csproj (con simboli .pdb)
+dotnet build RyzenTuner.csproj -c Release
+
+# Esegue la suite completa di verifica automatica (modalità simulata, zero scritture hardware)
+dotnet run --project ..\RyzenTuner-Pure.Tests\RyzenTuner.Tests.csproj -c Release
 ```
 
-Avvia `publish\RyzenTuner.exe` (richiede elevazione UAC per l'accesso opzionale al driver firmato **PawnIO**).
+Avvia `RyzenTuner.exe` (richiede elevazione UAC per l'accesso opzionale al driver firmato **PawnIO**).
 
 ---
 

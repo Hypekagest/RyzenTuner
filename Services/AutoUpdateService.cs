@@ -46,7 +46,18 @@ public sealed class AutoUpdateService
     public const string ReleaseSigningPublicKeyBase64 =
         "BEinc/vOv0InqikhCk+0H+Y3u/1j1slYrLHq0hUaHPpRsq3vcnQ9RjrAOuaSmeQmjDOjlpfQsJqJ9uM2A2iZEE8=";
 
+    /// <summary>
+    /// Trusted signing public keys (primary + optional future backup/rotation key).
+    /// </summary>
+    public static readonly string[] TrustedReleaseSigningPublicKeysBase64 =
+    {
+        ReleaseSigningPublicKeyBase64
+    };
+
     private static readonly HttpClient Http = CreateHttpClient();
+    private string? _lastReleaseEtag;
+    private UpdateCheckResult? _lastCachedCheck;
+    private DateTime _lastCheckUtc = DateTime.MinValue;
 
     private static HttpClient CreateHttpClient()
     {
@@ -56,17 +67,35 @@ public sealed class AutoUpdateService
         return client;
     }
 
+    public static string FormatVersion(Version v)
+    {
+        if (v == null) return "0.0.0";
+        int build = Math.Max(0, v.Build);
+        return v.Revision > 0
+            ? $"{v.Major}.{v.Minor}.{build}.{v.Revision}"
+            : $"{v.Major}.{v.Minor}.{build}";
+    }
+
     public static string GetCurrentAppVersion()
     {
-        var ver = Assembly.GetExecutingAssembly().GetName().Version;
+        var asm = Assembly.GetExecutingAssembly();
+        var infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVer))
+        {
+            int plus = infoVer.IndexOf('+');
+            string clean = plus >= 0 ? infoVer[..plus] : infoVer;
+            var parsed = ParseVersion(clean);
+            if (parsed.Major > 0) return FormatVersion(parsed);
+        }
+        var ver = asm.GetName().Version;
         if (ver != null && ver.Major > 0)
-            return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
-        return "5.1.45";
+            return FormatVersion(ver);
+        return "0.0.0";
     }
 
     public static Version ParseVersion(string raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return new Version(0, 0, 0);
+        if (string.IsNullOrWhiteSpace(raw)) return new Version(0, 0, 0, 0);
         string clean = raw.Trim().TrimStart('v', 'V');
         int dash = clean.IndexOf('-');
         if (dash >= 0) clean = clean[..dash];
@@ -74,7 +103,8 @@ public sealed class AutoUpdateService
         int major = parts.Length > 0 && int.TryParse(parts[0], out int m) ? m : 0;
         int minor = parts.Length > 1 && int.TryParse(parts[1], out int n) ? n : 0;
         int patch = parts.Length > 2 && int.TryParse(parts[2], out int p) ? p : 0;
-        return new Version(major, minor, patch);
+        int rev = parts.Length > 3 && int.TryParse(parts[3], out int r) ? r : 0;
+        return new Version(major, minor, patch, rev);
     }
 
     public static bool IsRemoteNewer(string currentVersion, string remoteTagOrVersion)
@@ -135,7 +165,7 @@ public sealed class AutoUpdateService
                 return new UpdateCheckResult { Success = false, CurrentVersion = currentVersion, StatusMessage = "Nessuna release trovata su GitHub." };
             }
 
-            string latestClean = ParseVersion(tag).ToString(3);
+            string latestClean = FormatVersion(ParseVersion(tag));
             bool newer = IsRemoteNewer(currentVersion, tag);
 
             return new UpdateCheckResult
@@ -171,12 +201,28 @@ public sealed class AutoUpdateService
         }
     }
 
-    public async Task<UpdateCheckResult> CheckForUpdateAsync(CancellationToken ct = default)
+    public async Task<UpdateCheckResult> CheckForUpdateAsync(CancellationToken ct = default, bool forceRefresh = false)
     {
         string current = GetCurrentAppVersion();
+        if (!forceRefresh && _lastCachedCheck != null && (DateTime.UtcNow - _lastCheckUtc).TotalSeconds < 60)
+        {
+            return _lastCachedCheck;
+        }
+
         try
         {
-            using var resp = await Http.GetAsync(LatestReleaseApiUrl, ct).ConfigureAwait(false);
+            using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApiUrl);
+            if (!string.IsNullOrEmpty(_lastReleaseEtag))
+            {
+                req.Headers.TryAddWithoutValidation("If-None-Match", _lastReleaseEtag);
+            }
+
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotModified && _lastCachedCheck != null)
+            {
+                _lastCheckUtc = DateTime.UtcNow;
+                return _lastCachedCheck;
+            }
             if (!resp.IsSuccessStatusCode)
             {
                 return new UpdateCheckResult
@@ -187,8 +233,12 @@ public sealed class AutoUpdateService
                 };
             }
 
+            if (resp.Headers.ETag != null) _lastReleaseEtag = resp.Headers.ETag.Tag;
             string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return ParseReleaseJson(json, current);
+            var parsed = ParseReleaseJson(json, current);
+            _lastCachedCheck = parsed;
+            _lastCheckUtc = DateTime.UtcNow;
+            return parsed;
         }
         catch (OperationCanceledException)
         {
@@ -230,7 +280,7 @@ public sealed class AutoUpdateService
 
     /// <summary>
     /// Verifies an offline ECDSA P-256 SHA-256 signature (Base64 IEEE P1363 64-byte or ASN.1 DER)
-    /// over the exact bytes of checksums.txt against the embedded maintainer public key.
+    /// over the exact bytes of checksums.txt against the embedded maintainer public key(s).
     /// </summary>
     public static bool VerifyManifestSignature(byte[] manifestBytes, string signatureBase64, string? publicKeyBase64Override = null)
     {
@@ -238,34 +288,100 @@ public sealed class AutoUpdateService
             return false;
         try
         {
-            byte[] pubRaw = Convert.FromBase64String((publicKeyBase64Override ?? ReleaseSigningPublicKeyBase64).Trim());
-            if (pubRaw.Length != 65 || pubRaw[0] != 0x04) return false;
-
             byte[] sigBytes = Convert.FromBase64String(signatureBase64.Trim());
             if (sigBytes.Length < 64 || sigBytes.Length > 80) return false;
 
-            var ecParams = new ECParameters
-            {
-                Curve = ECCurve.NamedCurves.nistP256,
-                Q = new ECPoint
-                {
-                    X = pubRaw[1..33],
-                    Y = pubRaw[33..65]
-                }
-            };
+            IEnumerable<string> keysToTry = !string.IsNullOrWhiteSpace(publicKeyBase64Override)
+                ? new[] { publicKeyBase64Override }
+                : TrustedReleaseSigningPublicKeysBase64;
 
-            using var ecdsa = ECDsa.Create(ecParams);
-            if (sigBytes.Length == 64 &&
-                ecdsa.VerifyData(manifestBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+            foreach (string keyB64 in keysToTry)
             {
-                return true;
+                if (string.IsNullOrWhiteSpace(keyB64)) continue;
+                byte[] pubRaw = Convert.FromBase64String(keyB64.Trim());
+                if (pubRaw.Length != 65 || pubRaw[0] != 0x04) continue;
+
+                var ecParams = new ECParameters
+                {
+                    Curve = ECCurve.NamedCurves.nistP256,
+                    Q = new ECPoint
+                    {
+                        X = pubRaw[1..33],
+                        Y = pubRaw[33..65]
+                    }
+                };
+
+                using var ecdsa = ECDsa.Create(ecParams);
+                if (sigBytes.Length == 64 &&
+                    ecdsa.VerifyData(manifestBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+                {
+                    return true;
+                }
+                if (ecdsa.VerifyData(manifestBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
+                {
+                    return true;
+                }
             }
-            return ecdsa.VerifyData(manifestBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+            return false;
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Anti-downgrade / anti-retag protection: requires a signed 'version=X.Y.Z' header inside checksums.txt
+    /// and verifies it matches the GitHub release tag AND is strictly newer than the installed version.
+    /// </summary>
+    public static bool VerifyManifestVersionBinding(
+        string checksumsManifestContent,
+        string expectedReleaseTag,
+        string currentInstalledVersion,
+        out string signedVersion,
+        out string errorMessage)
+    {
+        signedVersion = string.Empty;
+        errorMessage = string.Empty;
+        if (string.IsNullOrWhiteSpace(checksumsManifestContent))
+        {
+            errorMessage = "Manifesto checksums.txt vuoto.";
+            return false;
+        }
+
+        foreach (string rawLine in checksumsManifestContent.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = rawLine.Trim();
+            if (line.StartsWith("version=", StringComparison.OrdinalIgnoreCase))
+            {
+                signedVersion = line.Substring(8).Trim().TrimStart('v', 'V');
+                break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(signedVersion))
+        {
+            errorMessage = "Manifesto firmato privo di intestazione anti-downgrade 'version=X.Y.Z'.";
+            return false;
+        }
+
+        var vSigned = ParseVersion(signedVersion);
+        var vTag = ParseVersion(expectedReleaseTag);
+        var vCurrent = ParseVersion(currentInstalledVersion);
+
+        if (vSigned.Major == 0 || vSigned != vTag)
+        {
+            errorMessage = $"Versione firmata ({vSigned}) diversa dal tag release ({vTag}) — possibile tentativo di re-tag/downgrade!";
+            return false;
+        }
+
+        if (vSigned <= vCurrent)
+        {
+            errorMessage = $"Downgrade bloccato: versione firmata ({vSigned}) <= versione installata ({vCurrent}).";
+            return false;
+        }
+
+        return true;
     }
 
     public static bool VerifySha256AgainstManifest(string filePath, string assetFileName, string checksumsManifestContent, out string computedHash, out string? expectedHash)
@@ -300,7 +416,9 @@ public sealed class AutoUpdateService
         string exeName = "RyzenTuner.exe",
         string newVersion = "",
         string cleanupRootDir = "",
-        string cleanupZipPath = "")
+        string cleanupZipPath = "",
+        int? childSmuHostPid = null,
+        string lockFilePath = "")
     {
         string safePayload = payloadDir.Replace("'", "''");
         string safeTarget = targetInstallDir.TrimEnd('\\').Replace("'", "''");
@@ -308,55 +426,129 @@ public sealed class AutoUpdateService
         string safeVer = (newVersion ?? string.Empty).Replace("'", "''");
         string safeCleanupStage = (string.IsNullOrWhiteSpace(cleanupRootDir) ? payloadDir : cleanupRootDir).Replace("'", "''");
         string safeCleanupZip = (cleanupZipPath ?? string.Empty).Replace("'", "''");
+        string safeLockPath = (string.IsNullOrWhiteSpace(lockFilePath)
+            ? Path.Combine(Path.GetDirectoryName(string.IsNullOrWhiteSpace(cleanupRootDir) ? payloadDir : cleanupRootDir) ?? targetInstallDir, "_autoupdate_apply.lock")
+            : lockFilePath).Replace("'", "''");
+        int smuPid = childSmuHostPid ?? 0;
 
         var sb = new StringBuilder();
         sb.AppendLine("$ErrorActionPreference = 'Stop'");
         sb.AppendLine($"$parentPid = {parentPid}");
+        sb.AppendLine($"$smuHostPid = {smuPid}");
         sb.AppendLine($"$payload = '{safePayload}'");
         sb.AppendLine($"$target = '{safeTarget}'");
         sb.AppendLine($"$cleanupStage = '{safeCleanupStage}'");
         sb.AppendLine($"$cleanupZip = '{safeCleanupZip}'");
+        sb.AppendLine($"$applyLockPath = '{safeLockPath}'");
         sb.AppendLine("$logPath = Join-Path (Split-Path $cleanupStage -Parent) 'update_error.log'");
         sb.AppendLine("$deadline = (Get-Date).AddSeconds(20)");
         sb.AppendLine("while ((Get-Date) -lt $deadline) {");
         sb.AppendLine("    $mainAlive = Get-Process -Id $parentPid -ErrorAction SilentlyContinue");
-        sb.AppendLine("    $smuAlive = Get-Process -Name 'RyzenTuner.SmuHost' -ErrorAction SilentlyContinue");
+        sb.AppendLine("    $smuAlive = if ($smuHostPid -gt 0) { Get-Process -Id $smuHostPid -ErrorAction SilentlyContinue } else { $null }");
         sb.AppendLine("    if (-not $mainAlive -and -not $smuAlive) { break }");
         sb.AppendLine("    if (-not $mainAlive -and $smuAlive) { $smuAlive | Stop-Process -Force -ErrorAction SilentlyContinue }");
         sb.AppendLine("    Start-Sleep -Milliseconds 300");
         sb.AppendLine("}");
         sb.AppendLine("Start-Sleep -Milliseconds 400");
+        // P2-09: Acquire exclusive FileStream lock inside the updater process across the ENTIRE copy/verify/rollback cycle!
+        sb.AppendLine("$lockStream = $null");
+        sb.AppendLine("try {");
+        sb.AppendLine("    $lockDir = Split-Path $applyLockPath -Parent");
+        sb.AppendLine("    if ($lockDir -and -not (Test-Path $lockDir)) { New-Item -ItemType Directory -Force -Path $lockDir | Out-Null }");
+        sb.AppendLine("    $lockStream = [System.IO.File]::Open($applyLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)");
+        sb.AppendLine("} catch {");
+        sb.AppendLine("    Add-Content -Path $logPath -Value \"[Lock] Concurrent update blocked: $($_.Exception.Message)\" -ErrorAction SilentlyContinue");
+        sb.AppendLine("    exit 2");
+        sb.AppendLine("}");
+        sb.AppendLine("$backupDir = Join-Path (Split-Path $cleanupStage -Parent) ('backup_' + [Guid]::NewGuid().ToString('N'))");
+        sb.AppendLine("New-Item -ItemType Directory -Force -Path $backupDir | Out-Null");
         sb.AppendLine("$copiedOk = $false");
-        sb.AppendLine("for ($try = 1; $try -le 3; $try++) {");
-        sb.AppendLine("    try {");
-        sb.AppendLine("        if (Test-Path $payload) {");
-        sb.AppendLine("            Get-ChildItem -Path $payload -Force | ForEach-Object {");
-        sb.AppendLine("                $dest = Join-Path $target $_.Name");
-        sb.AppendLine("                if ($_.PSIsContainer) {");
-        sb.AppendLine("                    Copy-Item -Path $_.FullName -Destination $target -Recurse -Force");
-        sb.AppendLine("                } else {");
-        sb.AppendLine("                    Copy-Item -Path $_.FullName -Destination $dest -Force");
+        sb.AppendLine("$rollbackErrors = 0");
+        sb.AppendLine("try {");
+        sb.AppendLine("    for ($try = 1; $try -le 3; $try++) {");
+        sb.AppendLine("        $addedFiles = New-Object System.Collections.Generic.List[string]");
+        sb.AppendLine("        $replacedFiles = New-Object System.Collections.Generic.List[string]");
+        sb.AppendLine("        try {");
+        sb.AppendLine("            if (-not (Test-Path $payload)) { throw 'Payload directory missing' }");
+        sb.AppendLine("            $payloadRoot = (Resolve-Path -LiteralPath $payload).Path.TrimEnd('\\') + '\\'");
+        sb.AppendLine("            $allPayloadFiles = Get-ChildItem -LiteralPath $payload -Recurse -File -Force");
+        sb.AppendLine("            # Phase 1: Snapshot every existing file that will be replaced into immutable backupDir");
+        sb.AppendLine("            foreach ($f in $allPayloadFiles) {");
+        sb.AppendLine("                $rel = $f.FullName.Substring($payloadRoot.Length)");
+        sb.AppendLine("                $dest = Join-Path $target $rel");
+        sb.AppendLine("                if (Test-Path -LiteralPath $dest) {");
+        sb.AppendLine("                    $bak = Join-Path $backupDir $rel");
+        sb.AppendLine("                    $bakParent = Split-Path $bak -Parent");
+        sb.AppendLine("                    if (-not (Test-Path -LiteralPath $bakParent)) { New-Item -ItemType Directory -Force -Path $bakParent | Out-Null }");
+        sb.AppendLine("                    Copy-Item -LiteralPath $dest -Destination $bak -Force");
         sb.AppendLine("                }");
         sb.AppendLine("            }");
+        sb.AppendLine("            # Phase 2: Copy payload files tracking addedFiles vs replacedFiles individually");
+        sb.AppendLine("            foreach ($f in $allPayloadFiles) {");
+        sb.AppendLine("                $rel = $f.FullName.Substring($payloadRoot.Length)");
+        sb.AppendLine("                $dest = Join-Path $target $rel");
+        sb.AppendLine("                $destParent = Split-Path $dest -Parent");
+        sb.AppendLine("                if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Force -Path $destParent | Out-Null }");
+        sb.AppendLine("                $existed = Test-Path -LiteralPath $dest");
+        sb.AppendLine("                Copy-Item -LiteralPath $f.FullName -Destination $dest -Force");
+        sb.AppendLine("                if ($existed) { $replacedFiles.Add($rel) } else { $addedFiles.Add($rel) }");
+        sb.AppendLine("            }");
+        sb.AppendLine("            # Phase 3: Synchronize _install_manifest.txt ONLY after full copy verified");
+        sb.AppendLine("            $manifestPath = Join-Path $target '_install_manifest.txt'");
+        sb.AppendLine("            if (Test-Path -LiteralPath $manifestPath) {");
+        sb.AppendLine("                $existingLines = @(Get-Content -LiteralPath $manifestPath -Encoding UTF8 -ErrorAction SilentlyContinue)");
+        sb.AppendLine("                $merged = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)");
+        sb.AppendLine("                foreach ($ln in $existingLines) { if ($ln) { [void]$merged.Add($ln) } }");
+        sb.AppendLine("                foreach ($f in $allPayloadFiles) { [void]$merged.Add($f.FullName.Substring($payloadRoot.Length)) }");
+        sb.AppendLine("                Set-Content -LiteralPath $manifestPath -Value @($merged) -Encoding UTF8");
+        sb.AppendLine("            }");
         sb.AppendLine("            $copiedOk = $true; break");
+        sb.AppendLine("        } catch {");
+        sb.AppendLine("            Add-Content -Path $logPath -Value \"[Try $try] Update copy failed: $($_.Exception.Message)\" -ErrorAction SilentlyContinue");
+        sb.AppendLine("            # P2-09 Full Transactional Rollback: delete EVERY added file AND restore EVERY replaced file checking errors!");
+        sb.AppendLine("            $rollbackErrors = 0");
+        sb.AppendLine("            foreach ($rel in $addedFiles) {");
+        sb.AppendLine("                try {");
+        sb.AppendLine("                    $p = Join-Path $target $rel");
+        sb.AppendLine("                    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }");
+        sb.AppendLine("                } catch {");
+        sb.AppendLine("                    $rollbackErrors++");
+        sb.AppendLine("                    Add-Content -Path $logPath -Value \"[RollbackAddErr] ${rel}: $($_.Exception.Message)\" -ErrorAction SilentlyContinue");
+        sb.AppendLine("                }");
+        sb.AppendLine("            }");
+        sb.AppendLine("            foreach ($rel in $replacedFiles) {");
+        sb.AppendLine("                try {");
+        sb.AppendLine("                    $bak = Join-Path $backupDir $rel");
+        sb.AppendLine("                    $dst = Join-Path $target $rel");
+        sb.AppendLine("                    if (Test-Path -LiteralPath $bak) { Copy-Item -LiteralPath $bak -Destination $dst -Force }");
+        sb.AppendLine("                } catch {");
+        sb.AppendLine("                    $rollbackErrors++");
+        sb.AppendLine("                    Add-Content -Path $logPath -Value \"[RollbackRestoreErr] ${rel}: $($_.Exception.Message)\" -ErrorAction SilentlyContinue");
+        sb.AppendLine("                }");
+        sb.AppendLine("            }");
+        sb.AppendLine("            if ($rollbackErrors -gt 0) { break }");
+        sb.AppendLine("            Start-Sleep -Milliseconds 600");
         sb.AppendLine("        }");
-        sb.AppendLine("    } catch {");
-        sb.AppendLine("        Set-Content -Path $logPath -Value \"[Try $try] $($_.Exception.Message)\" -ErrorAction SilentlyContinue");
-        sb.AppendLine("        Start-Sleep -Milliseconds 600");
         sb.AppendLine("    }");
-        sb.AppendLine("}");
-        sb.AppendLine("if ($copiedOk) {");
-        sb.AppendLine("    Remove-Item -Path $cleanupStage -Recurse -Force -ErrorAction SilentlyContinue");
-        sb.AppendLine("    if ($cleanupZip -and (Test-Path $cleanupZip)) { Remove-Item -Path $cleanupZip -Force -ErrorAction SilentlyContinue }");
-        sb.AppendLine("    Remove-Item -Path $logPath -Force -ErrorAction SilentlyContinue");
+        sb.AppendLine("    if ($copiedOk) {");
+        sb.AppendLine("        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue");
+        sb.AppendLine("        Remove-Item -LiteralPath $cleanupStage -Recurse -Force -ErrorAction SilentlyContinue");
+        sb.AppendLine("        if ($cleanupZip -and (Test-Path -LiteralPath $cleanupZip)) { Remove-Item -LiteralPath $cleanupZip -Force -ErrorAction SilentlyContinue }");
+        sb.AppendLine("        Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue");
         if (!string.IsNullOrWhiteSpace(safeVer))
         {
-            sb.AppendLine("    $uninstKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RyzenTuner_Hypekagest'");
-            sb.AppendLine($"    if (Test-Path $uninstKey) {{ Set-ItemProperty -Path $uninstKey -Name 'DisplayVersion' -Value '{safeVer}' -ErrorAction SilentlyContinue }}");
+            sb.AppendLine("        $uninstKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RyzenTuner_Hypekagest'");
+            sb.AppendLine($"        if (Test-Path $uninstKey) {{ Set-ItemProperty -Path $uninstKey -Name 'DisplayVersion' -Value '{safeVer}' -ErrorAction SilentlyContinue }}");
         }
+        sb.AppendLine($"        $exePath = Join-Path $target '{safeExe}'");
+        sb.AppendLine("        if (Test-Path -LiteralPath $exePath) { Start-Process -FilePath $exePath -WorkingDirectory $target }");
+        sb.AppendLine("    } else {");
+        sb.AppendLine("        # P2-09: KEEP $backupDir and $logPath INTACT on failed update/rollback so user & support can recover!");
+        sb.AppendLine("        Add-Content -Path $logPath -Value \"[ABORT] Update failed (rollbackErrors=$rollbackErrors). Backup preserved at: $backupDir\" -ErrorAction SilentlyContinue");
+        sb.AppendLine("    }");
+        sb.AppendLine("} finally {");
+        sb.AppendLine("    if ($lockStream) { $lockStream.Dispose() }");
         sb.AppendLine("}");
-        sb.AppendLine($"$exePath = Join-Path $target '{safeExe}'");
-        sb.AppendLine("if (Test-Path $exePath) { Start-Process -FilePath $exePath -WorkingDirectory $target }");
         return sb.ToString();
     }
 
@@ -364,7 +556,8 @@ public sealed class AutoUpdateService
         UpdateCheckResult update,
         IProgress<double>? progress = null,
         Action<string>? onStatus = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? childSmuHostPid = null)
     {
         if (!update.IsUpdateAvailable || !SecurityHelper.IsTrustedRyzenTunerReleaseUrl(update.DownloadUrl, RepoOwner, RepoName))
         {
@@ -381,13 +574,38 @@ public sealed class AutoUpdateService
             return (false, "Aggiornamento bloccato per sicurezza: firma crittografica offline checksums.txt.sig mancante nella release.");
         }
 
-        // Stage inside an Admin-only ACL directory (%ProgramData%\RyzenTuner\Updates) to eliminate TOCTOU tampering!
-        string updatesRoot = SecurityHelper.EnsureAdminOnlyStagingDirectory("Updates");
+        // Stage inside an Admin-only ACL directory (%ProgramData%\RyzenTuner\Updates) with unique GUID nonce!
+        string updatesRoot;
+        try
+        {
+            updatesRoot = SecurityHelper.EnsureAdminOnlyStagingDirectory("Updates", requireAdminProtection: true);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Aggiornamento bloccato: la cartella di staging protetta richiede privilegi Amministratore ({ex.Message}).");
+        }
+
+        // P2-09: Async-safe cross-process exclusive FileStream lock (NO thread-affine Mutex across await ConfigureAwait(false)!)
+        FileStream? updateLockStream = null;
+        try
+        {
+            string lockPath = Path.Combine(updatesRoot, "_autoupdate.lock");
+            updateLockStream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        }
+        catch (IOException)
+        {
+            return (false, "Un altro aggiornamento RyzenTuner è già in corso.");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return (false, "Impossibile acquisire il lock di aggiornamento nella cartella di staging.");
+        }
 
         string safeTag = string.Concat(update.TagName.Where(c => char.IsLetterOrDigit(c) || c == '.' || c == '-' || c == '_'));
         if (string.IsNullOrWhiteSpace(safeTag)) safeTag = "latest";
-        string zipPath = Path.Combine(updatesRoot, $"RyzenTuner-{safeTag}.zip");
-        string stageDir = Path.Combine(updatesRoot, $"staging_{safeTag}");
+        string nonce = Guid.NewGuid().ToString("N")[..12];
+        string zipPath = Path.Combine(updatesRoot, $"RyzenTuner-{safeTag}-{nonce}.zip");
+        string stageDir = Path.Combine(updatesRoot, $"staging_{safeTag}_{nonce}");
 
         try
         {
@@ -416,13 +634,8 @@ public sealed class AutoUpdateService
                 }
             }
 
-            onStatus?.Invoke("Verifica integrità pacchetto ZIP & firma SHA-256...");
-            if (!ValidateUpdateArchive(zipPath))
-            {
-                return (false, "Pacchetto aggiornamento non valido o danneggiato (manca RyzenTuner.exe/dll).");
-            }
-
-            // Mandatory offline ECDSA P-256 signature + SHA-256 verification (fail-closed: protects even against GitHub account compromise!)
+            onStatus?.Invoke("Verifica firma crittografica ECDSA P-256, anti-downgrade & SHA-256...");
+            // STRICT ORDER: verify offline ECDSA P-256 signature + signed version binding + SHA-256 BEFORE opening the ZIP!
             using (var sumClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) })
             {
                 sumClient.DefaultRequestHeaders.UserAgent.ParseAdd($"RyzenTuner-AutoUpdater/{GetCurrentAppVersion()}");
@@ -435,11 +648,24 @@ public sealed class AutoUpdateService
                 }
 
                 string manifest = Encoding.UTF8.GetString(manifestBytes);
+                if (!VerifyManifestVersionBinding(manifest, update.TagName, GetCurrentAppVersion(), out _, out string verErr))
+                {
+                    try { File.Delete(zipPath); } catch { }
+                    return (false, $"Aggiornamento bloccato (anti-downgrade): {verErr}");
+                }
+
                 if (!VerifySha256AgainstManifest(zipPath, update.AssetFileName, manifest, out string got, out string? exp))
                 {
                     try { File.Delete(zipPath); } catch { }
                     return (false, $"Verifica SHA-256 fallita! Atteso: {exp ?? "non trovato"} • Calcolato: {got}. Aggiornamento annullato per sicurezza.");
                 }
+            }
+
+            onStatus?.Invoke("Verifica struttura archivio ZIP verificato...");
+            if (!ValidateUpdateArchive(zipPath))
+            {
+                try { File.Delete(zipPath); } catch { }
+                return (false, "Pacchetto aggiornamento non valido o danneggiato (manca RyzenTuner.exe/dll).");
             }
 
             onStatus?.Invoke("Estrazione sicura file aggiornamento...");
@@ -478,7 +704,8 @@ public sealed class AutoUpdateService
             }
 
             string targetDir = AppContext.BaseDirectory;
-            string psScript = BuildApplyUpdateScript(Environment.ProcessId, payloadDir, targetDir, "RyzenTuner.exe", update.LatestVersion, stageDir, zipPath);
+            string applyLockPath = Path.Combine(updatesRoot, "_autoupdate_apply.lock");
+            string psScript = BuildApplyUpdateScript(Environment.ProcessId, payloadDir, targetDir, "RyzenTuner.exe", update.LatestVersion, stageDir, zipPath, childSmuHostPid: childSmuHostPid, lockFilePath: applyLockPath);
             string encodedPs = Convert.ToBase64String(Encoding.Unicode.GetBytes(psScript));
 
             onStatus?.Invoke($"Avvio installazione automatica v{update.LatestVersion} e riavvio...");
@@ -499,6 +726,10 @@ public sealed class AutoUpdateService
         catch (Exception ex)
         {
             return (false, $"Errore durante l'aggiornamento automatico: {ex.Message}");
+        }
+        finally
+        {
+            try { updateLockStream?.Dispose(); } catch { }
         }
     }
 }

@@ -21,6 +21,86 @@ public static class DramPresetLibrary
     public const double HardSafeDailyAm5VsocV = 1.25;
     public const double HardSafeDailyAm5X3dVsocV = 1.20;
 
+    /// <summary>
+    /// P2-06: Single authoritative DRAM validation &amp; clamping rules shared across Editor, Catalog, Guide and ML!
+    /// Consistently enforces Samsung C-Die (<= 1.35V), DDR4/DDR5 (<= 1.40V), AM4 VSoC (<= 1.15V), AM5 X3D VSoC (<= 1.20V)
+    /// and AM5 non-X3D VSoC (<= 1.25V) plus physical timing invariants.
+    /// </summary>
+    public static DramOcPreset NormalizeAndClampPreset(DramOcPreset p, CpuTopologyInfo? topology = null)
+    {
+        bool isDdr5 = p.IsDdr5;
+        bool isX3d = topology?.SafetyEnvelope.IsX3D == true;
+        double maxVdimm = isDdr5
+            ? HardSafeDailyDdr5VdimmV
+            : (p.DieType == DramDieType.Ddr4SamsungCDie ? HardSafeDailyDdr4CDieVdimmV : HardSafeDailyDdr4VdimmV);
+        double maxVsoc = isDdr5
+            ? (isX3d ? HardSafeDailyAm5X3dVsocV : HardSafeDailyAm5VsocV)
+            : HardSafeDailyAm4VsocV;
+
+        double safeVdimm = Math.Round(Math.Clamp(p.VdimmVolts, 1.10, maxVdimm), 2);
+        double safeVddq = Math.Round(Math.Clamp(p.VddqVolts > 0 ? p.VddqVolts : safeVdimm, 1.10, maxVdimm), 2);
+        double safeVsoc = Math.Round(Math.Clamp(p.VsocVolts, 0.90, maxVsoc), 2);
+        double safeVddio = isDdr5 ? Math.Round(Math.Clamp(p.VddioVolts > 0 ? p.VddioVolts : safeVdimm, 1.10, maxVdimm), 2) : 0.0;
+
+        int safeTcl = Math.Clamp(p.Tcl, 10, 60);
+        int safeRcdRd = Math.Clamp(p.Trcdrd, 10, 60);
+        int safeRcdWr = Math.Clamp(p.Trcdwr > 0 ? p.Trcdwr : safeRcdRd, 10, 60);
+        int safeRp = Math.Clamp(p.Trp, 10, 60);
+        int safeRas = Math.Clamp(Math.Max(p.Tras, safeTcl + safeRcdRd), 20, 120);
+        int safeRc = Math.Clamp(Math.Max(p.Trc, safeRas + safeRp), 30, 180);
+        int safeRrds = Math.Clamp(p.Trrds > 0 ? p.Trrds : 4, 4, 16);
+        int safeRrdl = Math.Clamp(p.Trrdl >= safeRrds ? p.Trrdl : safeRrds, 4, 24);
+        int safeFaw = Math.Clamp(Math.Max(p.Tfaw, safeRrds * 4), 16, 64);
+
+        return new DramOcPreset
+        {
+            Id = p.Id,
+            Name = p.Name,
+            SourceBadge = p.SourceBadge,
+            IsDdr5 = isDdr5,
+            DieType = p.DieType,
+            TierLabel = p.TierLabel,
+            TargetSpeedMtps = Math.Clamp(p.TargetSpeedMtps, isDdr5 ? 4800 : 2133, isDdr5 ? 6800 : 4200),
+            TargetFclkMHz = Math.Clamp(p.TargetFclkMHz, 1000, isDdr5 ? 2200 : 2000),
+            ForceUclk1To1 = p.ForceUclk1To1,
+            GearDownMode = p.GearDownMode,
+            CommandRate = p.CommandRate,
+            Tcl = safeTcl,
+            Trcdrd = safeRcdRd,
+            Trcdwr = safeRcdWr,
+            Trp = safeRp,
+            Tras = safeRas,
+            Trc = safeRc,
+            Trfc = Math.Clamp(p.Trfc, 160, 1200),
+            Trefi = Math.Clamp(p.Trefi, 0, 65535),
+            Trrds = safeRrds,
+            Trrdl = safeRrdl,
+            Tfaw = safeFaw,
+            Twtrs = p.Twtrs,
+            Twtrl = p.Twtrl,
+            Twr = p.Twr,
+            Trtp = p.Trtp,
+            TrdrdScl = p.TrdrdScl,
+            TwrwrScl = p.TwrwrScl,
+            Tcke = p.Tcke,
+            TrdrdSd = p.TrdrdSd,
+            TrdrdDd = p.TrdrdDd,
+            TwrwrSd = p.TwrwrSd,
+            TwrwrDd = p.TwrwrDd,
+            BankGroupSwapEnabled = p.BankGroupSwapEnabled,
+            BankGroupSwapAltEnabled = p.BankGroupSwapAltEnabled,
+            PowerDownModeEnabled = p.PowerDownModeEnabled,
+            ProcOdtOhms = p.ProcOdtOhms,
+            KeepRiskySubtimingsAuto = p.KeepRiskySubtimingsAuto,
+            KeepAuxVoltagesAuto = p.KeepAuxVoltagesAuto,
+            VdimmVolts = safeVdimm,
+            VddqVolts = safeVddq,
+            VsocVolts = safeVsoc,
+            VddioVolts = safeVddio,
+            Notes = p.Notes
+        };
+    }
+
     public static List<DramOcPreset> GetPresetsForPlatform(bool isDdr5)
     {
         return isDdr5 ? GetDdr5Presets() : GetDdr4Presets();
@@ -34,278 +114,73 @@ public static class DramPresetLibrary
         return all;
     }
 
-    public static List<DramOcPreset> GetDdr4Presets() => new()
+    /// <summary>
+    /// Returns softcoded DDR4 presets loaded from Config\dram_presets_catalog.json (already strictly clamped
+    /// to <= 1.40V daily / <= 1.35V C-Die / <= 1.15V AM4 VSoC), with a minimal safe fallback if JSON is absent.
+    /// </summary>
+    public static List<DramOcPreset> GetDdr4Presets()
     {
-        new()
-        {
-            Id = "ddr4_xmp_3600_safe",
-            Name = "DDR4 XMP/DOCP 3600 — Ottimizzazione Sub-Timing Sicura",
-            SourceBadge = "XMP/DOCP + Safe Sub",
-            IsDdr5 = false,
-            DieType = DramDieType.Ddr4UniversalSafe,
-            TierLabel = "Sicuro Daily (Tutti i kit)",
-            TargetSpeedMtps = 3600,
-            TargetFclkMHz = 1800,
-            ForceUclk1To1 = true,
-            Tcl = 18, Trcdrd = 22, Trcdwr = 22, Trp = 22, Tras = 42, Trc = 64,
-            Trfc = 576, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 20,
-            Twtrs = 4, Twtrl = 12, Twr = 16, Trtp = 10, TrdrdScl = 5, TwrwrScl = 5,
-            Tcke = 0, TrdrdSd = 5, TrdrdDd = 5, TwrwrSd = 7, TwrwrDd = 7,
-            ProcOdtOhms = "Auto", KeepRiskySubtimingsAuto = true, KeepAuxVoltagesAuto = true,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.10, VddioVolts = 0,
-            Notes = "Punto di partenza sicuro 24/7 a tensione XMP stock (1.35V — lascia PMIC VDD, ProcODT, Trfc2/4, SD/DD e VDDP/VDDG su Auto per garantire il POST anche su kit 32 GB Dual-Rank/4 banchi)."
-        },
-        new()
-        {
-            Id = "ddr4_bdie_3600_cl14",
-            Name = "DDR4 Samsung B-Die 3600 CL14 — Daily Fresco (1.40V)",
-            SourceBadge = "Community B-Die",
-            IsDdr5 = false,
-            DieType = DramDieType.Ddr4SamsungBDie,
-            TierLabel = "Daily Performance",
-            TargetSpeedMtps = 3600,
-            TargetFclkMHz = 1800,
-            ForceUclk1To1 = true,
-            Tcl = 14, Trcdrd = 15, Trcdwr = 14, Trp = 14, Tras = 30, Trc = 44,
-            Trfc = 280, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
-            Twtrs = 4, Twtrl = 10, Twr = 12, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.10, VddioVolts = 0,
-            Notes = "Specifico per Samsung 8Gb B-Die: calibrato a soli 1.40V (nessuna ventola RAM dedicata richiesta, resta sotto i 45–48°C anche in estate) con tRFC 280 e latenza < 56 ns."
-        },
-        new()
-        {
-            Id = "ddr4_gaming_3600_lowlat",
-            Name = "DDR4 Gaming Ultra-Low Latency 3600 CL16 (1.38V — BGS Alt / PDM Off)",
-            SourceBadge = "Gaming Pro (1% Low)",
-            IsDdr5 = false,
-            DieType = DramDieType.Ddr4UniversalSafe,
-            TierLabel = "Gaming Ottimizzato",
-            TargetSpeedMtps = 3600,
-            TargetFclkMHz = 1800,
-            ForceUclk1To1 = true,
-            Tcl = 16, Trcdrd = 18, Trcdwr = 18, Trp = 18, Tras = 36, Trc = 54,
-            Trfc = 490, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 16,
-            Twtrs = 4, Twtrl = 12, Twr = 14, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
-            Tcke = 0, TrdrdSd = 5, TrdrdDd = 5, TwrwrSd = 7, TwrwrDd = 7,
-            BankGroupSwapEnabled = false, BankGroupSwapAltEnabled = true, PowerDownModeEnabled = false, ProcOdtOhms = "Auto",
-            KeepRiskySubtimingsAuto = true, KeepAuxVoltagesAuto = false,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.10, VddioVolts = 0,
-            Notes = "Ottimizzato per massima fluidità nei giochi competitivi a soli 1.38V (zero degrado, zero ventola RAM): tFAW 16, SCL 4/4, tCKE 1, BGS OFF + BGS Alt ON e PDM OFF (+5–9% 1% Low FPS)."
-        },
-        new()
-        {
-            Id = "ddr4_bdie_3800_cl14",
-            Name = "DDR4 Samsung B-Die 3800 CL16/15 — Max FCLK 1900 (1.40V Max Daily)",
-            SourceBadge = "Enthusiast B-Die",
-            IsDdr5 = false,
-            DieType = DramDieType.Ddr4SamsungBDie,
-            TierLabel = "Enthusiast Sicuro",
-            TargetSpeedMtps = 3800,
-            TargetFclkMHz = 1900,
-            ForceUclk1To1 = true,
-            Tcl = 16, Trcdrd = 16, Trcdwr = 15, Trp = 15, Tras = 30, Trc = 46,
-            Trfc = 304, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
-            Twtrs = 4, Twtrl = 10, Twr = 12, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
-            Tcke = 1, TrdrdSd = 4, TrdrdDd = 4, TwrwrSd = 6, TwrwrDd = 6,
-            BankGroupSwapEnabled = false, BankGroupSwapAltEnabled = true, PowerDownModeEnabled = false, ProcOdtOhms = "Auto",
-            KeepRiskySubtimingsAuto = false, KeepAuxVoltagesAuto = false,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.13, VddioVolts = 0,
-            Notes = "FCLK 1900 MHz 1:1 su Zen 3 restando rigorosamente entro 1.40V daily (zero degrado, RAM sempre <48°C senza ventola dedicata). Verifica 0 WHEA-19 Bus/Interconnect."
-        },
-        new()
-        {
-            Id = "ddr4_cdie_3600_safe",
-            Name = "DDR4 Samsung C-Die 3600 CL18 — Protezione Anti-Degrado (1.35V MAX)",
-            SourceBadge = "Safe Samsung C-Die",
-            IsDdr5 = false,
-            DieType = DramDieType.Ddr4SamsungCDie,
-            TierLabel = "Protetto C-Die",
-            TargetSpeedMtps = 3600,
-            TargetFclkMHz = 1800,
-            ForceUclk1To1 = true,
-            Tcl = 18, Trcdrd = 20, Trcdwr = 20, Trp = 20, Tras = 38, Trc = 58,
-            Trfc = 580, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 20,
-            Twtrs = 4, Twtrl = 12, Twr = 16, Trtp = 10, TrdrdScl = 5, TwrwrScl = 5,
-            Tcke = 0, TrdrdSd = 5, TrdrdDd = 5, TwrwrSd = 7, TwrwrDd = 7,
-            BankGroupSwapEnabled = false, BankGroupSwapAltEnabled = true, PowerDownModeEnabled = false, ProcOdtOhms = "Auto",
-            KeepRiskySubtimingsAuto = true, KeepAuxVoltagesAuto = true,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.08, VddioVolts = 0,
-            Notes = "ATTENZIONE Samsung C-Die: NON superare MAI 1.35V (rischio degrado fisico e voltage rollover). Questo profilo stringe i sub-timing gaming restando a 1.35V sicuri."
-        },
-        new()
-        {
-            Id = "ddr4_cjr_3600_cl16",
-            Name = "DDR4 SK Hynix CJR 3600 CL16 — Bilanciato (1.38V)",
-            SourceBadge = "Community Hynix CJR",
-            IsDdr5 = false,
-            DieType = DramDieType.Ddr4HynixCjr,
-            TierLabel = "Daily Sicuro",
-            TargetSpeedMtps = 3600,
-            TargetFclkMHz = 1800,
-            ForceUclk1To1 = true,
-            Tcl = 16, Trcdrd = 18, Trcdwr = 18, Trp = 18, Tras = 36, Trc = 54,
-            Trfc = 490, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 16,
-            Twtrs = 4, Twtrl = 12, Twr = 14, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.10, VddioVolts = 0,
-            Notes = "Tarato per chip SK Hynix CJR: resta a 1.38V (CJR non ama tensioni > 1.42V in uso continuo) garantendo longevità massima e tRFC ~272 ns."
-        },
-        new()
-        {
-            Id = "ddr4_djr_3800_cl16",
-            Name = "DDR4 SK Hynix DJR 3800 CL16 — Alta Frequenza (1.40V)",
-            SourceBadge = "Community Hynix DJR",
-            IsDdr5 = false,
-            DieType = DramDieType.Ddr4HynixDjr,
-            TierLabel = "Daily Performance",
-            TargetSpeedMtps = 3800,
-            TargetFclkMHz = 1900,
-            ForceUclk1To1 = true,
-            Tcl = 16, Trcdrd = 20, Trcdwr = 20, Trp = 20, Tras = 38, Trc = 58,
-            Trfc = 550, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 24,
-            Twtrs = 4, Twtrl = 12, Twr = 16, Trtp = 10, TrdrdScl = 4, TwrwrScl = 4,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.14, VddioVolts = 0,
-            Notes = "Specifico per SK Hynix DJR: 3800 MHz 1:1 a soli 1.40V daily con tRCD rilassato (20) e sub-timing veloci."
-        },
-        new()
-        {
-            Id = "ddr4_revE_3800_cl16",
-            Name = "DDR4 Micron Rev.E / Rev.B 3800 CL16 (Ballistix • 1.40V)",
-            SourceBadge = "Community Micron Rev.E",
-            IsDdr5 = false,
-            DieType = DramDieType.Ddr4MicronRevE,
-            TierLabel = "Daily Performance",
-            TargetSpeedMtps = 3800,
-            TargetFclkMHz = 1900,
-            ForceUclk1To1 = true,
-            Tcl = 16, Trcdrd = 19, Trcdwr = 16, Trp = 16, Tras = 36, Trc = 56,
-            Trfc = 570, Trefi = 0, Trrds = 4, Trrdl = 4, Tfaw = 16,
-            Twtrs = 4, Twtrl = 12, Twr = 14, Trtp = 8, TrdrdScl = 4, TwrwrScl = 4,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.40, VddqVolts = 1.40, VsocVolts = 1.13, VddioVolts = 0,
-            Notes = "Ottimizzato per Crucial Ballistix Micron E-Die/B-Die a 1.40V freschi: rispetta il tRFC tipico di Micron (300 ns) stringendo tRP/tFAW/tRRDL al massimo."
-        }
-    };
+        var loaded = ConfigCatalogService.DramPresets.Ddr4Presets;
+        if (loaded.Count > 0) return new List<DramOcPreset>(loaded);
 
-    public static List<DramOcPreset> GetDdr5Presets() => new()
+        return new List<DramOcPreset>
+        {
+            new()
+            {
+                Id = "ddr4_xmp_3600_safe",
+                Name = "DDR4 XMP/DOCP 3600 — Ottimizzazione Sub-Timing Sicura",
+                SourceBadge = "XMP/DOCP + Safe Sub",
+                IsDdr5 = false,
+                DieType = DramDieType.Ddr4UniversalSafe,
+                TierLabel = "Sicuro Daily (Tutti i kit)",
+                TargetSpeedMtps = 3600,
+                TargetFclkMHz = 1800,
+                ForceUclk1To1 = true,
+                Tcl = 18, Trcdrd = 22, Trcdwr = 22, Trp = 22, Tras = 42, Trc = 64,
+                Trfc = 576, Trefi = 0, Trrds = 4, Trrdl = 6, Tfaw = 20,
+                Twtrs = 4, Twtrl = 12, Twr = 16, Trtp = 10, TrdrdScl = 5, TwrwrScl = 5,
+                Tcke = 0, TrdrdSd = 5, TrdrdDd = 5, TwrwrSd = 7, TwrwrDd = 7,
+                ProcOdtOhms = "Auto", KeepRiskySubtimingsAuto = true, KeepAuxVoltagesAuto = true,
+                GearDownMode = true, CommandRate = "1T (GDM)",
+                VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.10, VddioVolts = 0,
+                Notes = "Fallback sicuro XMP 1.35V (Config\\dram_presets_catalog.json non trovato)."
+            }
+        };
+    }
+
+    /// <summary>
+    /// Returns softcoded DDR5 presets loaded from Config\dram_presets_catalog.json (already strictly clamped
+    /// to <= 1.40V daily / <= 1.25V AM5 VSoC), with a minimal safe fallback if JSON is absent.
+    /// </summary>
+    public static List<DramOcPreset> GetDdr5Presets()
     {
-        new()
-        {
-            Id = "ddr5_expo_6000_cl30",
-            Name = "DDR5 AMD EXPO 6000 CL30 — Baseline 1:1 Sicura (1.35V)",
-            SourceBadge = "AMD EXPO Official",
-            IsDdr5 = true,
-            DieType = DramDieType.Ddr5HynixMDie,
-            TierLabel = "Sicuro (EXPO)",
-            TargetSpeedMtps = 6000,
-            TargetFclkMHz = 2000,
-            ForceUclk1To1 = true,
-            Tcl = 30, Trcdrd = 38, Trcdwr = 38, Trp = 38, Tras = 76, Trc = 114,
-            Trfc = 560, Trefi = 32768, Trrds = 6, Trrdl = 8, Tfaw = 32,
-            Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 6, TwrwrScl = 6,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.20, VddioVolts = 1.35,
-            Notes = "Sweet-spot ufficiale AMD AM5 (Ryzen 7000/9000): forza UCLK=MEMCLK 1:1 con soli 1.35V VDD e 1.20V VSoC (PMIC sempre fresco)."
-        },
-        new()
-        {
-            Id = "ddr5_buildzoid_adie_6000",
-            Name = "DDR5 Buildzoid Easy — SK Hynix A-Die 6000 CL30 (1.38V)",
-            SourceBadge = "Buildzoid Easy Spec",
-            IsDdr5 = true,
-            DieType = DramDieType.Ddr5HynixADie,
-            TierLabel = "Gaming Consigliato",
-            TargetSpeedMtps = 6000,
-            TargetFclkMHz = 2133,
-            ForceUclk1To1 = true,
-            Tcl = 30, Trcdrd = 36, Trcdwr = 36, Trp = 30, Tras = 40, Trc = 72,
-            Trfc = 416, Trefi = 50000, Trrds = 4, Trrdl = 8, Tfaw = 20,
-            Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 4, TwrwrScl = 4,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.24, VddioVolts = 1.35,
-            Notes = "Preset Buildzoid 'Easy Timings' per Hynix A-Die calibrato a 1.38V sicuri senza ventola RAM dedicata (tRFC 416 + tREFI 50000 + FCLK 2133 MHz)."
-        },
-        new()
-        {
-            Id = "ddr5_buildzoid_mdie_6000",
-            Name = "DDR5 Buildzoid Easy — SK Hynix M-Die 6000 CL30 (1.38V)",
-            SourceBadge = "Buildzoid Easy Spec",
-            IsDdr5 = true,
-            DieType = DramDieType.Ddr5HynixMDie,
-            TierLabel = "Daily Sicuro",
-            TargetSpeedMtps = 6000,
-            TargetFclkMHz = 2067,
-            ForceUclk1To1 = true,
-            Tcl = 30, Trcdrd = 36, Trcdwr = 36, Trp = 32, Tras = 40, Trc = 72,
-            Trfc = 496, Trefi = 50000, Trrds = 4, Trrdl = 8, Tfaw = 24,
-            Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 5, TwrwrScl = 5,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.38, VddqVolts = 1.38, VsocVolts = 1.24, VddioVolts = 1.35,
-            Notes = "Preset Buildzoid per Hynix 16Gb/24Gb M-Die a 1.38V: tRFC 496 sicuro a caldo e PMIC < 55°C in case con airflow standard."
-        },
-        new()
-        {
-            Id = "ddr5_adie_6200_cl28",
-            Name = "DDR5 SK Hynix A-Die 6200 CL28 — Competitive (1.40V Max)",
-            SourceBadge = "Enthusiast AM5",
-            IsDdr5 = true,
-            DieType = DramDieType.Ddr5HynixADie,
-            TierLabel = "Enthusiast Sicuro",
-            TargetSpeedMtps = 6200,
-            TargetFclkMHz = 2167,
-            ForceUclk1To1 = true,
-            Tcl = 28, Trcdrd = 36, Trcdwr = 36, Trp = 30, Tras = 36, Trc = 68,
-            Trfc = 396, Trefi = 50000, Trrds = 4, Trrdl = 6, Tfaw = 20,
-            Twtrs = 4, Twtrl = 14, Twr = 48, Trtp = 12, TrdrdScl = 4, TwrwrScl = 4,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.40, VddqVolts = 1.38, VsocVolts = 1.25, VddioVolts = 1.35,
-            Notes = "6200 MT/s in 1:1 (UCLK 3100 MHz) al tetto daily sicuro senza ventola di 1.40V VDD / 1.25V VSoC (tREFI 50000 per evitare errori termici estivi)."
-        },
-        new()
-        {
-            Id = "ddr5_samsung_6000_cl30",
-            Name = "DDR5 Samsung B-Die 6000 CL30 — Daily Stabile (1.36V)",
-            SourceBadge = "Community Samsung DDR5",
-            IsDdr5 = true,
-            DieType = DramDieType.Ddr5SamsungBDie,
-            TierLabel = "Daily Sicuro",
-            TargetSpeedMtps = 6000,
-            TargetFclkMHz = 2000,
-            ForceUclk1To1 = true,
-            Tcl = 30, Trcdrd = 36, Trcdwr = 36, Trp = 36, Tras = 76, Trc = 112,
-            Trfc = 560, Trefi = 32768, Trrds = 6, Trrdl = 8, Tfaw = 28,
-            Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 6, TwrwrScl = 6,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.36, VddqVolts = 1.36, VsocVolts = 1.20, VddioVolts = 1.35,
-            Notes = "Tarato per chip Samsung DDR5 a 1.36V freschi: tRFC e tREFI conservativi per stabilità totale 24/7."
-        },
-        new()
-        {
-            Id = "ddr5_micron_5600_safe",
-            Name = "DDR5 Micron 5600 CL36 — Safe Tuning (1.35V)",
-            SourceBadge = "Community Micron DDR5",
-            IsDdr5 = true,
-            DieType = DramDieType.Ddr5MicronSafe,
-            TierLabel = "Sicuro",
-            TargetSpeedMtps = 5600,
-            TargetFclkMHz = 2000,
-            ForceUclk1To1 = true,
-            Tcl = 36, Trcdrd = 38, Trcdwr = 38, Trp = 38, Tras = 76, Trc = 114,
-            Trfc = 640, Trefi = 32768, Trrds = 6, Trrdl = 10, Tfaw = 32,
-            Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 6, TwrwrScl = 6,
-            GearDownMode = true, CommandRate = "1T (GDM)",
-            VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.20, VddioVolts = 1.30,
-            Notes = "Specifico per moduli Crucial/Micron DDR5 a 1.35V: massima sicurezza termica e zero stress PMIC."
-        }
-    };
+        var loaded = ConfigCatalogService.DramPresets.Ddr5Presets;
+        if (loaded.Count > 0) return new List<DramOcPreset>(loaded);
 
-    private static readonly int[] StandardSpeedMtps =
+        return new List<DramOcPreset>
+        {
+            new()
+            {
+                Id = "ddr5_expo_6000_cl30",
+                Name = "DDR5 AMD EXPO 6000 CL30 — Baseline 1:1 Sicura (1.35V)",
+                SourceBadge = "AMD EXPO Official",
+                IsDdr5 = true,
+                DieType = DramDieType.Ddr5HynixMDie,
+                TierLabel = "Sicuro (EXPO)",
+                TargetSpeedMtps = 6000,
+                TargetFclkMHz = 2000,
+                ForceUclk1To1 = true,
+                Tcl = 30, Trcdrd = 38, Trcdwr = 38, Trp = 38, Tras = 76, Trc = 114,
+                Trfc = 560, Trefi = 32768, Trrds = 6, Trrdl = 8, Tfaw = 32,
+                Twtrs = 4, Twtrl = 16, Twr = 48, Trtp = 12, TrdrdScl = 6, TwrwrScl = 6,
+                GearDownMode = true, CommandRate = "1T (GDM)",
+                VdimmVolts = 1.35, VddqVolts = 1.35, VsocVolts = 1.20, VddioVolts = 1.35,
+                Notes = "Fallback sicuro EXPO 1.35V (Config\\dram_presets_catalog.json non trovato)."
+            }
+        };
+    }
+
+    private static readonly int[] FallbackStandardSpeedMtps =
     {
         2133, 2400, 2666, 2933, 3000, 3200, 3333, 3400, 3466, 3600, 3733, 3800, 4000,
         4800, 5200, 5600, 6000, 6200, 6400
@@ -314,7 +189,9 @@ public static class DramPresetLibrary
     private static int SnapStandardSpeedMtps(double effectiveMtps)
     {
         int rounded = (int)Math.Round(effectiveMtps);
-        foreach (int std in StandardSpeedMtps)
+        var speeds = ConfigCatalogService.DramPresets.StandardSpeedMtps;
+        IEnumerable<int> table = speeds.Count > 0 ? speeds : FallbackStandardSpeedMtps;
+        foreach (int std in table)
         {
             if (Math.Abs(rounded - std) <= 25) return std;
         }
@@ -544,7 +421,7 @@ public static class DramPresetLibrary
 
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.45 by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
+        sb.AppendLine($"  RYZENTUNER v{AutoUpdateService.GetCurrentAppVersion()} by Hypekagest © 2026 — SCHEDA BIOS DRAM OC & TIMING");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU Rilevata : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
         if (detectedStick != null && detectedStick.IsDetected)
@@ -753,7 +630,7 @@ public static class DramPresetLibrary
         var entries = BuildRyzenMasterEntries(p, topology, live);
         var sb = new StringBuilder();
         sb.AppendLine("========================================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.45 — SCHEDA 1:1 PER AMD RYZEN MASTER (RAM -> Advanced)");
+        sb.AppendLine($"  RYZENTUNER v{AutoUpdateService.GetCurrentAppVersion()} — SCHEDA 1:1 PER AMD RYZEN MASTER (RAM -> Advanced)");
         sb.AppendLine("========================================================================");
         sb.AppendLine($"CPU    : {topology.ProcessorName} ({topology.SafetyEnvelope.Codename})");
         if (detectedStick != null && detectedStick.IsDetected)

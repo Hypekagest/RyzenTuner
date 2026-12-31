@@ -12,7 +12,9 @@ public sealed class DramMlState
     public double WeightTrfcTightness { get; set; } = -0.28;
     public double Bias { get; set; } = 1.85;
     public int LocalTrainingSamples { get; set; }
-    public int FleetSamples { get; set; } = 640; // Seeded community baseline (Buildzoid + Ryzen DRAM fleet)
+    // P2-01: Separate synthetic seed baseline from actual remote fleet downloads (starts at 0 offline!)
+    public int FleetSamples { get; set; }
+    public int SyntheticSeedSamples { get; set; } = 640;
     public double LastMeasuredLatencyNs { get; set; }
     public double LastMeasuredBandwidthGBs { get; set; }
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
@@ -117,8 +119,8 @@ public sealed class DramMlEngine
         // STRICT IDEMPOTENCY GUARANTEE: an already AI-calibrated preset is NEVER re-incremented (+1) again!
         if (IsAiCalibratedPreset(candidate))
         {
-            double latGainSame = Math.Round(Math.Max(0, currentLat - EstimateLatencyNs(candidate)), 1);
-            double fpsSame = Math.Round(Math.Clamp(latGainSame * 0.72, 0.5, 14.0), 1);
+            double latGainSame = Math.Round(currentLat - EstimateLatencyNs(candidate), 1);
+            double fpsSame = Math.Round(Math.Clamp(latGainSame * 0.72, -14.0, 14.0), 1);
             return new DramMlPrediction
             {
                 RecommendedPreset = candidate,
@@ -127,7 +129,7 @@ public sealed class DramMlEngine
                 EstimatedGamingLowFpsGainPercent = fpsSame,
                 LocalSamples = State.LocalTrainingSamples,
                 FleetSamples = State.FleetSamples,
-                Rationale = $"✓ Profilo già alla predizione ottimale DRAM AI ({baseStabPct:F0}% stabilità stimata • -{latGainSame:F1} ns / +{fpsSame:F1}% su 1% Low FPS)."
+                Rationale = $"✓ Profilo già alla predizione ottimale DRAM AI ({baseStabPct:F0}% stabilità stimata • {latGainSame:+0.0;-0.0;0.0} ns / {fpsSame:+0.0;-0.0;0.0}% su 1% Low FPS)."
             };
         }
 
@@ -136,8 +138,9 @@ public sealed class DramMlEngine
         // to find the SINGLE best point that achieves >= TargetStableProbabilityPct with minimum latency!
         DramOcPreset optimal = SolveOptimalPreset(candidate, out double optStabPct, out bool wasAdjusted);
         double optLat = EstimateLatencyNs(optimal);
-        double latGain = Math.Round(Math.Max(0, currentLat - optLat), 1);
-        double fpsLowGain = Math.Round(Math.Clamp(latGain * 0.72, 0.5, 14.0), 1);
+        // P1-24: Allow zero or negative latency/FPS estimates honestly (never force a positive +0.5% floor on regressions!)
+        double latGain = Math.Round(currentLat - optLat, 1);
+        double fpsLowGain = Math.Round(Math.Clamp(latGain * 0.72, -14.0, 14.0), 1);
 
         string rationale = wasAdjusted
             ? $"DRAM AI: confidenza base {baseStabPct:F0}% → calcolato punto ottimale unico a {optStabPct:F0}% stabilità (CL{optimal.Tcl}-{optimal.Trcdrd}-{optimal.Trp}-{optimal.Tras}, tRFC {optimal.Trfc}, {optimal.VdimmVolts:F2}V • -{latGain:F1} ns stimati)."
@@ -279,9 +282,17 @@ public sealed class DramMlEngine
 
     /// <summary>
     /// Online SGD weight update after every local DRAM stability test (passed or error detected).
+    /// P1-24: Rejects cancelled or 0-pass inconclusive results so they NEVER poison ML weights or sample counts!
     /// </summary>
     public void ObserveStabilityTest(DramOcPreset testedPreset, DramStabilityTestResult result)
     {
+        if (result == null) return;
+        bool isCancelledOrInconclusive =
+            (result.PassesCompleted <= 0 && result.BitErrorsDetected == 0) ||
+            result.Summary.Contains("annullato", StringComparison.OrdinalIgnoreCase) ||
+            result.Summary.Contains("Inconcludente", StringComparison.OrdinalIgnoreCase);
+        if (isCancelledOrInconclusive) return;
+
         double aggression = ComputeAggressionFeature(testedPreset);
         double voltMargin = ComputeVoltageMarginFeature(testedPreset);
         double trfcTight = ComputeTrfcTightnessFeature(testedPreset);

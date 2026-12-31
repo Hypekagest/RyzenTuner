@@ -90,6 +90,7 @@ public sealed class DramStabilityTestResult
     public double CopyBandwidthGBs { get; init; }
     public double MeasuredLatencyNs { get; init; }
     public double DurationSeconds { get; init; }
+    public int PassesCompleted { get; init; }
     public string Summary { get; init; } = string.Empty;
 }
 
@@ -205,11 +206,17 @@ public sealed class RadeonFanCurvePoint
 public sealed class RadeonDriverReadback
 {
     public bool IsAvailable { get; init; }
+    public bool HasGfxReadback { get; init; }
+    public bool HasVramReadback { get; init; }
+    public bool HasPowerReadback { get; init; }
+    public bool HasFanReadback { get; init; }
+    public int PciDeviceId { get; init; }
+    public string GpuUniqueId { get; init; } = string.Empty;
     public bool IsAtFactory { get; init; } = true;
-    public int MinCoreClockMHz { get; init; } = 500;
-    public int MaxCoreClockMHz { get; init; } = 2400;
-    public int CoreVoltageMv { get; init; } = 1150;
-    public int VramClockMHz { get; init; } = 2000;
+    public int MinCoreClockMHz { get; init; }
+    public int MaxCoreClockMHz { get; init; }
+    public int CoreVoltageMv { get; init; }
+    public int VramClockMHz { get; init; }
     public bool VramFastTiming { get; init; }
     public int PowerLimitPercent { get; init; }
     public bool ZeroRpmSupported { get; init; }
@@ -258,59 +265,6 @@ public sealed class RadeonTuningProfile
     public int[] FanTempsC { get; set; } = new[] { 35, 50, 65, 78, 88 };
     public int[] FanSpeedsPct { get; set; } = new[] { 28, 38, 52, 68, 82 };
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
-}
-
-public enum HudPosition
-{
-    TopLeft,
-    TopCenter,
-    TopRight,
-    BottomLeft,
-    BottomRight
-}
-
-public sealed class HudOverlaySettings
-{
-    public HudPosition Position { get; set; } = HudPosition.TopLeft;
-    public bool IsVerticalLayout { get; set; }
-    public int OpacityPercent { get; set; } = 86;
-    public int FontSize { get; set; } = 11;
-
-    // CPU metrics toggles
-    public bool ShowProfile { get; set; } = true;
-    public bool ShowCpuClock { get; set; } = true;
-    public bool ShowCpuLoad { get; set; } = true;
-    public bool ShowCpuTemp { get; set; } = true;
-    public bool ShowVdroop { get; set; } = true;
-    public bool ShowCpuPower { get; set; } = true;
-    public bool ShowLimiter { get; set; } = true;
-
-    // GPU metrics toggles (AMD Radeon RX 6000–9000)
-    public bool ShowGpuClockVram { get; set; } = true;
-    public bool ShowGpuTemp { get; set; } = true;
-    public bool ShowGpuPowerFan { get; set; } = true;
-
-    // Frametime & 1% Low Stutter Monitor toggle
-    public bool ShowFrametime { get; set; } = true;
-}
-
-public sealed class HudTelemetrySnapshot
-{
-    public string Profile { get; init; } = "PBO2";
-    public string CpuClock { get; init; } = "0 MHz";
-    public string CpuLoad { get; init; } = "0%";
-    public string CpuTemp { get; init; } = "0°C";
-    public string Vdroop { get; init; } = "-";
-    public string VdroopHex { get; init; } = "#43C481";
-    public string CpuPower { get; init; } = "0W";
-    public string Limiter { get; init; } = "LIBERO";
-    public string LimiterHex { get; init; } = "#43C481";
-    public bool HasGpuData { get; init; }
-    public string GpuClockVram { get; init; } = "-";
-    public string GpuTemp { get; init; } = "-";
-    public string GpuPowerFan { get; init; } = "-";
-    public string FrametimeText { get; init; } = "-";
-    public string FrametimeHex { get; init; } = "#43C481";
 }
 
 public sealed class RadeonAutoTuneResult

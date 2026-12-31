@@ -12,12 +12,19 @@ public sealed class ProfileService
         WriteIndented = true
     };
 
+    /// <summary>
+    /// Optional isolated directory override used exclusively by automated tests (P2-12) so unit tests
+    /// NEVER touch or mutate the user's real %LOCALAPPDATA%\RyzenTuner\Profiles folder.
+    /// </summary>
+    public static string? TestProfilesDirectoryOverride { get; set; }
+
     public string ProfilesDirectory { get; }
 
     public ProfileService(string? customDirectory = null)
     {
-        ProfilesDirectory = ResolveWritableDirectory(customDirectory);
-        if (string.IsNullOrWhiteSpace(customDirectory))
+        string? effectiveCustom = !string.IsNullOrWhiteSpace(customDirectory) ? customDirectory : TestProfilesDirectoryOverride;
+        ProfilesDirectory = ResolveWritableDirectory(effectiveCustom);
+        if (string.IsNullOrWhiteSpace(effectiveCustom))
         {
             MigrateLegacyPortableDataIfNeeded(ProfilesDirectory);
         }
@@ -195,18 +202,56 @@ public sealed class ProfileService
         return profiles.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    private string ResolveCollisionFreeProfilePath(string profileName, bool forDelete)
+    {
+        string safeStem = SanitizeFileName(profileName);
+        string directPath = Path.Combine(ProfilesDirectory, $"{safeStem}.json");
+
+        // Compute deterministic short SHA-256 tag for exact disambiguation when two distinct names
+        // normalize to the same filename stem (e.g., "_settings" vs "profile__settings", "A/B" vs "A_B")!
+        byte[] hashBytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes((profileName ?? string.Empty).Trim().ToLowerInvariant()));
+        string hashTag = Convert.ToHexString(hashBytes, 0, 4).ToLowerInvariant();
+        string disambiguatedPath = Path.Combine(ProfilesDirectory, $"{safeStem}_{hashTag}.json");
+
+        if (File.Exists(disambiguatedPath))
+        {
+            return disambiguatedPath;
+        }
+
+        if (File.Exists(directPath))
+        {
+            try
+            {
+                var existing = JsonSerializer.Deserialize<TuningProfile>(File.ReadAllText(directPath), JsonOptions);
+                if (existing != null && string.Equals(existing.Name, profileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return directPath;
+                }
+                // P2-07 (T24): Collision detected with a DIFFERENT profile name -> use disambiguated path!
+                return disambiguatedPath;
+            }
+            catch
+            {
+                return forDelete ? disambiguatedPath : disambiguatedPath;
+            }
+        }
+
+        return forDelete ? disambiguatedPath : directPath;
+    }
+
     public void SaveProfile(TuningProfile profile)
     {
         profile.UpdatedAtUtc = DateTime.UtcNow;
-        string safeName = SanitizeFileName(profile.Name);
-        string path = Path.Combine(ProfilesDirectory, $"{safeName}.json");
-        File.WriteAllText(path, JsonSerializer.Serialize(profile, JsonOptions));
+        Directory.CreateDirectory(ProfilesDirectory);
+        string path = ResolveCollisionFreeProfilePath(profile.Name, forDelete: false);
+        string tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(profile, JsonOptions));
+        File.Move(tmp, path, overwrite: true);
     }
 
     public void DeleteProfile(string profileName)
     {
-        string safeName = SanitizeFileName(profileName);
-        string path = Path.Combine(ProfilesDirectory, $"{safeName}.json");
+        string path = ResolveCollisionFreeProfilePath(profileName, forDelete: true);
         if (File.Exists(path))
         {
             File.Delete(path);
@@ -255,7 +300,7 @@ public sealed class ProfileService
         var env = topology.SafetyEnvelope;
         var sb = new StringBuilder();
         sb.AppendLine("============================================================");
-        sb.AppendLine("  RYZENTUNER v5.1.45 by Hypekagest © 2026 - GUIDA BIOS / UEFI");
+        sb.AppendLine($"  RYZENTUNER v{AutoUpdateService.GetCurrentAppVersion()} by Hypekagest © 2026 - GUIDA BIOS / UEFI");
         sb.AppendLine("  Copyright © 2026 Hypekagest. Vietata la distribuzione senza consenso.");
         sb.AppendLine("============================================================");
         sb.AppendLine($"CPU rilevata   : {topology.ProcessorName}");
@@ -539,14 +584,23 @@ public sealed class ProfileService
         };
     }
 
-    private static string SanitizeFileName(string name)
+    public static string SanitizeFileName(string name)
     {
         char[] invalid = Path.GetInvalidFileNameChars();
-        var sb = new StringBuilder(name.Length);
-        foreach (char c in name.Trim())
+        var sb = new StringBuilder((name ?? string.Empty).Length);
+        foreach (char c in (name ?? string.Empty).Trim())
         {
             sb.Append(invalid.Contains(c) ? '_' : c);
         }
-        return sb.Length == 0 ? "profile" : sb.ToString();
+        string clean = sb.Length == 0 ? "profile" : sb.ToString();
+        // P2-07 (T24): User profile names starting with '_' (e.g. "_settings", "_profiles_table", "_tuning_checkpoint")
+        // or reserved Windows names MUST NEVER collide with internal system files!
+        if (clean.StartsWith("_", StringComparison.Ordinal) ||
+            clean.StartsWith("fleet_submission_", StringComparison.OrdinalIgnoreCase) ||
+            SecurityHelper.IsReservedWindowsFilename(clean + ".json"))
+        {
+            clean = "profile_" + clean;
+        }
+        return clean;
     }
 }

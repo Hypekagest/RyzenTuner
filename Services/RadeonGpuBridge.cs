@@ -41,6 +41,36 @@ public sealed class RadeonGpuBridge : IDisposable
     private delegate int Adl2AdapterNumberOfAdaptersGetDelegate(IntPtr context, out int numAdapters);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int Adl2AdapterAdapterInfoGetDelegate(IntPtr context, IntPtr infoBuf, int inputSize);
+
+    // Official AMD ADL SDK AdapterInfo struct (648 bytes on Windows)
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    private struct AdlAdapterInfo
+    {
+        public int Size;
+        public int AdapterIndex;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string Udid;
+        public int BusNumber;
+        public int DeviceNumber;
+        public int FunctionNumber;
+        public int VendorId;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string AdapterName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string DisplayName;
+        public int Present;
+        public int Exist;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string DriverPath;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string DriverPathExt;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string PnpString;
+        public int OsDisplayIndex;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int Adl2NewQueryPMLogDataGetDelegate(IntPtr context, int adapterIndex, ref AdlPmLogDataOutput output);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -120,7 +150,7 @@ public sealed class RadeonGpuBridge : IDisposable
         if (DetectedGpu.Safety.IsSupported)
         {
             TryInitializeAdl();
-            _adlx = new AdlxGpuController(DetectedGpu.AdapterName);
+            _adlx = new AdlxGpuController(DetectedGpu.AdapterName, DetectedGpu.PciDeviceId);
             if (_adlx.IsAvailable)
             {
                 LastDriverReadback = _adlx.ReadDriverState();
@@ -239,61 +269,69 @@ public sealed class RadeonGpuBridge : IDisposable
 
     public static RadeonGpuSafetyEnvelope BuildSafetyEnvelope(RadeonRdnaGeneration gen, string name)
     {
+        if (gen == RadeonRdnaGeneration.Unsupported)
+        {
+            return new RadeonGpuSafetyEnvelope { Generation = RadeonRdnaGeneration.Unsupported, IsSupported = false };
+        }
+
+        // Load softcoded Radeon safety envelope from Config\hardware_catalog.json (already clamped against compile-time ceilings)
+        ConfigCatalogService.Hardware.RadeonEnvelopes.TryGetValue(gen.ToString(), out var cfg);
+
         return gen switch
         {
             RadeonRdnaGeneration.Rdna4Rx9000 => new RadeonGpuSafetyEnvelope
             {
                 Generation = gen,
-                ArchitectureLabel = "RDNA 4 • AMD Radeon RX 9000 Series",
+                ArchitectureLabel = cfg?.ArchitectureLabel is { Length: > 0 } l4 ? l4 : "RDNA 4 • AMD Radeon RX 9000 Series",
                 IsSupported = true,
-                UsesVoltageOffsetMv = true, // RDNA 4 uses negative voltage offset (-mV)
+                UsesVoltageOffsetMv = cfg?.UsesVoltageOffsetMv ?? true,
                 MinCoreClockMHz = 1600,
                 DefaultMaxCoreClockMHz = name.Contains("9070 XT", StringComparison.OrdinalIgnoreCase) ? 2970 : 2750,
                 HardMaxCoreClockMHz = 3450,
-                DefaultVoltageMv = -15, // Conservative universal Gaming-Safe offset
-                MinSafeVoltageMv = -120,
-                MaxSafeVoltageMv = 0,
-                DefaultVramClockMHz = 2560,
-                HardMaxVramClockMHz = 2850,
-                MinPowerLimitPct = -30,
-                MaxPowerLimitPct = 10,
-                MaxSafeHotspotC = 100
+                DefaultVoltageMv = cfg?.DefaultVoltageMv ?? -15,
+                MinSafeVoltageMv = cfg?.MinSafeVoltageMv ?? -120,
+                MaxSafeVoltageMv = cfg?.MaxSafeVoltageMv ?? 0,
+                DefaultVramClockMHz = cfg?.DefaultVramClockMHz ?? 2560,
+                HardMaxVramClockMHz = cfg?.HardMaxVramClockMHz ?? 2850,
+                MinPowerLimitPct = cfg?.MinPowerLimitPct ?? -30,
+                MaxPowerLimitPct = cfg?.MaxPowerLimitPct ?? 10,
+                MaxSafeHotspotC = cfg?.MaxSafeHotspotC ?? 100
             },
             RadeonRdnaGeneration.Rdna3Rx7000 => new RadeonGpuSafetyEnvelope
             {
                 Generation = gen,
-                ArchitectureLabel = "RDNA 3 • AMD Radeon RX 7000 Series",
+                ArchitectureLabel = cfg?.ArchitectureLabel is { Length: > 0 } l3 ? l3 : "RDNA 3 • AMD Radeon RX 7000 Series",
                 IsSupported = true,
-                UsesVoltageOffsetMv = false,
-                MinCoreClockMHz = 1400,
+                UsesVoltageOffsetMv = cfg?.UsesVoltageOffsetMv ?? false,
+                MinCoreClockMHz = cfg?.MinCoreClockMHz ?? 1400,
                 DefaultMaxCoreClockMHz = name.Contains("7900", StringComparison.OrdinalIgnoreCase) ? 2650 : 2520,
-                HardMaxCoreClockMHz = 3200,
-                DefaultVoltageMv = 1145, // Conservative universal Gaming-Safe voltage
-                MinSafeVoltageMv = 950,
-                MaxSafeVoltageMv = 1175,
-                DefaultVramClockMHz = 2500,
-                HardMaxVramClockMHz = 2750,
-                MinPowerLimitPct = -10,
-                MaxPowerLimitPct = 15,
-                MaxSafeHotspotC = 105
+                HardMaxCoreClockMHz = cfg?.HardMaxCoreClockMHz ?? 3200,
+                DefaultVoltageMv = cfg?.DefaultVoltageMv ?? 1145,
+                MinSafeVoltageMv = cfg?.MinSafeVoltageMv ?? 950,
+                MaxSafeVoltageMv = cfg?.MaxSafeVoltageMv ?? 1175,
+                DefaultVramClockMHz = cfg?.DefaultVramClockMHz ?? 2500,
+                HardMaxVramClockMHz = cfg?.HardMaxVramClockMHz ?? 2750,
+                MinPowerLimitPct = cfg?.MinPowerLimitPct ?? -10,
+                MaxPowerLimitPct = cfg?.MaxPowerLimitPct ?? 15,
+                MaxSafeHotspotC = cfg?.MaxSafeHotspotC ?? 105
             },
             RadeonRdnaGeneration.Rdna2Rx6000 => new RadeonGpuSafetyEnvelope
             {
                 Generation = gen,
-                ArchitectureLabel = "RDNA 2 • AMD Radeon RX 6000 Series",
+                ArchitectureLabel = cfg?.ArchitectureLabel is { Length: > 0 } l2 ? l2 : "RDNA 2 • AMD Radeon RX 6000 Series",
                 IsSupported = true,
-                UsesVoltageOffsetMv = false,
-                MinCoreClockMHz = 1400,
+                UsesVoltageOffsetMv = cfg?.UsesVoltageOffsetMv ?? false,
+                MinCoreClockMHz = cfg?.MinCoreClockMHz ?? 1400,
                 DefaultMaxCoreClockMHz = name.Contains("69", StringComparison.OrdinalIgnoreCase) || name.Contains("68", StringComparison.OrdinalIgnoreCase) ? 2480 : 2550,
-                HardMaxCoreClockMHz = 2900,
-                DefaultVoltageMv = 1155, // Conservative universal Gaming-Safe voltage (-20 mV vs 1175 stock!)
-                MinSafeVoltageMv = 950,
-                MaxSafeVoltageMv = 1200,
-                DefaultVramClockMHz = 2040, // Safe universal VRAM baseline (far below 2150 crash zone!)
-                HardMaxVramClockMHz = 2312,
-                MinPowerLimitPct = -10,
-                MaxPowerLimitPct = 15,
-                MaxSafeHotspotC = 105
+                HardMaxCoreClockMHz = cfg?.HardMaxCoreClockMHz ?? 2900,
+                DefaultVoltageMv = cfg?.DefaultVoltageMv ?? 1155,
+                MinSafeVoltageMv = cfg?.MinSafeVoltageMv ?? 950,
+                MaxSafeVoltageMv = cfg?.MaxSafeVoltageMv ?? 1200,
+                DefaultVramClockMHz = cfg?.DefaultVramClockMHz ?? 2040,
+                HardMaxVramClockMHz = cfg?.HardMaxVramClockMHz ?? 2312,
+                MinPowerLimitPct = cfg?.MinPowerLimitPct ?? -10,
+                MaxPowerLimitPct = cfg?.MaxPowerLimitPct ?? 15,
+                MaxSafeHotspotC = cfg?.MaxSafeHotspotC ?? 105
             },
             _ => new RadeonGpuSafetyEnvelope { Generation = RadeonRdnaGeneration.Unsupported, IsSupported = false }
         };
@@ -473,7 +511,7 @@ public sealed class RadeonGpuBridge : IDisposable
                     ? pm.Sensors[SensorBoardPower].Value
                     : (pm.Sensors[SensorAsicPower].Supported != 0 ? pm.Sensors[SensorAsicPower].Value : 0);
 
-                if (hot <= 0 && edge > 0) hot = edge;
+                // NEVER substitute Edge into Hotspot when Hotspot sensor is unsupported (would hide real thermal state!)
                 double delta = (hot > 10 && edge > 10) ? Math.Max(0, hot - edge) : 0;
                 var (pasteText, pasteHex) = EvaluateThermalPasteHealth(delta, hot);
 
@@ -501,29 +539,47 @@ public sealed class RadeonGpuBridge : IDisposable
     }
 
     /// <summary>
-    /// Calibrated specifically for AMD RDNA 2 / RDNA 3 / RDNA 4 high-TBP dies (e.g. RX 6900 XT / 7900 XTX / 9070 XT),
-    /// where a 20–28°C Edge-to-Hotspot delta under full 300W+ benchmark load is physically normal even with Liquid Metal or PTM7950.
-    /// Flags true thermal paste degradation / pump-out only at >= 36°C delta (with Hotspot >= 92°C) or Hotspot >= 104°C.
+    /// Evaluates RDNA 2 / 3 / 4 GPU cooling margin from Edge-to-Hotspot ΔT and absolute Hotspot temperature.
+    /// Reports an honest cooling/contact indicator (never claims definitive thermal paste degradation, as ΔT also
+    /// depends on board power, fan RPM, cooler design and ambient temperature).
     /// </summary>
     public static (string Label, string ColorHex) EvaluateThermalPasteHealth(double hotspotDeltaC, double hotspotTempC)
     {
         bool en = LocalizationService.IsEnglishGlobal;
-        if (hotspotTempC <= 10) return (en ? "Waiting for load" : "In attesa carico", "#98A2B3");
+        if (hotspotTempC <= 10 || hotspotDeltaC <= 0)
+            return (en ? "Hotspot N/A or Idle" : "Hotspot N/D o in attesa carico", "#98A2B3");
         if ((hotspotDeltaC >= 36 && hotspotTempC >= 92) || hotspotTempC >= 104)
             return (en
-                ? $"⚠ CRITICAL (ΔT {hotspotDeltaC:F0}°C — Possible Thermal Paste Pump-Out!)"
-                : $"⚠ CRITICO (ΔT {hotspotDeltaC:F0}°C — Probabile Pump-Out / Contatto Termico!)", "#E05D66");
+                ? $"⚠ CRITICAL COOLING MARGIN (ΔT {hotspotDeltaC:F0}°C / {hotspotTempC:F0}°C — Check Cooling / Contact)"
+                : $"⚠ MARGINE TERMICO CRITICO (ΔT {hotspotDeltaC:F0}°C / {hotspotTempC:F0}°C — Verifica Raffreddamento/Contatto)", "#E05D66");
         if (hotspotDeltaC >= 30 || hotspotTempC >= 95)
             return (en
-                ? $"High ΔT (ΔT {hotspotDeltaC:F0}°C — Monitor Hotspot)"
-                : $"ΔT Elevato (ΔT {hotspotDeltaC:F0}°C — Monitorare Hotspot)", "#E5A93C");
+                ? $"Elevated ΔT (ΔT {hotspotDeltaC:F0}°C — Monitor Hotspot & Fan Curve)"
+                : $"ΔT Elevato (ΔT {hotspotDeltaC:F0}°C — Monitora Hotspot e Ventole)", "#E5A93C");
         if (hotspotDeltaC >= 22 || hotspotTempC >= 88)
             return (en
-                ? $"Normal RDNA (ΔT {hotspotDeltaC:F0}°C — OK under load)"
-                : $"Normale RDNA (ΔT {hotspotDeltaC:F0}°C — OK sotto carico)", "#56C2D6");
+                ? $"Normal RDNA Load (ΔT {hotspotDeltaC:F0}°C — OK under high TBP)"
+                : $"Normale RDNA (ΔT {hotspotDeltaC:F0}°C — OK sotto alto TBP)", "#56C2D6");
         return (en
-            ? $"Excellent (ΔT {hotspotDeltaC:F0}°C — Thermal Interface Healthy)"
-            : $"Eccellente (ΔT {hotspotDeltaC:F0}°C — Interfaccia Termica Sana)", "#43C481");
+            ? $"Healthy Cooling Margin (ΔT {hotspotDeltaC:F0}°C)"
+            : $"Margine Termico Buono (ΔT {hotspotDeltaC:F0}°C)", "#43C481");
+    }
+
+    /// <summary>
+    /// Computes the strict intersection of two hardware/safety intervals [minA, maxA] ∩ [minB, maxB].
+    /// Returns false (fail-closed) if either range is inverted or the intersection is empty.
+    /// </summary>
+    public static bool TryIntersectRange(int minA, int maxA, int minB, int maxB, out int lo, out int hi)
+    {
+        if (minA > maxA || minB > maxB)
+        {
+            lo = 0;
+            hi = -1;
+            return false;
+        }
+        lo = Math.Max(minA, minB);
+        hi = Math.Min(maxA, maxB);
+        return lo <= hi;
     }
 
     /// <summary>
@@ -547,13 +603,40 @@ public sealed class RadeonGpuBridge : IDisposable
             int minHi = Math.Max(readback.HwMinCoreLo, readback.HwMinCoreHi);
             minClk = SafeClamp(profile.MinCoreClockMHz, minLo, minHi);
         }
+        else if (env.Generation == RadeonRdnaGeneration.Rdna4Rx9000 && profile.MaxCoreClockMHz <= 1200)
+        {
+            // RDNA 4 offset profile passed without live readback: preserve safe MHz offset range (-300..+300), NEVER clamp 0 up to 1600!
+            maxClk = SafeClamp(profile.MaxCoreClockMHz, -300, 300);
+            minClk = SafeClamp(profile.MinCoreClockMHz, -300, 300);
+        }
         else
         {
             maxClk = SafeClamp(profile.MaxCoreClockMHz, env.MinCoreClockMHz, env.HardMaxCoreClockMHz);
-            minClk = SafeClamp(profile.MinCoreClockMHz, 500, Math.Max(500, maxClk - 100));
+            // Stability guard: enforce >= 200 MHz min/max headroom to prevent idle/transient TDR crashes (e.g. 2470/2570)!
+            minClk = SafeClamp(profile.MinCoreClockMHz, 500, Math.Max(500, maxClk - 200));
         }
+
         int volt = SafeClamp(profile.CoreVoltageOrOffsetMv, env.MinSafeVoltageMv, env.MaxSafeVoltageMv);
+        // V/F stability floor for absolute-voltage RDNA 2/3 GPUs: prevent impossible low voltage at high boost clocks (e.g. 950mV @ 2600MHz)!
+        if (!env.UsesVoltageOffsetMv)
+        {
+            if (env.Generation == RadeonRdnaGeneration.Rdna2Rx6000)
+            {
+                if (maxClk > 2500 && volt < 1125) volt = Math.Min(env.MaxSafeVoltageMv, 1125);
+                else if (maxClk >= 2450 && volt < 1085) volt = Math.Min(env.MaxSafeVoltageMv, 1085);
+            }
+            else if (env.Generation == RadeonRdnaGeneration.Rdna3Rx7000)
+            {
+                if (maxClk > 2650 && volt < 1075) volt = Math.Min(env.MaxSafeVoltageMv, 1075);
+            }
+        }
+
         int vram = SafeClamp(profile.VramClockMHz, 1000, Math.Max(1000, env.HardMaxVramClockMHz));
+        // RDNA 2 GDDR6 Fast Timing anti-ECC / anti-artifact guard: cap Fast Timing VRAM <= 2080 MHz!
+        if (env.Generation == RadeonRdnaGeneration.Rdna2Rx6000 && profile.VramFastTiming && vram > 2080)
+        {
+            vram = 2080;
+        }
         int pwr = SafeClamp(profile.PowerLimitPercent, env.MinPowerLimitPct, env.MaxPowerLimitPct);
 
         int[] temps = profile.FanTempsC is { Length: >= 5 } ? (int[])profile.FanTempsC.Clone() : new[] { 35, 50, 65, 78, 88 };
@@ -671,7 +754,11 @@ public sealed class RadeonGpuBridge : IDisposable
             return new SmuApplyResult { Success = false, SimulatedOnly = true, Message = DetectedGpu.CompatibilityNotice };
         }
 
-        var safe = ClampProfile(profile, DetectedGpu.Safety);
+        // Pass live ADLX readback into ClampProfile so RDNA 4 MHz offset mode (0 MHz) is NEVER warped to 1600 MHz!
+        RadeonDriverReadback? currentRb = (_adlx != null && _adlx.IsAvailable)
+            ? (_adlx.ReadDriverState() is { IsAvailable: true } freshRb ? freshRb : LastDriverReadback)
+            : LastDriverReadback;
+        var safe = ClampProfile(profile, DetectedGpu.Safety, currentRb);
 
         // PRIMARY ENGINE (v5.1.4): Official AMD ADLX (amdadlx64.dll) — verified live with fresh driver readback!
         if (_adlx != null && _adlx.IsAvailable)
@@ -766,23 +853,37 @@ public sealed class RadeonGpuBridge : IDisposable
                 };
             }
 
-            // 2. Fallback: apply each slot individually so one locked slot never blocks the others!
+            // 2. Fallback: apply each slot individually ONLY while maintaining clock consistency
+            // (never report Success=true on partial apply so caller knows state is incomplete!).
             int okSlots = 0;
+            bool maxClockApplied = !ops.Any(o => o.Slot == Od8GfxClkFmax);
             foreach (var op in ops)
             {
+                if (op.Slot == Od8GfxClkFmin && !maxClockApplied) continue;
                 if (InvokeOd8SetRaw(tableCount, new[] { op }) == 0)
                 {
                     okSlots++;
+                    if (op.Slot == Od8GfxClkFmax) maxClockApplied = true;
                 }
             }
 
-            if (okSlots > 0)
+            if (okSlots == ops.Count)
             {
                 return new SmuApplyResult
                 {
                     Success = true,
                     SimulatedOnly = false,
                     Message = $"GPU LIVE APPLICATO ({okSlots}/{ops.Count} parametri su {DetectedGpu.AdapterName}): Core {appliedMinClk}–{appliedMaxClk} MHz @ {appliedVolt} mV • VRAM {appliedVram} MHz • PL {appliedPl:+#;-#;0}%."
+                };
+            }
+
+            if (okSlots > 0)
+            {
+                return new SmuApplyResult
+                {
+                    Success = false,
+                    SimulatedOnly = false,
+                    Message = $"⚠ Applicazione ADL Overdrive8 parziale ({okSlots}/{ops.Count} parametri su {DetectedGpu.AdapterName}, codice atomico {status}). Consigliato 'Ripristina Stock' o uso driver ADLX."
                 };
             }
 
@@ -854,14 +955,16 @@ public sealed class RadeonGpuBridge : IDisposable
 
     /// <summary>
     /// Exports a native AMD Software: Adrenalin Edition compatible .xml tuning profile
-    /// for 1-click import inside Adrenalin Performance -> Tuning.
+    /// <summary>
+    /// Exports a human-readable XML profile snapshot for backup/reference.
+    /// NOTE: Live tuning uses AMD ADLX directly; Adrenalin XML import schema varies across driver branches.
     /// </summary>
     public static string ExportAdrenalinXml(RadeonTuningProfile profile, RadeonGpuInfo gpu)
     {
         var safe = ClampProfile(profile, gpu.Safety);
         var sb = new StringBuilder();
         sb.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-        sb.AppendLine($"<!-- Generated by RyzenTuner v5.1.4 © Hypekagest for {gpu.AdapterName} ({gpu.Safety.ArchitectureLabel}) -->");
+        sb.AppendLine($"<!-- Generated by RyzenTuner v{AutoUpdateService.GetCurrentAppVersion()} © Hypekagest for {gpu.AdapterName} ({gpu.Safety.ArchitectureLabel}) -->");
         sb.AppendLine("<GPU>");
         sb.AppendLine($"  <ASIC Name=\"{System.Security.SecurityElement.Escape(gpu.AdapterName)}\" Architecture=\"{gpu.Generation}\">");
         sb.AppendLine("    <FEATURE ID=\"100\" Enabled=\"True\">"); // GPU Core Tuning
@@ -911,21 +1014,64 @@ public sealed class RadeonGpuBridge : IDisposable
                 if (getNum(_adlContext, out int count) == 0 && count > 0)
                 {
                     _adapterCount = count;
-                    _primaryAdapterIndex = 0;
-                    DetectedGpu = new RadeonGpuInfo
+                    int matchedIdx = -1;
+
+                    // Multi-GPU safety: match exact PCI DeviceID or AdapterName via ADL2_Adapter_AdapterInfo_Get
+                    // instead of blindly targeting adapter index 0!
+                    if (NativeLibrary.TryGetExport(_adlLib, "ADL2_Adapter_AdapterInfo_Get", out IntPtr pInfoGet))
                     {
-                        AdapterName = DetectedGpu.AdapterName,
-                        PnpDeviceId = DetectedGpu.PnpDeviceId,
-                        VendorName = DetectedGpu.VendorName,
-                        PciDeviceId = DetectedGpu.PciDeviceId,
-                        VramTotalGB = DetectedGpu.VramTotalGB,
-                        DriverVersion = DetectedGpu.DriverVersion,
-                        IsAdlAvailable = true,
-                        IsResizableBarLikely = DetectedGpu.IsResizableBarLikely,
-                        Generation = DetectedGpu.Generation,
-                        Safety = DetectedGpu.Safety,
-                        CompatibilityNotice = DetectedGpu.CompatibilityNotice + " • AMD ADL Overdrive8 connesso!"
-                    };
+                        var getInfo = Marshal.GetDelegateForFunctionPointer<Adl2AdapterAdapterInfoGetDelegate>(pInfoGet);
+                        int structSize = Marshal.SizeOf<AdlAdapterInfo>();
+                        int totalBytes = structSize * count;
+                        IntPtr buf = Marshal.AllocHGlobal(totalBytes);
+                        try
+                        {
+                            for (int b = 0; b < totalBytes; b++) Marshal.WriteByte(buf, b, 0);
+                            if (getInfo(_adlContext, buf, totalBytes) == 0)
+                            {
+                                for (int i = 0; i < count; i++)
+                                {
+                                    var info = Marshal.PtrToStructure<AdlAdapterInfo>(IntPtr.Add(buf, i * structSize));
+                                    if (info.VendorId != 1002 && info.VendorId != 0x1002) continue;
+                                    int devId = ParsePciDeviceId(info.PnpString ?? info.Udid ?? string.Empty);
+                                    if (DetectedGpu.PciDeviceId > 0 && devId == DetectedGpu.PciDeviceId)
+                                    {
+                                        matchedIdx = info.AdapterIndex;
+                                        break;
+                                    }
+                                    if (matchedIdx < 0 && !string.IsNullOrWhiteSpace(info.AdapterName) &&
+                                        DetectedGpu.AdapterName.Contains(info.AdapterName.Trim(), StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        matchedIdx = info.AdapterIndex;
+                                    }
+                                }
+                            }
+                        }
+                        finally { Marshal.FreeHGlobal(buf); }
+                    }
+
+                    // Only fall back to index 0 when there is a single ADL adapter (unambiguous single-GPU PC)
+                    if (matchedIdx < 0 && count == 1)
+                        matchedIdx = 0;
+
+                    _primaryAdapterIndex = matchedIdx;
+                    if (_primaryAdapterIndex >= 0)
+                    {
+                        DetectedGpu = new RadeonGpuInfo
+                        {
+                            AdapterName = DetectedGpu.AdapterName,
+                            PnpDeviceId = DetectedGpu.PnpDeviceId,
+                            VendorName = DetectedGpu.VendorName,
+                            PciDeviceId = DetectedGpu.PciDeviceId,
+                            VramTotalGB = DetectedGpu.VramTotalGB,
+                            DriverVersion = DetectedGpu.DriverVersion,
+                            IsAdlAvailable = true,
+                            IsResizableBarLikely = DetectedGpu.IsResizableBarLikely,
+                            Generation = DetectedGpu.Generation,
+                            Safety = DetectedGpu.Safety,
+                            CompatibilityNotice = DetectedGpu.CompatibilityNotice + " • AMD ADL Overdrive8 connesso!"
+                        };
+                    }
                 }
             }
         }

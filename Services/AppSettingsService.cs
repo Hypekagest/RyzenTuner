@@ -18,23 +18,22 @@ public sealed class AppSettings
     public bool DramLabDisclaimerAccepted { get; set; }
     public bool RadeonLabDisclaimerAccepted { get; set; }
     public bool IpcClockStretchGuardEnabled { get; set; } = true;
-    public bool AppAwareSwitcherEnabled { get; set; }
-    public bool X3dSmartParkingEnabled { get; set; }
-    public bool GamingOverlayEnabled { get; set; }
     public bool AutoCheckUpdatesOnStartup { get; set; } = true;
     public bool GameCrashGuardEnabled { get; set; } = true;
     public bool AutoWatchdogTelemetryEnabled { get; set; } = true;
     public bool MinimizeToTray { get; set; } = true;
     public bool GlobalHotkeysEnabled { get; set; } = true;
-    public bool SyncGpuProfileWithGame { get; set; } = true;
+    public bool TrayLowPowerModeEnabled { get; set; } = true;
+    public bool DeadManSwitchEnabled { get; set; } = true;
+    public bool SleepResumeGuardEnabled { get; set; } = true;
+    public bool HypeBoostBridgeEnabled { get; set; } = true;
     public bool Am5McrEnabled { get; set; } = true;
     public bool Am5PdmEnabled { get; set; } = true;
     public bool IsEasyMode { get; set; } = true;
     public string UiLanguage { get; set; } = "it";
-    public Models.HudOverlaySettings HudSettings { get; set; } = new();
-    public List<Models.AppProfileRule> CustomAppRules { get; set; } = new();
 
-    // Persisted Hybrid OC target settings (preserved across restarts; Hybrid OC itself stays OFF until activated!)
+    // Persisted Hybrid OC target settings (scoped by profile name — N07 — so Profile A never contaminates Profile B!)
+    public string SavedHybridTargetProfileName { get; set; } = string.Empty;
     public int? SavedHybridP2FreqMHz { get; set; }
     public double? SavedHybridP2VoltageV { get; set; }
     public int? SavedHybridP2EnterLoad { get; set; }
@@ -96,7 +95,7 @@ public sealed class AppSettingsService
         return new AppSettings();
     }
 
-    public void Save(AppSettings settings)
+    public bool Save(AppSettings settings)
     {
         try
         {
@@ -105,11 +104,20 @@ public sealed class AppSettingsService
             {
                 Directory.CreateDirectory(dir);
             }
-            File.WriteAllText(SettingsFilePath, JsonSerializer.Serialize(settings, JsonOptions));
+            string json = JsonSerializer.Serialize(settings, JsonOptions);
+            string tmp = SettingsFilePath + ".tmp";
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            using (var sw = new StreamWriter(fs))
+            {
+                sw.Write(json);
+                sw.Flush();
+            }
+            File.Move(tmp, SettingsFilePath, overwrite: true);
+            return true;
         }
         catch
         {
-            // Ignore transient disk write failures
+            return false;
         }
     }
 
@@ -125,13 +133,23 @@ public sealed class AppSettingsService
 
         settings.PendingApplyGuard = true;
         settings.LastAutoApplyUtc = DateTime.UtcNow;
-        Save(settings);
+        // P1-09 (T25): If persisting the boot-loop guard fails, NEVER proceed with automatic startup apply!
+        if (!Save(settings))
+        {
+            settings.PendingApplyGuard = false;
+            return false;
+        }
         return true;
     }
 
-    public void MarkStartupApplySucceeded(AppSettings settings)
+    public bool MarkStartupApplySucceeded(AppSettings settings)
     {
         settings.PendingApplyGuard = false;
-        Save(settings);
+        if (!Save(settings))
+        {
+            settings.PendingApplyGuard = true;
+            return false;
+        }
+        return true;
     }
 }

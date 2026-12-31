@@ -112,13 +112,16 @@ public sealed partial class MainViewModel
             var (ready, msg) = await _autoUpdateService.DownloadAndLaunchSelfUpdateAsync(
                 _latestUpdateResult,
                 progress,
-                status => ((IProgress<string>)statusProgress).Report(status));
+                status => ((IProgress<string>)statusProgress).Report(status),
+                childSmuHostPid: _smuBridge.SmuHostProcessId);
 
             UpdateStatusText = msg;
             AppendLog($"[Auto-Updater] {msg}");
 
             if (ready)
             {
+                // P0-04: Cancel and drain in-flight hardware operations BEFORE signaling clean exit & restart!
+                await _hwCoordinator.BeginShutdownAsync(drainTimeoutMs: 2500);
                 MarkWatchdogCleanExit();
                 RestartForUpdateRequested?.Invoke(this, EventArgs.Empty);
             }

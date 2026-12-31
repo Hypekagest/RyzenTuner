@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "description": "Softcoded Pro Telemetry hardware thresholds (Vdroop, Clock Stretching, Thermal, VSoC). Sanitized inside safe physical bounds by ConfigCatalogService.",
+  "proTelemetry": {
+    "vdroopManualMinLoadPct": 40.0,
+    "vdroopPboMinLoadPct": 65.0,
+    "vdroopPboMinPowerW": 45.0,
+    "vdroopPboMinTdcA": 30.0,
+    "vdroopAggressiveMv": 15.0,
+    "vdroopOptimalMv": 45.0,
+    "vdroopModerateMv": 80.0,
+    "vdroopCriticalMv": 85.0,
+    "clockStretchJitterMHz": 75.0,
+    "clockStretchNormalPct": 3.5,
+    "clockStretchWarningPct": 8.0,
+    "thermalHeadroomGreenC": 15.0,
+    "thermalHeadroomWarnC": 6.0,
+    "thermalLimiterHeadroomC": 3.0,
+    "pboLimiterPct": 95.0,
+    "am5X3dVsocWarnV": 1.22,
+    "am5VsocWarnV": 1.25,
+    "am4VsocWarnV": 1.18
+  }
+}

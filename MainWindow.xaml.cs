@@ -16,7 +16,6 @@ namespace RyzenTuner;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
-    private GamingOverlayWindow? _gamingOverlay;
     private readonly Services.SystemTrayService _trayService = new();
     private readonly Services.GlobalHotkeyService _hotkeyService = new();
     private bool _allowTrueExit;
@@ -66,31 +65,12 @@ public partial class MainWindow : Window
         _vm = new MainViewModel();
         DataContext = _vm;
 
-        _vm.TelemetrySampled += (_, sample) =>
-        {
-            ClockChart.AddSample(sample.AvgClock, sample.PeakClock);
-            LoadChart.AddSample(sample.AvgLoad);
-            VdroopChart.AddSample(sample.VdroopMv, sample.TempC);
-        };
-
         _vm.VfCurveUpdated += (_, pts) => Dispatcher.BeginInvoke(() => RenderVfCurve(pts));
         _vm.RadeonFanCurveChanged += (_, _) => Dispatcher.BeginInvoke(RenderRadeonFanCurve);
-        _vm.GamingOverlayToggled += (_, enabled) => Dispatcher.BeginInvoke(() => ToggleGamingOverlay(enabled));
-        _vm.HudSettingsUpdated += (_, cfg) => Dispatcher.BeginInvoke(() => _gamingOverlay?.ApplySettings(cfg));
-        _vm.GamingOverlayTelemetryUpdated += (_, hud) => Dispatcher.BeginInvoke(() => _gamingOverlay?.UpdateTelemetry(hud));
-        _vm.GamingOverlayFpsUpdated += (_, fps) => Dispatcher.BeginInvoke(() => _gamingOverlay?.UpdateFps(fps.Text, fps.Hex));
         _vm.GlobalHotkeysChanged += (_, enabled) => Dispatcher.BeginInvoke(() => _hotkeyService.Attach(this, enabled));
         _vm.UiModeChanged += (_, isEasy) => Dispatcher.BeginInvoke(() => ApplyWindowSizeForUiMode(isEasy));
         _vm.RestartForUpdateRequested += (_, _) => Dispatcher.BeginInvoke(() => { _allowTrueExit = true; Application.Current.Shutdown(); });
         ApplyWindowSizeForUiMode(_vm.IsEasyMode);
-
-        ClockChart.AddSample(_vm.AverageClockMHz, _vm.PeakClockMHz);
-        LoadChart.AddSample(_vm.AverageLoadPercent);
-        VdroopChart.AddSample(_vm.ProTelemetry.CurrentVdroopMv, _vm.LiveTempValue);
-        if (_vm.GamingOverlayEnabled)
-        {
-            ToggleGamingOverlay(true);
-        }
 
         Loaded += async (_, _) =>
         {
@@ -122,41 +102,60 @@ public partial class MainWindow : Window
                 var crashCp = _vm.PendingCrashCheckpoint;
                 if (crashCp != null)
                 {
-                    var (safeFreq, resumeFreq, _) = _vm.RecoverStableStateFromCrashCheckpoint(crashCp);
-                    string tunerName = crashCp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase)
-                        ? "Gaming OC Auto"
-                        : "Auto-Tuner All-Core OC";
-
-                    string crashDetail = crashCp.Phase == "Stage1Core"
-                        ? $"Core #{crashCp.AttemptedCoreIndex} (CO {crashCp.AttemptedCoreCo})"
-                        : $"{crashCp.AttemptedFreqMHz} MHz";
-
-                    var choice = MessageBox.Show(
-                        $"Rilevato riavvio imprevisto durante {tunerName} ({crashDetail}).\n\n" +
-                        $"Tutti i progressi fino all'ultimo step stabile ({safeFreq} MHz) e i CO verificati sono già stati recuperati e salvati automaticamente.\n\n" +
-                        $"Vuoi RIPRENDERE subito la doppia verifica 2/2 da {resumeFreq} MHz (saltando gli step già superati)?\n" +
-                        $"• SÌ = Riprendi verifica 2/2 da {resumeFreq} MHz\n" +
-                        $"• NO = Mantieni e carica l'ultimo step stabile salvato ({safeFreq} MHz)",
-                        "RyzenTuner — Crash Recovery Automatico",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Warning);
-
-                    if (choice == MessageBoxResult.Yes)
+                    // P0-05: Validate checkpoint BEFORE mutating ML, cores or profiles, and route exhaustively by TunerKind!
+                    var plan = _vm.PlanCrashCheckpointRecovery(crashCp, userConfirmedResume: true);
+                    if (!plan.IsValid)
                     {
-                        _vm.ActiveNavIndex = 2;
-                        if (crashCp.TunerKind.Equals("GamingOc", StringComparison.OrdinalIgnoreCase))
-                        {
-                            await _vm.StartPerCoreGamingOcAsync(crashCp);
-                        }
-                        else
-                        {
-                            await _vm.StartAllCoreAutoTuneAsync(crashCp);
-                        }
+                        _vm.DiscardCrashCheckpoint();
                     }
                     else
                     {
-                        _vm.DiscardCrashCheckpoint();
-                        _vm.ApplyActiveModeToSmu();
+                        string crashDetail = crashCp.Phase == "Stage1Core"
+                            ? $"Core #{crashCp.AttemptedCoreIndex} (CO {crashCp.AttemptedCoreCo})"
+                            : $"{crashCp.AttemptedFreqMHz} MHz";
+
+                        string actionPrompt = plan.Route == MainViewModel.CrashRecoveryRoute.RestartSingleCoreFresh
+                            ? $"Vuoi avviare un nuovo test Single-Core (1T-4T) pulito (senza toccare i profili All-Core)?\n• SÌ = Nuovo test Single-Core OC\n• NO = Scarta checkpoint e mantieni i profili attuali"
+                            : $"Vuoi RIPRENDERE la doppia verifica 2/2 da {plan.ResumeFreqMHz} MHz?\n• SÌ = Riprendi {plan.TunerLabel} da {plan.ResumeFreqMHz} MHz\n• NO = Mantieni l'ultimo step verificato ({plan.SafeFreqMHz} MHz)";
+
+                        var choice = MessageBox.Show(
+                            $"Rilevato riavvio imprevisto durante {plan.TunerLabel} ({crashDetail}).\n\n{actionPrompt}",
+                            "RyzenTuner — Crash Recovery Automatico",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Warning);
+
+                        var chosenPlan = _vm.PlanCrashCheckpointRecovery(crashCp, userConfirmedResume: choice == MessageBoxResult.Yes);
+                        switch (chosenPlan.Route)
+                        {
+                            case MainViewModel.CrashRecoveryRoute.ResumeGamingOc:
+                                _vm.RecoverStableStateFromCrashCheckpoint(crashCp, recordCrashObservation: false);
+                                _vm.ActiveNavIndex = 2;
+                                await _vm.StartPerCoreGamingOcAsync(crashCp);
+                                break;
+
+                            case MainViewModel.CrashRecoveryRoute.ResumeAllCoreOc:
+                                _vm.RecoverStableStateFromCrashCheckpoint(crashCp, recordCrashObservation: false);
+                                _vm.ActiveNavIndex = 2;
+                                await _vm.StartAllCoreAutoTuneAsync(crashCp);
+                                break;
+
+                            case MainViewModel.CrashRecoveryRoute.RestartSingleCoreFresh:
+                                // P0-05: SingleCoreTableOc NEVER enters StartAllCoreAutoTuneAsync!
+                                _vm.DiscardCrashCheckpoint();
+                                _vm.RecoverStableStateFromCrashCheckpoint(crashCp, recordCrashObservation: false);
+                                _vm.ActiveNavIndex = 1;
+                                await _vm.StartSingleCoreTierOcAsync();
+                                break;
+
+                            case MainViewModel.CrashRecoveryRoute.KeepSafeRecovered:
+                                _vm.RecoverStableStateFromCrashCheckpoint(crashCp, recordCrashObservation: false);
+                                _vm.DiscardCrashCheckpoint();
+                                break;
+
+                            default:
+                                _vm.DiscardCrashCheckpoint();
+                                break;
+                        }
                     }
                 }
             }
@@ -173,7 +172,18 @@ public partial class MainWindow : Window
             {
                 args.Cancel = true;
                 Hide();
+                _vm.SetWindowHiddenInTray(true);
             }
+        };
+
+        IsVisibleChanged += (_, _) =>
+        {
+            _vm?.SetWindowHiddenInTray(!IsVisible || WindowState == WindowState.Minimized);
+        };
+
+        StateChanged += (_, _) =>
+        {
+            _vm?.SetWindowHiddenInTray(!IsVisible || WindowState == WindowState.Minimized);
         };
 
         Closed += (_, _) =>
@@ -181,7 +191,6 @@ public partial class MainWindow : Window
             DetachDwmRecoveryHooks();
             try { _hotkeyService.Dispose(); } catch { }
             try { _trayService.Dispose(); } catch { }
-            try { _gamingOverlay?.Close(); } catch { }
             _vm.Dispose();
         };
     }
@@ -193,15 +202,14 @@ public partial class MainWindow : Window
             Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
+            _vm.SetWindowHiddenInTray(false);
         });
-        _trayService.ToggleHudRequested += (_, _) => Dispatcher.BeginInvoke(() => _vm.GamingOverlayEnabled = !_vm.GamingOverlayEnabled);
         _trayService.SwitchPbo2Requested += (_, _) => Dispatcher.BeginInvoke(() => { _vm.ActiveMode = OperatingMode.Pbo2CurveOptimizer; _vm.ApplyActiveModeToSmu(); });
         _trayService.SwitchHybridRequested += (_, _) => Dispatcher.BeginInvoke(() => { _vm.HybridOcEnabled = true; });
         _trayService.RevertStockRequested += (_, _) => Dispatcher.BeginInvoke(() => { _vm.RevertToSafeStock(); });
         _trayService.ExitRequested += (_, _) => Dispatcher.BeginInvoke(() => { _allowTrueExit = true; Close(); });
         _trayService.Attach(this);
 
-        _hotkeyService.ToggleHudPressed += (_, _) => Dispatcher.BeginInvoke(() => _vm.GamingOverlayEnabled = !_vm.GamingOverlayEnabled);
         _hotkeyService.EmergencyStockPressed += (_, _) => Dispatcher.BeginInvoke(() => _vm.RevertToSafeStock());
         _hotkeyService.Attach(this, _vm.GlobalHotkeysEnabled);
     }
@@ -508,7 +516,26 @@ public partial class MainWindow : Window
             if (confirm != MessageBoxResult.Yes) return;
         }
 
-        var res = _vm.ApplyActiveModeToSmu();
+        var prevSnapshot = _vm.CaptureCurrentCpuSnapshot();
+        bool needsDeadMan = _vm.ShouldTriggerCpuDeadManSwitch();
+        string diffSummary = _vm.PendingCpuDiffText;
+
+        var res = _vm.ApplyActiveModeToSmu(explicitUserResumeAutomations: true);
+        if (res.Success && !res.SimulatedOnly && needsDeadMan)
+        {
+            var dlg = new StabilityConfirmDialog("Conferma Stabilità CPU (Manual OC)", diffSummary, timeoutSeconds: 15)
+            {
+                Owner = this
+            };
+            bool confirmed = dlg.ShowDialog() == true && dlg.UserConfirmed;
+            if (!confirmed)
+            {
+                var rollback = _vm.RollbackCpuToSnapshot(prevSnapshot, "Dead-Man Switch 15s (non confermato)");
+                MessageBox.Show(rollback.Message, "RyzenTuner — Ripristino Automatico", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
+
         MessageBox.Show(res.Message, "RyzenTuner", MessageBoxButton.OK,
             res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
@@ -608,42 +635,6 @@ public partial class MainWindow : Window
         {
             File.WriteAllText(dialog.FileName, _vm.BuildFullReport());
             MessageBox.Show($"Report salvato in:\n{dialog.FileName}", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-    }
-
-    private async void StartBenchmark_Click(object sender, RoutedEventArgs e) => await _vm.StartBenchmarkAsync();
-    private void StopBenchmark_Click(object sender, RoutedEventArgs e) => _vm.StopBenchmark();
-    private void SetBaseline_Click(object sender, RoutedEventArgs e) => _vm.SetSelectedBenchmarkAsBaseline();
-
-    private void DeleteSelectedBenchmark_Click(object sender, RoutedEventArgs e)
-    {
-        if (_vm.SelectedBenchmark == null)
-        {
-            MessageBox.Show("Seleziona prima un benchmark dalla tabella da eliminare.", "RyzenTuner", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-        _vm.DeleteBenchmark(_vm.SelectedBenchmark);
-    }
-
-    private void DeleteBenchmarkRow_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement fe && fe.DataContext is Services.BenchmarkResult row)
-        {
-            _vm.DeleteBenchmark(row);
-        }
-    }
-
-    private void ClearBenchmarks_Click(object sender, RoutedEventArgs e)
-    {
-        if (_vm.BenchmarkHistory.Count == 0) return;
-        var res = MessageBox.Show(
-            $"Vuoi eliminare tutti i {_vm.BenchmarkHistory.Count} benchmark salvati nella cronologia?",
-            "Svuota Cronologia Benchmark",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Question);
-        if (res == MessageBoxResult.Yes)
-        {
-            _vm.ClearBenchmarkHistory();
         }
     }
 
@@ -844,33 +835,8 @@ public partial class MainWindow : Window
     }
 
     // =========================================================================
-    // v5.0.0 — ENTHUSIAST LAB EVENT HANDLERS, V/F CURVE RENDERER & HUD OVERLAY
+    // ENTHUSIAST LAB EVENT HANDLERS & V/F CURVE / FAN CURVE RENDERERS
     // =========================================================================
-
-    private void ToggleGamingOverlay(bool enabled)
-    {
-        if (enabled)
-        {
-            if (_gamingOverlay == null)
-            {
-                _gamingOverlay = new GamingOverlayWindow();
-                _gamingOverlay.Closed += (_, _) => _gamingOverlay = null;
-            }
-            _gamingOverlay.ApplySettings(_vm.HudSettings);
-            if (!_gamingOverlay.IsVisible) _gamingOverlay.Show();
-            _gamingOverlay.EnforceTopMost();
-        }
-        else if (_gamingOverlay != null)
-        {
-            try { _gamingOverlay.Close(); } catch { }
-            _gamingOverlay = null;
-        }
-    }
-
-    private void OpenHudSettings_Click(object sender, RoutedEventArgs e) => _vm.ActiveNavIndex = 12;
-    private void HudPresetBar_Click(object sender, RoutedEventArgs e) => _vm.ApplyHudPreset("Bar");
-    private void HudPresetRadeon_Click(object sender, RoutedEventArgs e) => _vm.ApplyHudPreset("RadeonVertical");
-    private void HudPresetMinimal_Click(object sender, RoutedEventArgs e) => _vm.ApplyHudPreset("Minimal");
 
     private const double FanPadL = 38, FanPadR = 18, FanPadT = 18, FanPadB = 24;
     private const double FanMinT = 20, FanMaxT = 100, FanMinS = 0, FanMaxS = 100;
@@ -1313,8 +1279,6 @@ public partial class MainWindow : Window
         await _vm.StartVrmLlcCalibrationAsync();
     }
 
-    private void AddCustomAppRule_Click(object sender, RoutedEventArgs e) => _vm.AddCustomAppRule();
-
     private void ExportCertificatePng_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new SaveFileDialog
@@ -1340,8 +1304,6 @@ public partial class MainWindow : Window
     private void CurveShaperPresetStock_Click(object sender, RoutedEventArgs e) => _vm.ApplyCurveShaperPreset("Stock");
     private void CurveShaperPresetAntiIdle_Click(object sender, RoutedEventArgs e) => _vm.ApplyCurveShaperPreset("AntiIdle");
     private void CurveShaperPresetGaming_Click(object sender, RoutedEventArgs e) => _vm.ApplyCurveShaperPreset("GamingBoost");
-    private void AuditX3dHealth_Click(object sender, RoutedEventArgs e) => _vm.AuditX3dHealth();
-    private void PinBgAppsCcd1_Click(object sender, RoutedEventArgs e) => _vm.PinBackgroundAppsToCcd1Now();
     private void ApplyRecommendedTrefi_Click(object sender, RoutedEventArgs e) => _vm.ApplyRecommendedTrefiToEditor();
 
     private void ExportFullBackup_Click(object sender, RoutedEventArgs e)
@@ -1533,7 +1495,26 @@ public partial class MainWindow : Window
 
     private void ApplyRadeonLive_Click(object sender, RoutedEventArgs e)
     {
+        var prevSnapshot = _vm.CaptureCurrentRadeonSnapshot();
+        bool needsDeadMan = _vm.ShouldTriggerRadeonDeadManSwitch();
+        string diffSummary = _vm.PendingGpuDiffText;
+
         var res = _vm.ApplyRadeonProfileLive();
+        if (res.Success && !res.SimulatedOnly && needsDeadMan)
+        {
+            var dlg = new StabilityConfirmDialog("Conferma Stabilità GPU (Radeon ADLX)", diffSummary, timeoutSeconds: 15)
+            {
+                Owner = this
+            };
+            bool confirmed = dlg.ShowDialog() == true && dlg.UserConfirmed;
+            if (!confirmed)
+            {
+                string rb = _vm.RollbackRadeonToSnapshot(prevSnapshot);
+                MessageBox.Show(rb, "Radeon GPU Lab — Ripristino Automatico", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
+
         MessageBox.Show(res.Message, "Radeon GPU Lab — Applica Live", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 
@@ -1577,18 +1558,6 @@ public partial class MainWindow : Window
         {
             _vm.ExportRadeonAdrenalinXml(dialog.FileName);
             MessageBox.Show($"Profilo AMD Adrenalin salvato in:\n{dialog.FileName}\n\nImportalo in AMD Software: Adrenalin → Prestazioni → Ottimizzazione → Importa Profilo.", "Radeon GPU Lab", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-    }
-
-    private async void RunFpsAudit_Click(object sender, RoutedEventArgs e) => await _vm.RunFpsSystemAuditAsync();
-
-    private void ResetFpsSession_Click(object sender, RoutedEventArgs e) => _vm.ResetFpsAdvisorSession();
-
-    private void FpsAdvisorFix_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement fe && fe.Tag is string key && !string.IsNullOrWhiteSpace(key))
-        {
-            _vm.ExecuteFpsAdvisorOneClickFix(key);
         }
     }
 
@@ -1650,7 +1619,7 @@ public partial class MainWindow : Window
 
     private void EzRestoreStock_Click(object sender, RoutedEventArgs e) => _vm.RestoreEverythingToStockFromEz();
 
-    private void EzOpenAdvisor_Click(object sender, RoutedEventArgs e) => _vm.OpenAdvisorFromEz();
+    private void EzOpenGpuLab_Click(object sender, RoutedEventArgs e) => _vm.OpenGpuLabFromEz();
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
@@ -1749,5 +1718,85 @@ public partial class MainWindow : Window
             }
         }
         catch { }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════════
+    // GPU LAB: VRAM PERFORMANCE-FIRST AUTO-TUNER HANDLERS
+    // ═══════════════════════════════════════════════════════════════════════════════
+
+    private async void StartVramAntiEcc_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm != null) await _vm.RunVramAntiEccAutoTunerAsync();
+    }
+
+    private void CancelVramAntiEcc_Click(object sender, RoutedEventArgs e)
+    {
+        _vm?.CancelVramAntiEccAutoTuner();
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════════
+    // PURE-SILICON SUITE v5.2.0: DRAM MICRO-BENCH, IDLE C-STATE CO & .RTPROFILE
+    // ═══════════════════════════════════════════════════════════════════════════════
+
+    private async void RunDramMicroBench_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm != null) await _vm.RunDramMicroBenchAsync();
+    }
+
+    private void CancelDramMicroBench_Click(object sender, RoutedEventArgs e)
+    {
+        _vm?.CancelDramMicroBench();
+    }
+
+    private void SaveDramMicroBenchBaseline_Click(object sender, RoutedEventArgs e)
+    {
+        _vm?.SaveDramMicroBenchBaseline();
+    }
+
+    private async void StartIdleCStateVerify_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm != null) await _vm.StartIdleCStateVerifyAsync();
+    }
+
+    private void StopIdleCStateVerify_Click(object sender, RoutedEventArgs e)
+    {
+        _vm?.CancelIdleCStateVerify();
+    }
+
+    private void ApplyIdleBackoff_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm == null) return;
+        string msg = _vm.ApplyIdleRecommendedBackoff();
+        MessageBox.Show(msg, "RyzenTuner — Backoff Idle C-State", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void ExportShareableProfile_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Esporta Profilo Hardware Condivisibile (.rtprofile)",
+            Filter = "RyzenTuner Shareable Profile (*.rtprofile)|*.rtprofile",
+            FileName = $"RyzenTuner_{( _vm.SelectedProfile?.Name ?? "Profile").Replace(' ', '_')}.rtprofile"
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            string msg = _vm.ExportShareableProfile(dialog.FileName);
+            MessageBox.Show(msg, "RyzenTuner — Esporta .rtprofile", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void ImportShareableProfile_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Importa Profilo Hardware Condivisibile (.rtprofile)",
+            Filter = "RyzenTuner Shareable Profile (*.rtprofile)|*.rtprofile"
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            var res = _vm.ImportShareableProfile(dialog.FileName);
+            MessageBox.Show(res.Message, "RyzenTuner — Importa .rtprofile", MessageBoxButton.OK,
+                res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
     }
 }

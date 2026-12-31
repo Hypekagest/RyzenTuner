@@ -25,8 +25,11 @@ public sealed class VrmLlcAdvisorService
         {
             ct.ThrowIfCancellationRequested();
             var s = readSensors();
-            if (s.VcoreVolts.HasValue && s.VcoreVolts.Value > 0.5) idleVcores.Add(s.VcoreVolts.Value);
-            if (s.TdcAmps.HasValue && s.TdcAmps.Value > 0.1) idleAmps.Add(s.TdcAmps.Value);
+            // P1-08: Ignore cached/stale fallback & non-actual VID fallback readings!
+            if (s.IsLiveSmuData && !s.IsCachedFallback && s.VcoreIsActual && s.VcoreVolts.HasValue && s.VcoreVolts.Value > 0.5)
+                idleVcores.Add(s.VcoreVolts.Value);
+            if (s.IsLiveSmuData && !s.IsCachedFallback && s.TdcAmps.HasValue && s.TdcAmps.Value > 0.1)
+                idleAmps.Add(s.TdcAmps.Value);
             await Task.Delay(500, ct);
         }
 
@@ -64,9 +67,12 @@ public sealed class VrmLlcAdvisorService
             {
                 ct.ThrowIfCancellationRequested();
                 var s = readSensors();
-                if (s.VcoreVolts.HasValue && s.VcoreVolts.Value > 0.5) loadVcores.Add(s.VcoreVolts.Value);
-                if (s.RequestedVidVolts.HasValue && s.RequestedVidVolts.Value > 0.5) loadVids.Add(s.RequestedVidVolts.Value);
-                if (s.TdcAmps.HasValue && s.TdcAmps.Value > 1.0) loadAmps.Add(s.TdcAmps.Value);
+                if (s.IsLiveSmuData && !s.IsCachedFallback && s.VcoreIsActual && s.VcoreVolts.HasValue && s.VcoreVolts.Value > 0.5)
+                    loadVcores.Add(s.VcoreVolts.Value);
+                if (s.IsLiveSmuData && !s.IsCachedFallback && s.RequestedVidVolts.HasValue && s.RequestedVidVolts.Value > 0.5)
+                    loadVids.Add(s.RequestedVidVolts.Value);
+                if (s.IsLiveSmuData && !s.IsCachedFallback && s.TdcAmps.HasValue && s.TdcAmps.Value > 1.0)
+                    loadAmps.Add(s.TdcAmps.Value);
                 await Task.Delay(500, ct);
             }
         }
@@ -92,20 +98,20 @@ public sealed class VrmLlcAdvisorService
         double loadAmps,
         double idleAmps = 8.0)
     {
-        if (loadVcoreV <= 0.5)
+        if (loadVcoreV <= 0.5 || (loadVidV <= 0.5 && idleVcoreV <= 0.5))
         {
             return new VrmLlcAdviceResult
             {
                 Success = false,
-                CurrentLlcGrade = "Sensori SVI2 non disponibili",
-                RecommendedBiosLlc = "Attiva PawnIO + ZenStates-Core",
-                ExpectedGainSummary = "Nessuna lettura Vcore SVI2 ricevuta durante il test. Verifica che PawnIO sia attivo (SMU LIVE ATTIVO).",
+                CurrentLlcGrade = "Dati insufficienti per valutare la LLC",
+                RecommendedBiosLlc = "Verifica sensori SVI2 reali (PawnIO + ZenStates-Core)",
+                ExpectedGainSummary = "Manca una lettura reale di Vcore SVI2 o della tensione di riferimento (VID/Idle): impossibile valutare in modo affidabile il Vdroop/LLC.",
                 AccentColorHex = "#E5A93C"
             };
         }
 
         double referenceV = loadVidV > 0.5 ? loadVidV : idleVcoreV;
-        double vdroopMv = referenceV > 0.5 ? Math.Round((referenceV - loadVcoreV) * 1000.0, 1) : 0;
+        double vdroopMv = Math.Round((referenceV - loadVcoreV) * 1000.0, 1);
         double deltaAmps = Math.Max(10.0, loadAmps - idleAmps);
         double? rLl = loadAmps >= 12.0 && vdroopMv > 0
             ? Math.Round(vdroopMv / deltaAmps, 2)

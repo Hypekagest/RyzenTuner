@@ -272,9 +272,18 @@ public sealed class RadeonStressAutoTuner
         bool isSuperpositionCli = toolKind == GpuStressToolKind.UnigineSuperposition &&
                                   Path.GetFileName(effectiveExe).Equals("superposition_cli.exe", StringComparison.OrdinalIgnoreCase);
 
-        // 1. Apply profile LIVE via AMD ADLX
+        // 1. P1-11: Apply profile LIVE via AMD ADLX — MUST succeed & NOT be simulated before running stress!
         var applyRes = bridge.ApplyProfileLive(profile);
         onProgress?.Invoke(applyRes.Message);
+        if (!applyRes.Success || applyRes.SimulatedOnly)
+        {
+            return new GpuStressRunResult
+            {
+                Passed = false,
+                ToolFailedToLaunch = true,
+                Summary = $"Stress GPU annullato: applicazione ADLX non verificata ({applyRes.Message})."
+            };
+        }
 
         DateTime startUtc = DateTime.UtcNow;
         var sw = Stopwatch.StartNew();
@@ -359,8 +368,8 @@ public sealed class RadeonStressAutoTuner
                     if (tel.BoardPowerWatts > peakPower) peakPower = tel.BoardPowerWatts;
                 }
 
-                // Count active GPU load seconds (for GUI launchers, don't burn test time while sitting idle in menu!)
-                bool underLoad = !isGuiLauncher || IsSuperpositionEngineRunning() || tel.GpuLoadPercent >= 40;
+                // P1-11 (T12): Count active GPU load seconds ONLY when live GPU telemetry proves real load >= 40%!
+                bool underLoad = tel.IsLiveData && tel.GpuLoadPercent >= 40;
                 if (underLoad)
                 {
                     activeLoadSeconds += dt;
@@ -395,9 +404,9 @@ public sealed class RadeonStressAutoTuner
                     {
                         procCrashed = true;
                     }
-                    else if (activeLoadSeconds < Math.Min(8.0, sec * 0.4))
+                    else if (activeLoadSeconds < Math.Max(5.0, sec * 0.70))
                     {
-                        // Tool exited before performing real GPU stress! NEVER treat as PASSED!
+                        // P1-11: Tool exited before covering >= 70% of the requested duration! NEVER treat as PASSED!
                         toolFailed = true;
                     }
                     break;
@@ -428,19 +437,29 @@ public sealed class RadeonStressAutoTuner
             bridge.ResetGpuToStockLive();
         }
 
-        // Strict verification: if a GUI launcher timed out with < 5s active 3D load, don't poison AI!
-        if (!tdrDetected && !thermalAbort && !procCrashed && activeLoadSeconds < Math.Min(8.0, sec * 0.4))
+        // Strict verification (P1-11 / T12): require real GPU load >= 40% covering >= 70% of requested duration + live thermal sensor!
+        var verdict = EvaluateGpuStressOutcome(
+            applySucceeded: true,
+            cancelled: ct.IsCancellationRequested,
+            tdrDetected: tdrDetected,
+            thermalAbort: thermalAbort,
+            procCrashed: procCrashed,
+            activeLoadSeconds: activeLoadSeconds,
+            requiredSeconds: sec,
+            peakGpuLoadPct: peakLoad,
+            peakHotspotTempC: peakHot,
+            requireThermalSensor: true);
+        if (!verdict.Passed && !tdrDetected && !thermalAbort && !procCrashed)
         {
             toolFailed = true;
         }
 
-        bool passed = !toolFailed && !tdrDetected && !thermalAbort && !procCrashed && !ct.IsCancellationRequested;
+        bool passed = verdict.Passed;
 
-        // ONLY train RadeonMlEngine when a real test completed or a real crash/TDR/thermal fault happened!
-        // NEVER poison the ML model when the launcher/CLI failed to start!
-        if (!toolFailed && !ct.IsCancellationRequested)
+        // ONLY train RadeonMlEngine when a real test completed with real load & live thermal reading or a real fault happened!
+        if (!toolFailed && !ct.IsCancellationRequested && peakHot > 10)
         {
-            mlEngine.ObserveGpuTest(bridge.DetectedGpu, profile, passed, peakHot > 10 ? peakHot : 75.0, bridge.LastDriverReadback);
+            mlEngine.ObserveGpuTest(bridge.DetectedGpu, profile, passed, peakHot, bridge.LastDriverReadback);
         }
 
         string learned = mlEngine.GetLearnedLimitsSummary(bridge.DetectedGpu);
@@ -471,6 +490,36 @@ public sealed class RadeonStressAutoTuner
             ActiveLoadSeconds = Math.Round(activeLoadSeconds, 1),
             Summary = summary
         };
+    }
+
+    /// <summary>
+    /// P1-11 (T12) Deterministic GPU stress test outcome evaluator.
+    /// Rejects certification when GPU load stayed below 40%, active load duration failed to cover
+    /// >= 70% of requiredSeconds (e.g. 8s out of 120s MUST fail!), or required thermal telemetry was missing.
+    /// </summary>
+    public static (bool Passed, string Reason) EvaluateGpuStressOutcome(
+        bool applySucceeded,
+        bool cancelled,
+        bool tdrDetected,
+        bool thermalAbort,
+        bool procCrashed,
+        double activeLoadSeconds,
+        int requiredSeconds,
+        int peakGpuLoadPct,
+        double peakHotspotTempC = 65.0,
+        bool requireThermalSensor = false)
+    {
+        if (!applySucceeded) return (false, "Applicazione profilo GPU non verificata");
+        if (cancelled) return (false, "Annullato dall'utente");
+        if (thermalAbort) return (false, "Abort termico GPU");
+        if (tdrDetected) return (false, "Driver Timeout TDR 4101 rilevato");
+        if (procCrashed) return (false, "Processo stress GPU terminato con errore");
+        if (requireThermalSensor && peakHotspotTempC <= 10.0)
+            return (false, "Inconclusive: sensore termico Hotspot GPU assente durante la prova");
+        double minLoadSec = Math.Max(Math.Min(requiredSeconds, 5.0), requiredSeconds * 0.70);
+        if (peakGpuLoadPct < 40 || activeLoadSeconds < minLoadSec)
+            return (false, $"Carico GPU insufficiente (picco {peakGpuLoadPct}%, attivo {activeLoadSeconds:F1}s/{minLoadSec:F1}s min richiesti su {requiredSeconds}s)");
+        return (true, "OK");
     }
 
     private static Process? StartToolProcess(GpuStressToolKind kind, string executablePath, int sec, out string? error)

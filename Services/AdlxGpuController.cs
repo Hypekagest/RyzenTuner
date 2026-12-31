@@ -23,6 +23,8 @@ public sealed class AdlxGpuController : IDisposable
 
     public bool IsAvailable => _system != IntPtr.Zero && _gpu != IntPtr.Zero && _tuningSvc != IntPtr.Zero;
     public string AdlxGpuName { get; private set; } = string.Empty;
+    public int AdlxPciDeviceId { get; private set; }
+    public string AdlxPnpString { get; private set; } = string.Empty;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct AdlxIntRange
@@ -108,12 +110,12 @@ public sealed class AdlxGpuController : IDisposable
         }
     }
 
-    public AdlxGpuController(string? preferredAdapterName = null)
+    public AdlxGpuController(string? preferredAdapterName = null, int preferredPciDeviceId = 0)
     {
-        TryInitialize(preferredAdapterName);
+        TryInitialize(preferredAdapterName, preferredPciDeviceId);
     }
 
-    private void TryInitialize(string? preferredAdapterName)
+    private void TryInitialize(string? preferredAdapterName, int preferredPciDeviceId)
     {
         lock (_sync)
         {
@@ -148,6 +150,13 @@ public sealed class AdlxGpuController : IDisposable
                     uint count = V<FnGetUInt>(pGpuList, 3)(pGpuList);
                     IntPtr firstSupported = IntPtr.Zero;
                     string firstName = string.Empty;
+                    int firstDevId = 0;
+                    string firstPnp = string.Empty;
+                    IntPtr nameMatched = IntPtr.Zero;
+                    string nameMatchedLabel = string.Empty;
+                    int nameMatchedDevId = 0;
+                    string nameMatchedPnp = string.Empty;
+                    int supportedCount = 0;
 
                     for (uint i = 0; i < count; i++)
                     {
@@ -159,22 +168,41 @@ public sealed class AdlxGpuController : IDisposable
                         if (V<FnGetOutPtr>(pCand, 9)(pCand, out IntPtr pPnp) == 0 && pPnp != IntPtr.Zero)
                             pnp = Marshal.PtrToStringAnsi(pPnp) ?? string.Empty;
 
-                        var gen = RadeonGpuBridge.DetectRdnaGeneration(name, ParseDevId(pnp));
+                        int candDevId = ParseDevId(pnp);
+                        var gen = RadeonGpuBridge.DetectRdnaGeneration(name, candDevId);
                         if (gen != RadeonRdnaGeneration.Unsupported)
                         {
-                            if (!string.IsNullOrWhiteSpace(preferredAdapterName) &&
-                                name.Contains(preferredAdapterName, StringComparison.OrdinalIgnoreCase))
+                            supportedCount++;
+                            // Priority 1: Exact PCI DeviceID match (prevents cross-GPU writes on multi-GPU systems!)
+                            if (preferredPciDeviceId > 0 && candDevId == preferredPciDeviceId)
                             {
                                 SafeRelease(ref firstSupported);
+                                SafeRelease(ref nameMatched);
                                 _gpu = pCand;
                                 AdlxGpuName = name;
+                                AdlxPciDeviceId = candDevId;
+                                AdlxPnpString = pnp;
                                 break;
+                            }
+
+                            // Priority 2: Exact/contains adapter name match
+                            if (nameMatched == IntPtr.Zero &&
+                                !string.IsNullOrWhiteSpace(preferredAdapterName) &&
+                                name.Contains(preferredAdapterName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                nameMatched = pCand;
+                                nameMatchedLabel = name;
+                                nameMatchedDevId = candDevId;
+                                nameMatchedPnp = pnp;
+                                continue;
                             }
 
                             if (firstSupported == IntPtr.Zero)
                             {
                                 firstSupported = pCand;
                                 firstName = name;
+                                firstDevId = candDevId;
+                                firstPnp = pnp;
                             }
                             else
                             {
@@ -187,10 +215,27 @@ public sealed class AdlxGpuController : IDisposable
                         }
                     }
 
-                    if (_gpu == IntPtr.Zero && firstSupported != IntPtr.Zero)
+                    if (_gpu == IntPtr.Zero && nameMatched != IntPtr.Zero)
                     {
+                        SafeRelease(ref firstSupported);
+                        _gpu = nameMatched;
+                        AdlxGpuName = nameMatchedLabel;
+                        AdlxPciDeviceId = nameMatchedDevId;
+                        AdlxPnpString = nameMatchedPnp;
+                    }
+                    else if (_gpu == IntPtr.Zero && firstSupported != IntPtr.Zero && supportedCount == 1)
+                    {
+                        // Single supported discrete Radeon GPU on system -> unambiguous match
                         _gpu = firstSupported;
                         AdlxGpuName = firstName;
+                        AdlxPciDeviceId = firstDevId;
+                        AdlxPnpString = firstPnp;
+                    }
+                    else
+                    {
+                        // Multi-GPU ambiguity with neither PCI DevID nor adapter name matching -> fail closed!
+                        SafeRelease(ref firstSupported);
+                        SafeRelease(ref nameMatched);
                     }
                 }
                 finally
@@ -238,11 +283,14 @@ public sealed class AdlxGpuController : IDisposable
                 return new RadeonDriverReadback { IsAvailable = false, Summary = "ADLX non disponibile (solo modalità XML)." };
             }
 
-            int minClk = 500, maxClk = 2400, volt = 1100, vramClk = 2000, vramTiming = 0, pl = 0;
+            // Start from explicit unknown/zero values + per-block validity flags so failed driver queries
+            // are NEVER presented as real live hardware data!
+            int minClk = 0, maxClk = 0, volt = 0, vramClk = 0, vramTiming = 0, pl = 0;
             int minClkLo = 500, minClkHi = 3000, maxClkLo = 500, maxClkHi = 3000;
             int voltLo = 825, voltHi = 1200, vramLo = 1500, vramHi = 2750, plLo = -10, plHi = 15;
             int fanSpdLo = 20, fanSpdHi = 100, fanTmpLo = 25, fanTmpHi = 100;
             bool zeroRpm = false, zeroRpmSup = false, isAtFactory = true, hasFanCurve = false;
+            bool gotGfx = false, gotVram = false, gotPower = false, gotFan = false;
             var fanPoints = new List<RadeonFanCurvePoint>();
 
             try
@@ -259,11 +307,12 @@ public sealed class AdlxGpuController : IDisposable
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualGraphicsTuning2", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
                             if (V<FnGetRange>(pIfc, 3)(pIfc, out var rMin) == 0) { minClkLo = rMin.MinValue; minClkHi = rMin.MaxValue; }
-                            V<FnGetInt>(pIfc, 4)(pIfc, out minClk);
+                            int rGetMin = V<FnGetInt>(pIfc, 4)(pIfc, out minClk);
                             if (V<FnGetRange>(pIfc, 6)(pIfc, out var rMax) == 0) { maxClkLo = rMax.MinValue; maxClkHi = rMax.MaxValue; }
-                            V<FnGetInt>(pIfc, 7)(pIfc, out maxClk);
+                            int rGetMax = V<FnGetInt>(pIfc, 7)(pIfc, out maxClk);
                             if (V<FnGetRange>(pIfc, 9)(pIfc, out var rVlt) == 0) { voltLo = rVlt.MinValue; voltHi = rVlt.MaxValue; }
-                            V<FnGetInt>(pIfc, 10)(pIfc, out volt);
+                            int rGetVolt = V<FnGetInt>(pIfc, 10)(pIfc, out volt);
+                            gotGfx = rGetMax == 0 && rGetVolt == 0 && (rGetMin == 0 || maxClkLo < 0 || maxClkHi <= 1200);
                         }
                     }
                     finally { SafeRelease(ref pIfc); SafeRelease(ref pRaw); }
@@ -277,8 +326,9 @@ public sealed class AdlxGpuController : IDisposable
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualVRAMTuning2", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
                             if (V<FnGetRange>(pIfc, 7)(pIfc, out var rVr) == 0) { vramLo = rVr.MinValue; vramHi = rVr.MaxValue; }
-                            V<FnGetInt>(pIfc, 8)(pIfc, out vramClk);
+                            int rGetVram = V<FnGetInt>(pIfc, 8)(pIfc, out vramClk);
                             V<FnGetInt>(pIfc, 5)(pIfc, out vramTiming);
+                            gotVram = rGetVram == 0;
                         }
                     }
                     finally { SafeRelease(ref pIfc); SafeRelease(ref pRaw); }
@@ -292,7 +342,7 @@ public sealed class AdlxGpuController : IDisposable
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualPowerTuning", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
                             if (V<FnGetRange>(pIfc, 3)(pIfc, out var rPl) == 0) { plLo = rPl.MinValue; plHi = rPl.MaxValue; }
-                            V<FnGetInt>(pIfc, 4)(pIfc, out pl);
+                            gotPower = V<FnGetInt>(pIfc, 4)(pIfc, out pl) == 0;
                         }
                     }
                     finally { SafeRelease(ref pIfc); SafeRelease(ref pRaw); }
@@ -309,9 +359,14 @@ public sealed class AdlxGpuController : IDisposable
                             {
                                 fanSpdLo = rSpd.MinValue; fanSpdHi = rSpd.MaxValue;
                                 fanTmpLo = rTmp.MinValue; fanTmpHi = rTmp.MaxValue;
+                                gotFan = true;
                             }
                             if (V<FnGetBool>(pIfc, 8)(pIfc, out byte zSup) == 0) zeroRpmSup = zSup != 0;
-                            if (zeroRpmSup && V<FnGetBool>(pIfc, 9)(pIfc, out byte zCur) == 0) zeroRpm = zCur != 0;
+                            if (zeroRpmSup && V<FnGetBool>(pIfc, 9)(pIfc, out byte zCur) == 0)
+                            {
+                                zeroRpm = zCur != 0;
+                                gotFan = true;
+                            }
 
                             if (V<FnGetOutPtr>(pIfc, 4)(pIfc, out IntPtr pStates) == 0 && pStates != IntPtr.Zero)
                             {
@@ -332,6 +387,7 @@ public sealed class AdlxGpuController : IDisposable
                                         }
                                     }
                                     hasFanCurve = fanPoints.Count >= 5;
+                                    if (hasFanCurve) gotFan = true;
                                 }
                                 finally { SafeRelease(ref pStates); }
                             }
@@ -342,18 +398,42 @@ public sealed class AdlxGpuController : IDisposable
             }
             catch { }
 
+            bool anyValid = gotGfx || gotVram || gotPower || gotFan;
+            if (!anyValid)
+            {
+                return new RadeonDriverReadback
+                {
+                    IsAvailable = false,
+                    PciDeviceId = AdlxPciDeviceId,
+                    GpuUniqueId = AdlxPnpString,
+                    Summary = "Lettura ADLX fallita su tutti i sottosistemi (GFX/VRAM/Power/Fan non disponibili)."
+                };
+            }
+
             string fanText = fanPoints.Count >= 5
                 ? $"Fan 5pt: {fanPoints[0].TempC}°C/{fanPoints[0].FanPercent}% → {fanPoints[4].TempC}°C/{fanPoints[4].FanPercent}%"
-                : "Fan Stock";
+                : (gotFan ? "Fan Stock" : "Fan N/D");
 
-            bool isCoreOffset = maxClkLo < 0 || maxClkHi <= 1200;
-            string coreSummary = isCoreOffset
-                ? $"Core Offset {maxClk:+#;-#;0} MHz @ {volt:+#;-#;0} mV"
-                : $"Core {minClk}–{maxClk} MHz @ {volt} mV";
+            bool isCoreOffset = gotGfx && (maxClkLo < 0 || maxClkHi <= 1200);
+            string coreSummary = !gotGfx
+                ? "Core N/D"
+                : (isCoreOffset
+                    ? $"Core Offset {maxClk:+#;-#;0} MHz @ {volt:+#;-#;0} mV"
+                    : $"Core {minClk}–{maxClk} MHz @ {volt} mV");
+            string vramSummary = gotVram
+                ? $"VRAM Target {vramClk} MHz (Fast Timing {(vramTiming > 0 ? "ON" : "Default")})"
+                : "VRAM N/D";
+            string plSummary = gotPower ? $"PL {pl:+#;-#;0}%" : "PL N/D";
 
             return new RadeonDriverReadback
             {
                 IsAvailable = true,
+                HasGfxReadback = gotGfx,
+                HasVramReadback = gotVram,
+                HasPowerReadback = gotPower,
+                HasFanReadback = gotFan,
+                PciDeviceId = AdlxPciDeviceId,
+                GpuUniqueId = AdlxPnpString,
                 IsAtFactory = isAtFactory,
                 MinCoreClockMHz = minClk,
                 MaxCoreClockMHz = maxClk,
@@ -379,7 +459,7 @@ public sealed class AdlxGpuController : IDisposable
                 HwFanSpeedHi = fanSpdHi,
                 HwFanTempLo = fanTmpLo,
                 HwFanTempHi = fanTmpHi,
-                Summary = $"Driver ADLX Attivo ({(isAtFactory ? "STOCK" : "CUSTOM LIVE")}): {coreSummary} • VRAM Target {vramClk} MHz (Fast Timing {(vramTiming > 0 ? "ON" : "Default")}) • PL {pl:+#;-#;0}% • Zero-RPM {(zeroRpm ? "ON" : "OFF")} • {fanText}"
+                Summary = $"Driver ADLX Attivo ({(isAtFactory ? "STOCK" : "CUSTOM LIVE")}): {coreSummary} • {vramSummary} • {plSummary} • Zero-RPM {(zeroRpm ? "ON" : "OFF")} • {fanText}"
             };
         }
     }
@@ -402,6 +482,8 @@ public sealed class AdlxGpuController : IDisposable
 
             var applied = new List<string>();
             var failed = new List<string>();
+            int? expMax = null, expMin = null, expVolt = null, expVram = null, expPl = null;
+            bool? expFastTiming = null, expZeroRpm = null;
 
             try
             {
@@ -413,45 +495,63 @@ public sealed class AdlxGpuController : IDisposable
                     {
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualGraphicsTuning2", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
-                            int maxLo = Math.Min(rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi);
-                            int maxHi = Math.Max(rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi);
-                            int targetMax = RadeonGpuBridge.SafeClamp(safe.MaxCoreClockMHz, maxLo, maxHi);
-                            int minLo = Math.Min(rbBefore.HwMinCoreLo, rbBefore.HwMinCoreHi);
-                            int minHi = Math.Max(rbBefore.HwMinCoreLo, rbBefore.HwMinCoreHi);
-                            int targetMin = rbBefore.UsesCoreClockOffsetMHz
-                                ? RadeonGpuBridge.SafeClamp(safe.MinCoreClockMHz, minLo, minHi)
-                                : RadeonGpuBridge.SafeClamp(safe.MinCoreClockMHz, minLo, Math.Max(minLo, targetMax - 100));
-
-                            // Guard RDNA 4 negative offset (-200..0 mV) vs RDNA 2/3 absolute mV (825..1200 mV) so bounds never invert!
-                            bool canApplyVoltage = true;
-                            int vLo = rbBefore.HwVoltageLo <= rbBefore.HwVoltageHi ? rbBefore.HwVoltageLo : env.MinSafeVoltageMv;
-                            int vHi = rbBefore.HwVoltageLo <= rbBefore.HwVoltageHi ? rbBefore.HwVoltageHi : env.MaxSafeVoltageMv;
-                            if (env.UsesVoltageOffsetMv && !rbBefore.UsesVoltageOffsetMvFromHw)
+                            // Strict intersection between Safety Envelope and live ADLX hardware ranges:
+                            // if the intersection is empty (e.g. inverted or mismatched offset vs absolute ranges), reject explicitly!
+                            int envCoreLo = rbBefore.UsesCoreClockOffsetMHz ? -300 : env.MinCoreClockMHz;
+                            int envCoreHi = rbBefore.UsesCoreClockOffsetMHz ? 300 : env.HardMaxCoreClockMHz;
+                            if (!rbBefore.HasGfxReadback ||
+                                !RadeonGpuBridge.TryIntersectRange(envCoreLo, envCoreHi, rbBefore.HwMaxCoreLo, rbBefore.HwMaxCoreHi, out int maxLo, out int maxHi))
                             {
-                                // RDNA 4 offset mode cannot safely write negative mV into an absolute positive-mV ADLX slot
-                                canApplyVoltage = false;
-                            }
-                            int targetVolt = canApplyVoltage ? RadeonGpuBridge.SafeClamp(safe.CoreVoltageOrOffsetMv, vLo, vHi) : 0;
-
-                            if (rbBefore.UsesCoreClockOffsetMHz)
-                            {
-                                // RDNA 4 (RX 9000): apply core clock offset directly
-                                if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"CoreOffset {targetMax:+#;-#;0}MHz"); else failed.Add("CoreOffset");
-                            }
-                            else if (targetMax >= rbBefore.MinCoreClockMHz)
-                            {
-                                if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"Max {targetMax}MHz"); else failed.Add("CoreMax");
-                                if (V<FnSetInt>(pIfc, 5)(pIfc, targetMin) == 0) applied.Add($"Min {targetMin}MHz"); else failed.Add("CoreMin");
+                                failed.Add("CoreRangeEmptyIntersection");
                             }
                             else
                             {
-                                if (V<FnSetInt>(pIfc, 5)(pIfc, targetMin) == 0) applied.Add($"Min {targetMin}MHz"); else failed.Add("CoreMin");
-                                if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"Max {targetMax}MHz"); else failed.Add("CoreMax");
-                            }
+                                int targetMax = Math.Clamp(safe.MaxCoreClockMHz, maxLo, maxHi);
+                                int targetMin = rbBefore.UsesCoreClockOffsetMHz
+                                    ? (RadeonGpuBridge.TryIntersectRange(-300, 300, rbBefore.HwMinCoreLo, rbBefore.HwMinCoreHi, out int minLoOff, out int minHiOff)
+                                        ? Math.Clamp(safe.MinCoreClockMHz, minLoOff, minHiOff)
+                                        : 0)
+                                    : (RadeonGpuBridge.TryIntersectRange(500, Math.Max(500, targetMax - 100), rbBefore.HwMinCoreLo, rbBefore.HwMinCoreHi, out int minLoAbs, out int minHiAbs)
+                                        ? Math.Clamp(safe.MinCoreClockMHz, minLoAbs, minHiAbs)
+                                        : rbBefore.HwMinCoreLo);
 
-                            if (canApplyVoltage)
-                            {
-                                if (V<FnSetInt>(pIfc, 11)(pIfc, targetVolt) == 0) applied.Add($"Volt {targetVolt}mV"); else failed.Add("Voltage");
+                                bool canApplyVoltage = RadeonGpuBridge.TryIntersectRange(env.MinSafeVoltageMv, env.MaxSafeVoltageMv, rbBefore.HwVoltageLo, rbBefore.HwVoltageHi, out int vLo, out int vHi);
+                                if (env.UsesVoltageOffsetMv != rbBefore.UsesVoltageOffsetMvFromHw)
+                                {
+                                    canApplyVoltage = false;
+                                }
+                                int targetVolt = canApplyVoltage ? Math.Clamp(safe.CoreVoltageOrOffsetMv, vLo, vHi) : 0;
+
+                                if (rbBefore.UsesCoreClockOffsetMHz)
+                                {
+                                    expMax = targetMax;
+                                    if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"CoreOffset {targetMax:+#;-#;0}MHz"); else failed.Add("CoreOffset");
+                                }
+                                else if (targetMax >= rbBefore.MinCoreClockMHz)
+                                {
+                                    expMax = targetMax;
+                                    expMin = targetMin;
+                                    if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"Max {targetMax}MHz"); else failed.Add("CoreMax");
+                                    if (V<FnSetInt>(pIfc, 5)(pIfc, targetMin) == 0) applied.Add($"Min {targetMin}MHz"); else failed.Add("CoreMin");
+                                }
+                                else
+                                {
+                                    expMin = targetMin;
+                                    expMax = targetMax;
+                                    if (V<FnSetInt>(pIfc, 5)(pIfc, targetMin) == 0) applied.Add($"Min {targetMin}MHz"); else failed.Add("CoreMin");
+                                    if (V<FnSetInt>(pIfc, 8)(pIfc, targetMax) == 0) applied.Add($"Max {targetMax}MHz"); else failed.Add("CoreMax");
+                                }
+
+                                if (canApplyVoltage)
+                                {
+                                    expVolt = targetVolt;
+                                    if (V<FnSetInt>(pIfc, 11)(pIfc, targetVolt) == 0) applied.Add($"Volt {targetVolt}mV"); else failed.Add("Voltage");
+                                }
+                                else
+                                {
+                                    // P1-13: Never silently omit requested voltage when driver range/type is incompatible!
+                                    failed.Add("Voltage(incompatibile/non esposto)");
+                                }
                             }
                         }
                     }
@@ -465,13 +565,29 @@ public sealed class AdlxGpuController : IDisposable
                     {
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualVRAMTuning2", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
-                            int targetVram = RadeonGpuBridge.SafeClamp(safe.VramClockMHz, rbBefore.HwVramLo, rbBefore.HwVramHi);
-                            if (V<FnSetInt>(pIfc, 9)(pIfc, targetVram) == 0) applied.Add($"VRAM {targetVram}MHz"); else failed.Add("VRAM");
+                            // P1-13: Verify valid driver VRAM range BEFORE clamping/writing!
+                            if (!rbBefore.HasVramReadback || rbBefore.HwVramHi <= rbBefore.HwVramLo)
+                            {
+                                failed.Add("VRAM(range driver assente)");
+                            }
+                            else
+                            {
+                                int targetVram = RadeonGpuBridge.SafeClamp(safe.VramClockMHz, rbBefore.HwVramLo, rbBefore.HwVramHi);
+                                expVram = targetVram;
+                                if (V<FnSetInt>(pIfc, 9)(pIfc, targetVram) == 0) applied.Add($"VRAM {targetVram}MHz"); else failed.Add("VRAM");
+                            }
 
                             if (V<FnGetBool>(pIfc, 3)(pIfc, out byte supTim) == 0 && supTim != 0)
                             {
                                 int timMode = safe.VramFastTiming ? 1 : 0; // 1 = MEMORYTIMING_FAST_TIMING, 0 = DEFAULT
+                                expFastTiming = safe.VramFastTiming;
                                 if (V<FnSetInt>(pIfc, 6)(pIfc, timMode) == 0) applied.Add(safe.VramFastTiming ? "FastTiming ON" : "Timing Default");
+                                else failed.Add("FastTiming");
+                            }
+                            else if (safe.VramFastTiming)
+                            {
+                                // P1-13: Requested FastTiming ON when not exposed by driver MUST be flagged!
+                                failed.Add("FastTiming(non esposto)");
                             }
                         }
                     }
@@ -486,6 +602,7 @@ public sealed class AdlxGpuController : IDisposable
                         if (V<FnQueryInterface>(pRaw, 2)(pRaw, "IADLXManualPowerTuning", out pIfc) == 0 && pIfc != IntPtr.Zero)
                         {
                             int targetPl = RadeonGpuBridge.SafeClamp(safe.PowerLimitPercent, rbBefore.HwPowerLimitLo, rbBefore.HwPowerLimitHi);
+                            expPl = targetPl;
                             if (V<FnSetInt>(pIfc, 5)(pIfc, targetPl) == 0) applied.Add($"PL {targetPl:+#;-#;0}%"); else failed.Add("PowerLimit");
                         }
                     }
@@ -502,8 +619,11 @@ public sealed class AdlxGpuController : IDisposable
                             bool desiredZeroRpm = !safe.FixedFanSpeedEnabled && safe.ZeroRpmEnabled;
                             if (rbBefore.ZeroRpmSupported)
                             {
+                                expZeroRpm = desiredZeroRpm;
                                 if (V<FnSetBool>(pIfc, 10)(pIfc, (byte)(desiredZeroRpm ? 1 : 0)) == 0)
                                     applied.Add($"ZeroRPM {(desiredZeroRpm ? "ON" : "OFF")}");
+                                else
+                                    failed.Add("ZeroRPM");
                             }
 
                             if (safe.FixedFanSpeedEnabled || (safe.CustomFanCurveEnabled && safe.FanTempsC.Length >= 5 && safe.FanSpeedsPct.Length >= 5))
@@ -568,19 +688,116 @@ public sealed class AdlxGpuController : IDisposable
                 return (new SmuApplyResult { Success = false, Message = $"Errore ADLX: {ex.Message}" }, rbErr);
             }
 
-            // Fresh readback directly from AMD Adrenalin driver to PROVE real persistence!
+            // Fresh readback directly from AMD Adrenalin driver + strict parameter-by-parameter verification!
             var rbAfter = ReadDriverState();
-            bool verified = applied.Count > 0;
+            var mismatches = VerifyReadbackMatchesTargets(
+                rbAfter,
+                rbBefore.UsesCoreClockOffsetMHz,
+                expMax,
+                expMin,
+                expVolt,
+                expVram,
+                expFastTiming,
+                expPl,
+                expZeroRpm);
+
+            bool verified = applied.Count > 0 && failed.Count == 0 && mismatches.Count == 0;
             string noteIdle = rbAfter.VramClockMHz > 2000
                 ? " (Nota: in idle il sensore VRAM può scendere per risparmio energetico, ma sale al target sotto carico 3D!)"
                 : string.Empty;
 
-            string msg = verified
-                ? $"✓ ADLX LIVE VERIFICATO ({AdlxGpuName}): Core {rbAfter.MinCoreClockMHz}–{rbAfter.MaxCoreClockMHz} MHz @ {rbAfter.CoreVoltageMv} mV • VRAM Target {rbAfter.VramClockMHz} MHz (Fast Timing {(rbAfter.VramFastTiming ? "ON" : "Default")}) • PL {rbAfter.PowerLimitPercent:+#;-#;0}% • Zero-RPM {(rbAfter.ZeroRpmEnabled ? "ON" : "OFF")}.{noteIdle}"
-                : $"Nessun parametro GPU applicato ({string.Join(", ", failed)}).";
+            string msg;
+            if (verified)
+            {
+                string coreDisp = rbAfter.UsesCoreClockOffsetMHz
+                    ? $"Core Offset {rbAfter.MaxCoreClockMHz:+#;-#;0} MHz @ {rbAfter.CoreVoltageMv:+#;-#;0} mV"
+                    : $"Core {rbAfter.MinCoreClockMHz}–{rbAfter.MaxCoreClockMHz} MHz @ {rbAfter.CoreVoltageMv} mV";
+                msg = $"✓ ADLX LIVE VERIFICATO ({AdlxGpuName}): {coreDisp} • VRAM Target {rbAfter.VramClockMHz} MHz (Fast Timing {(rbAfter.VramFastTiming ? "ON" : "Default")}) • PL {rbAfter.PowerLimitPercent:+#;-#;0}% • Zero-RPM {(rbAfter.ZeroRpmEnabled ? "ON" : "OFF")}.{noteIdle}";
+            }
+            else
+            {
+                var reasons = new List<string>();
+                if (failed.Count > 0) reasons.Add($"rifiutati: {string.Join(", ", failed)}");
+                if (mismatches.Count > 0) reasons.Add($"mismatch readback: {string.Join(", ", mismatches)}");
+                if (reasons.Count == 0) reasons.Add("nessun parametro applicato");
+                msg = $"⚠ ADLX apply parziale/non verificato su {AdlxGpuName} ({string.Join(" | ", reasons)}).";
+            }
 
             return (new SmuApplyResult { Success = verified, SimulatedOnly = false, Message = msg }, rbAfter);
         }
+    }
+
+    /// <summary>
+    /// Compares every requested GPU tuning parameter against the fresh ADLX driver readback.
+    /// Returns an empty list ONLY when all attempted parameters match the live driver state within step tolerance.
+    /// </summary>
+    public static List<string> VerifyReadbackMatchesTargets(
+        RadeonDriverReadback readback,
+        bool coreOffsetMode,
+        int? expectedMaxCoreMHz,
+        int? expectedMinCoreMHz,
+        int? expectedVoltageMv,
+        int? expectedVramMHz,
+        bool? expectedFastTiming,
+        int? expectedPowerLimitPct,
+        bool? expectedZeroRpm)
+    {
+        var mismatches = new List<string>();
+        if (!readback.IsAvailable)
+        {
+            mismatches.Add("Readback ADLX non disponibile");
+            return mismatches;
+        }
+
+        const int clockTolMHz = 10;
+        const int voltTolMv = 10;
+
+        if ((expectedMaxCoreMHz.HasValue || expectedMinCoreMHz.HasValue || expectedVoltageMv.HasValue) && !readback.HasGfxReadback)
+        {
+            mismatches.Add("Readback GFX non valido/assente");
+        }
+        else
+        {
+            if (expectedMaxCoreMHz.HasValue && Math.Abs(readback.MaxCoreClockMHz - expectedMaxCoreMHz.Value) > clockTolMHz)
+                mismatches.Add($"{(coreOffsetMode ? "CoreOffset" : "CoreMax")} atteso={expectedMaxCoreMHz.Value} letto={readback.MaxCoreClockMHz}");
+
+            if (!coreOffsetMode && expectedMinCoreMHz.HasValue && Math.Abs(readback.MinCoreClockMHz - expectedMinCoreMHz.Value) > clockTolMHz)
+                mismatches.Add($"CoreMin atteso={expectedMinCoreMHz.Value} letto={readback.MinCoreClockMHz}");
+
+            if (expectedVoltageMv.HasValue && Math.Abs(readback.CoreVoltageMv - expectedVoltageMv.Value) > voltTolMv)
+                mismatches.Add($"Volt atteso={expectedVoltageMv.Value} letto={readback.CoreVoltageMv}");
+        }
+
+        if ((expectedVramMHz.HasValue || expectedFastTiming.HasValue) && !readback.HasVramReadback)
+        {
+            mismatches.Add("Readback VRAM non valido/assente");
+        }
+        else
+        {
+            if (expectedVramMHz.HasValue && Math.Abs(readback.VramClockMHz - expectedVramMHz.Value) > clockTolMHz)
+                mismatches.Add($"VRAM atteso={expectedVramMHz.Value} letto={readback.VramClockMHz}");
+
+            if (expectedFastTiming.HasValue && readback.VramFastTiming != expectedFastTiming.Value)
+                mismatches.Add($"FastTiming atteso={expectedFastTiming.Value} letto={readback.VramFastTiming}");
+        }
+
+        if (expectedPowerLimitPct.HasValue)
+        {
+            if (!readback.HasPowerReadback)
+                mismatches.Add("Readback PowerLimit non valido/assente");
+            else if (readback.PowerLimitPercent != expectedPowerLimitPct.Value)
+                mismatches.Add($"PL atteso={expectedPowerLimitPct.Value}% letto={readback.PowerLimitPercent}%");
+        }
+
+        if (expectedZeroRpm.HasValue && readback.ZeroRpmSupported)
+        {
+            if (!readback.HasFanReadback)
+                mismatches.Add("Readback Fan/ZeroRPM non valido/assente");
+            else if (readback.ZeroRpmEnabled != expectedZeroRpm.Value)
+                mismatches.Add($"ZeroRPM atteso={expectedZeroRpm.Value} letto={readback.ZeroRpmEnabled}");
+        }
+
+        return mismatches;
     }
 
     public (SmuApplyResult Result, RadeonDriverReadback Readback) ResetToFactoryLive()
@@ -641,8 +858,9 @@ public sealed class AdlxGpuController : IDisposable
                 int rVolt = V<FnGetInt>(pMet, 13)(pMet, out int voltMv);
 
                 double powerW = (rTbp == 0 && tbp > 0.1) ? tbp : (rPwr == 0 && gpuPwr >= 0 ? gpuPwr : 0);
-                double edgeC = rEdge == 0 ? edge : 0;
-                double hotC = (rHot == 0 && hot > 10) ? hot : edgeC;
+                double edgeC = (rEdge == 0 && edge > 10) ? edge : 0;
+                // NEVER substitute Edge temperature when Hotspot sensor is unavailable (would fabricate ΔT = 0°C!)
+                double hotC = (rHot == 0 && hot > 10) ? hot : 0;
                 double delta = (hotC > 10 && edgeC > 10) ? Math.Max(0, hotC - edgeC) : 0;
                 var (pasteText, pasteHex) = RadeonGpuBridge.EvaluateThermalPasteHealth(delta, hotC);
 

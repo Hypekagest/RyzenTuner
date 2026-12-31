@@ -1,12 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -16,15 +19,15 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Hypekagest")]
 [assembly: AssemblyProduct("RyzenTuner by Hypekagest")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Hypekagest. Tutti i diritti riservati.")]
-[assembly: AssemblyVersion("5.1.45.0")]
-[assembly: AssemblyFileVersion("5.1.45.0")]
+[assembly: AssemblyVersion("5.1.46.0")]
+[assembly: AssemblyFileVersion("5.1.46.0")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace RyzenTunerSetup
 {
     internal static class Program
     {
-        public const string AppVersion = "5.1.45";
+        public const string AppVersion = "5.1.46";
         public const string BuildChannel = "STABLE";
         public static bool IsTestChannel { get { return string.Equals(BuildChannel, "TEST", StringComparison.OrdinalIgnoreCase); } }
         public const string AppDisplayName = "RyzenTuner";
@@ -139,9 +142,36 @@ namespace RyzenTunerSetup
             return false;
         }
 
-        public static bool StopRunningRyzenTuner(out bool stillRunning)
+        private static bool ProcessBelongsToTargetDir(Process p, string normRoot)
+        {
+            // P0-09 FAIL-CLOSED: NEVER kill a process whose executable path cannot be positively verified
+            // to reside inside the target installation directory!
+            if (string.IsNullOrEmpty(normRoot)) return false;
+            try
+            {
+                string exe = p.MainModule != null ? p.MainModule.FileName : null;
+                if (string.IsNullOrEmpty(exe)) return false;
+                return Path.GetFullPath(exe).StartsWith(normRoot, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool StopRunningRyzenTuner(out bool stillRunning, string targetInstallDir = null)
         {
             stillRunning = false;
+            string normRoot = null;
+            if (!string.IsNullOrWhiteSpace(targetInstallDir))
+            {
+                try
+                {
+                    normRoot = Path.GetFullPath(targetInstallDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                }
+                catch { }
+            }
+
             try
             {
                 Process[] procs = Process.GetProcessesByName("RyzenTuner");
@@ -149,6 +179,7 @@ namespace RyzenTunerSetup
                 {
                     try
                     {
+                        if (!ProcessBelongsToTargetDir(p, normRoot)) continue;
                         p.CloseMainWindow();
                         if (!p.WaitForExit(2500)) p.Kill();
                     }
@@ -158,14 +189,22 @@ namespace RyzenTunerSetup
                 Process[] hosts = Process.GetProcessesByName("RyzenTuner.SmuHost");
                 foreach (Process p in hosts)
                 {
-                    try { p.Kill(); } catch { }
+                    try
+                    {
+                        if (!ProcessBelongsToTargetDir(p, normRoot)) continue;
+                        p.Kill();
+                    }
+                    catch { }
                     finally { p.Dispose(); }
                 }
                 Thread.Sleep(350);
 
                 Process[] remain = Process.GetProcessesByName("RyzenTuner");
-                stillRunning = remain.Length > 0;
-                foreach (Process p in remain) p.Dispose();
+                foreach (Process p in remain)
+                {
+                    if (ProcessBelongsToTargetDir(p, normRoot)) stillRunning = true;
+                    p.Dispose();
+                }
             }
             catch { }
             return !stillRunning;
@@ -184,7 +223,7 @@ namespace RyzenTunerSetup
             {
                 if (onProgress != null) onProgress(5, "Chiusura eventuali istanze di RyzenTuner in esecuzione...");
                 bool stillRunning;
-                if (!StopRunningRyzenTuner(out stillRunning) && stillRunning)
+                if (!StopRunningRyzenTuner(out stillRunning, installDir) && stillRunning)
                 {
                     errorMessage = "RyzenTuner è attualmente in esecuzione come Amministratore. Chiudilo prima di avviare l'installazione.";
                     return false;
@@ -195,6 +234,7 @@ namespace RyzenTunerSetup
                 if (!fullInstallRoot.EndsWith(Path.DirectorySeparatorChar.ToString()))
                     fullInstallRoot += Path.DirectorySeparatorChar;
 
+                var installedManifest = new List<string>();
                 if (onProgress != null) onProgress(15, "Estrazione del pacchetto RyzenTuner v" + AppVersion + "...");
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream resStream = asm.GetManifestResourceStream(PayloadResourceName))
@@ -227,6 +267,7 @@ namespace RyzenTunerSetup
                                 string parent = Path.GetDirectoryName(destPath);
                                 if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
                                 entry.ExtractToFile(destPath, true);
+                                installedManifest.Add(rel.TrimStart(Path.DirectorySeparatorChar));
                             }
                             done++;
                             int pct = 15 + (int)(done * 65.0 / total);
@@ -240,6 +281,7 @@ namespace RyzenTunerSetup
                 if (IsTestChannel)
                 {
                     File.WriteAllText(channelMarker, "TEST" + Environment.NewLine);
+                    installedManifest.Add("build_channel.txt");
                 }
                 else if (File.Exists(channelMarker))
                 {
@@ -255,6 +297,11 @@ namespace RyzenTunerSetup
                 {
                     File.Copy(selfPath, uninstallExe, true);
                 }
+                installedManifest.Add("Uninstall.exe");
+
+                // P0-09: Persist exact manifest of installed files so Uninstall NEVER deletes unrelated user files!
+                string manifestPath = Path.Combine(installDir, "_install_manifest.txt");
+                File.WriteAllLines(manifestPath, installedManifest.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), Encoding.UTF8);
 
                 string mainExe = Path.Combine(installDir, "RyzenTuner.exe");
 
@@ -278,12 +325,17 @@ namespace RyzenTunerSetup
                         string startDir = Path.Combine(programsDir, "RyzenTuner");
                         Directory.CreateDirectory(startDir);
                         CreateShortcut(Path.Combine(startDir, "RyzenTuner.lnk"), mainExe, string.Empty, installDir, "RyzenTuner v" + AppVersion + " by Hypekagest");
+                        installedManifest.Add("STARTMENU:RyzenTuner.lnk");
                         if (File.Exists(uninstallExe))
                         {
                             CreateShortcut(Path.Combine(startDir, "Disinstalla RyzenTuner.lnk"), uninstallExe, "--uninstall", installDir, "Disinstalla RyzenTuner");
+                            installedManifest.Add("STARTMENU:Disinstalla RyzenTuner.lnk");
                         }
                     }
                 }
+
+                // Re-write manifest AFTER Start Menu shortcuts so all tracked shortcuts are recorded (P0-09)
+                File.WriteAllLines(manifestPath, installedManifest.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), Encoding.UTF8);
 
                 if (registerInWindows)
                 {
@@ -449,7 +501,7 @@ namespace RyzenTunerSetup
             }
 
             bool stillRunning;
-            if (!StopRunningRyzenTuner(out stillRunning) && stillRunning)
+            if (!StopRunningRyzenTuner(out stillRunning, installDir) && stillRunning)
             {
                 if (!silent)
                 {
@@ -486,6 +538,31 @@ namespace RyzenTunerSetup
                 }
             }
             catch { }
+            string manifestFile = Path.Combine(installDir, "_install_manifest.txt");
+            var trackedStartMenuLinks = new List<string>();
+            if (File.Exists(manifestFile))
+            {
+                try
+                {
+                    foreach (string rawLine in File.ReadAllLines(manifestFile, Encoding.UTF8))
+                    {
+                        string trimmed = (rawLine ?? string.Empty).Trim();
+                        if (trimmed.StartsWith("STARTMENU:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string linkName = Path.GetFileName(trimmed.Substring("STARTMENU:".Length).Trim());
+                            if (!string.IsNullOrEmpty(linkName) && linkName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                                trackedStartMenuLinks.Add(linkName);
+                        }
+                    }
+                }
+                catch { }
+            }
+            if (trackedStartMenuLinks.Count == 0)
+            {
+                trackedStartMenuLinks.Add("RyzenTuner.lnk");
+                trackedStartMenuLinks.Add("Disinstalla RyzenTuner.lnk");
+            }
+
             try
             {
                 string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
@@ -494,43 +571,117 @@ namespace RyzenTunerSetup
                      programsDir.IndexOf("Programs", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
                     string startDir = Path.Combine(programsDir, "RyzenTuner");
-                    if (Directory.Exists(startDir)) Directory.Delete(startDir, true);
+                    if (Directory.Exists(startDir) && ((File.GetAttributes(startDir) & FileAttributes.ReparsePoint) == 0))
+                    {
+                        // P0-09: Delete ONLY tracked Start Menu .lnk files and remove folder ONLY when empty (never recursive)!
+                        foreach (string lnkName in trackedStartMenuLinks.Distinct(StringComparer.OrdinalIgnoreCase))
+                        {
+                            string lnkPath = Path.Combine(startDir, lnkName);
+                            if (File.Exists(lnkPath))
+                            {
+                                try { File.Delete(lnkPath); } catch { }
+                            }
+                        }
+                        if (Directory.GetFileSystemEntries(startDir).Length == 0)
+                        {
+                            Directory.Delete(startDir, false);
+                        }
+                    }
                 }
             }
             catch { }
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKeyPath, false); } catch { }
             try { Registry.LocalMachine.DeleteSubKeyTree(UninstallKeyPath, false); } catch { }
 
-            // Immediately delete all installed files & subfolders (except our own running Uninstall.exe)
-            // so we verify real deletion BEFORE showing success!
+            // P0-09 SAFE MANIFEST-ONLY UNINSTALL:
+            // Delete EXCLUSIVELY files recorded in _install_manifest.txt (or unmistakable RyzenTuner binaries on legacy installs),
+            // preserve ALL unrelated user files/folders (including README.md/LICENSE on legacy installs), and remove subdirectories ONLY if empty!
             int failedDeletes = 0;
             string firstDeleteErr = string.Empty;
             bool isReparse = Directory.Exists(installDir) && ((File.GetAttributes(installDir) & FileAttributes.ReparsePoint) != 0);
+            string fullRootWithSep = installDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
             if (Directory.Exists(installDir) && !isReparse)
             {
-                foreach (string subDir in Directory.GetDirectories(installDir))
+                var filesToDelete = new List<string>();
+                if (File.Exists(manifestFile))
                 {
-                    try { Directory.Delete(subDir, true); }
+                    foreach (string rawLine in File.ReadAllLines(manifestFile, Encoding.UTF8))
+                    {
+                        string rel = (rawLine ?? string.Empty).Trim();
+                        if (string.IsNullOrEmpty(rel) || rel.StartsWith("STARTMENU:", StringComparison.OrdinalIgnoreCase)) continue;
+                        rel = rel.Replace('/', Path.DirectorySeparatorChar);
+                        string candidate = Path.GetFullPath(Path.Combine(installDir, rel));
+                        if (candidate.StartsWith(fullRootWithSep, StringComparison.OrdinalIgnoreCase))
+                        {
+                            filesToDelete.Add(candidate);
+                        }
+                    }
+                }
+                else
+                {
+                    // Legacy fallback (pre-manifest install): delete ONLY unmistakable RyzenTuner-owned binaries/catalogs
+                    // (NEVER generic filenames like README.md or LICENSE that could belong to user data!)
+                    string[] knownRelPaths = new[]
+                    {
+                        "RyzenTuner.exe", "RyzenTuner.dll", "RyzenTuner.deps.json", "RyzenTuner.runtimeconfig.json",
+                        "RyzenTuner.pdb", "RyzenTuner.SmuHost.exe", "RyzenTuner.SmuHost.exe.config", "build_channel.txt",
+                        "GUIDA_COMPLETA.html", "GUIDA_COMPLETA.md",
+                        @"Modules\PawnIO_setup.exe", @"Modules\ZenStates-Core.dll",
+                        @"cloud\fleet_priors.json",
+                        @"Config\hardware_catalog.json", @"Config\game_rules_catalog.json",
+                        @"Config\dram_presets_catalog.json", @"Config\advisor_telemetry_catalog.json"
+                    };
+                    foreach (string rel in knownRelPaths)
+                    {
+                        filesToDelete.Add(Path.GetFullPath(Path.Combine(installDir, rel)));
+                    }
+                }
+
+                var touchedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string fullFile in filesToDelete.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (string.Equals(fullFile, selfExe, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!File.Exists(fullFile)) continue;
+                    try
+                    {
+                        File.SetAttributes(fullFile, FileAttributes.Normal);
+                        File.Delete(fullFile);
+                        string parentDir = Path.GetDirectoryName(fullFile);
+                        while (!string.IsNullOrEmpty(parentDir) &&
+                               parentDir.Length > installDir.Length &&
+                               parentDir.StartsWith(fullRootWithSep, StringComparison.OrdinalIgnoreCase))
+                        {
+                            touchedDirs.Add(parentDir);
+                            parentDir = Path.GetDirectoryName(parentDir);
+                        }
+                    }
                     catch (Exception ex)
                     {
                         failedDeletes++;
                         if (string.IsNullOrEmpty(firstDeleteErr)) firstDeleteErr = ex.Message;
                     }
                 }
-                foreach (string file in Directory.GetFiles(installDir))
+
+                // Delete manifest file itself after removing tracked payload
+                if (failedDeletes == 0 && File.Exists(manifestFile))
                 {
-                    string fullFile = Path.GetFullPath(file);
-                    if (string.Equals(fullFile, selfExe, StringComparison.OrdinalIgnoreCase)) continue;
+                    try { File.SetAttributes(manifestFile, FileAttributes.Normal); File.Delete(manifestFile); } catch { }
+                }
+
+                // Remove ONLY empty subdirectories bottom-up (NEVER recursively delete folders containing user files!)
+                foreach (string dir in touchedDirs.OrderByDescending(d => d.Length))
+                {
                     try
                     {
-                        File.SetAttributes(fullFile, FileAttributes.Normal);
-                        File.Delete(fullFile);
+                        if (Directory.Exists(dir) &&
+                            ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) == 0) &&
+                            Directory.GetFileSystemEntries(dir).Length == 0)
+                        {
+                            Directory.Delete(dir, false);
+                        }
                     }
-                    catch (Exception ex)
-                    {
-                        failedDeletes++;
-                        if (string.IsNullOrEmpty(firstDeleteErr)) firstDeleteErr = ex.Message;
-                    }
+                    catch { }
                 }
             }
 
@@ -547,20 +698,25 @@ namespace RyzenTunerSetup
                 return 4;
             }
 
-            // Show confirmation MessageBox BEFORE launching final self-delete of Uninstall.exe + empty folder
+            // Show confirmation MessageBox BEFORE launching final self-delete of Uninstall.exe + empty folder ONLY!
             if (!silent)
             {
                 MessageBox.Show("RyzenTuner è stato disinstallato correttamente da:\n" + installDir, "Disinstallazione Completata", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
 
-            // Clean up remaining Uninstall.exe and empty install folder cleanly after process exit
+            // Clean up ONLY Uninstall.exe (and remove installDir ONLY if completely empty — NEVER -Recurse!)
             try
             {
                 if (Directory.Exists(installDir) && !isReparse)
                 {
                     string escapedDir = installDir.Replace("'", "''");
+                    string escapedSelf = selfExe.Replace("'", "''");
                     int myPid = Process.GetCurrentProcess().Id;
-                    string ps = "$d=(Get-Date).AddSeconds(15); while((Get-Date)-lt $d){ if(-not(Get-Process -Id " + myPid + " -EA SilentlyContinue)){break}; Start-Sleep -Milliseconds 200 }; Start-Sleep -Milliseconds 250; Remove-Item -LiteralPath '" + escapedDir + "' -Recurse -Force -EA SilentlyContinue";
+                    string ps =
+                        "$d=(Get-Date).AddSeconds(15); while((Get-Date)-lt $d){ if(-not(Get-Process -Id " + myPid + " -EA SilentlyContinue)){break}; Start-Sleep -Milliseconds 200 }; " +
+                        "Start-Sleep -Milliseconds 250; " +
+                        "if(Test-Path -LiteralPath '" + escapedSelf + "'){ Remove-Item -LiteralPath '" + escapedSelf + "' -Force -EA SilentlyContinue }; " +
+                        "if((Test-Path -LiteralPath '" + escapedDir + "') -and (@(Get-ChildItem -LiteralPath '" + escapedDir + "' -Force -EA SilentlyContinue).Count -eq 0)){ [System.IO.Directory]::Delete('" + escapedDir + "', $false) }";
                     string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(ps));
                     Process.Start(new ProcessStartInfo
                     {

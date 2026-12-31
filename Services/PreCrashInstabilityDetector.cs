@@ -10,12 +10,13 @@ public sealed class PreCrashAssessment
 }
 
 /// <summary>
-/// "Phoenix-style" Pre-Crash Early-Warning Instability Detector.
-/// Polled at high cadence (150ms) during every OC/CO step to catch instability BEFORE a hard BSOD/reboot:
-///   1. Corrected WHEA-19/46/47 or Uncorrected WHEA-18/20 events
-///   2. Live SIMD / floating-point / integer checksum bit-flip
-///   3. Worker thread stall/hang (> 1200ms missed heartbeat)
-///   4. Ryzen Clock Stretching / effective clock collapse (> 12% & > 300 MHz below target under load)
+/// Heuristic Pre-Crash Early-Warning Layer (NOT a guarantee against all sudden BSODs/reboots).
+/// Evaluates caller-supplied telemetry and stress signals at high cadence (150ms) during OC/CO steps
+/// to catch known instability precursors early when detectable:
+///   1. Caller-reported WHEA-19/46/47 or WHEA-18/20 counts
+///   2. Caller-reported SIMD / floating-point / integer checksum mismatch
+///   3. Caller-reported worker thread stall/hang (> 1200ms missed heartbeat)
+///   4. Ryzen Clock Stretching / effective clock collapse (> 12% &amp; > 300 MHz below target under load)
 ///   5. Severe Vdroop (> 55 mV below target) or rapid thermal spike approaching abort ceiling
 /// </summary>
 public sealed class PreCrashInstabilityDetector
@@ -77,8 +78,9 @@ public sealed class PreCrashInstabilityDetector
             };
         }
 
-        // 4. Thermal ceiling & rapid thermal slope early abort
-        if (sensors.TctlTempC.HasValue)
+        // 4. Thermal ceiling & rapid thermal slope early abort (P1-01 & P1-07: ONLY live non-cached SMU samples!)
+        bool hasFreshSmu = sensors.IsLiveSmuData && !sensors.IsCachedFallback;
+        if (hasFreshSmu && sensors.TctlTempC.HasValue)
         {
             double temp = sensors.TctlTempC.Value;
             if (temp >= safeThermalAbortC)
@@ -110,8 +112,8 @@ public sealed class PreCrashInstabilityDetector
             _lastTempTickMs = nowTickMs;
         }
 
-        // 5. Severe Vdroop collapse detection (only on real SVI2/PM Vcore, NEVER on fallback requested VID!)
-        if (enforceTargetClockCheck && sensors.VcoreVolts.HasValue && sensors.VcoreIsActual && targetVoltV > 0.85)
+        // 5. Severe Vdroop collapse detection (ONLY on fresh live SVI2/PM Vcore, NEVER cached or fallback VID!)
+        if (enforceTargetClockCheck && hasFreshSmu && sensors.VcoreVolts.HasValue && sensors.VcoreIsActual && targetVoltV > 0.85)
         {
             double droopV = targetVoltV - sensors.VcoreVolts.Value;
             if (measuredAvgLoadPct >= 65.0 && droopV >= 0.065)

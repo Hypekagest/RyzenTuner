@@ -43,7 +43,7 @@ public sealed class WatchdogPerfMetrics
 public sealed class PendingCrashBreadcrumb
 {
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
-    public string AppVersion { get; set; } = "5.1.45";
+    public string AppVersion { get; set; } = AutoUpdateService.GetCurrentAppVersion();
     public string Source { get; set; } = "UnhandledException";
     public string ExceptionType { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
@@ -54,9 +54,11 @@ public sealed class PendingCrashBreadcrumb
 public sealed class DiagnosticSnapshotReport
 {
     public string TicketId { get; set; } = string.Empty;
+    public string BatchId { get; set; } = string.Empty;
+    public bool IsDeltaBatch { get; set; }
     public string AnonymousClientId { get; set; } = string.Empty;
     public string BuildChannel { get; set; } = "STABLE";
-    public string AppVersion { get; set; } = "5.1.45";
+    public string AppVersion { get; set; } = AutoUpdateService.GetCurrentAppVersion();
     public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
     public string OsVersion { get; set; } = Environment.OSVersion.VersionString;
     public string DotNetVersion { get; set; } = Environment.Version.ToString();
@@ -115,6 +117,10 @@ public sealed class DiagnosticWatchdogService
     private int _slowTickCount;
     private int _unflushedIssueEvents;
     private int _autoUploadsThisSession;
+    private int _batchSequence;
+    private int _flushedSlowTickCount;
+    private int _flushedSmuTimeouts;
+    private readonly Dictionary<string, int> _flushedIssueCountsBySig = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _lastUploadUtc = DateTime.MinValue;
     private bool _sentHealthyHeartbeat;
 
@@ -146,7 +152,7 @@ public sealed class DiagnosticWatchdogService
     private static HttpClient CreateHttpClient()
     {
         var c = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("RyzenTuner-Watchdog/5.1.45");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd($"RyzenTuner-Watchdog/{AutoUpdateService.GetCurrentAppVersion()}");
         return c;
     }
 
@@ -601,6 +607,120 @@ public sealed class DiagnosticWatchdogService
     }
 
     /// <summary>
+    /// P2-05: Converts a cumulative snapshot into an idempotent delta upload batch containing ONLY
+    /// newly accrued issue counts, slow ticks, and SMU timeouts since the last acknowledged upload,
+    /// stamped with a unique BatchId so Cloudflare Worker retries never double-count metrics.
+    /// Returns both the delta payload and the exact unflushed event watermark captured under lock.
+    /// </summary>
+    public (DiagnosticSnapshotReport DeltaSnapshot, int UnflushedWatermark) PrepareDeltaUploadSnapshot(DiagnosticSnapshotReport fullSnapshot)
+    {
+        lock (_lock)
+        {
+            int seq = ++_batchSequence;
+            string batchId = $"{AnonymousClientId}-{seq}-{Guid.NewGuid().ToString("N")[..8]}";
+            int unflushedWatermark = _unflushedIssueEvents;
+
+            var deltaIssues = new List<WatchdogIssueRecord>();
+            foreach (var iss in fullSnapshot.Issues)
+            {
+                _flushedIssueCountsBySig.TryGetValue(iss.Signature, out int prevFlushed);
+                int deltaCount = Math.Max(0, iss.Count - prevFlushed);
+                if (deltaCount <= 0) continue;
+                deltaIssues.Add(new WatchdogIssueRecord
+                {
+                    Severity = iss.Severity,
+                    Category = iss.Category,
+                    Signature = iss.Signature,
+                    Message = iss.Message,
+                    StackPreview = iss.StackPreview,
+                    Count = deltaCount,
+                    FirstSeenUtc = iss.FirstSeenUtc,
+                    LastSeenUtc = iss.LastSeenUtc
+                });
+            }
+
+            int deltaSlowTicks = Math.Max(0, fullSnapshot.Perf.SlowTickCount - _flushedSlowTickCount);
+            int deltaSmuTimeouts = Math.Max(0, fullSnapshot.SmuTimeouts - _flushedSmuTimeouts);
+
+            var delta = new DiagnosticSnapshotReport
+            {
+                TicketId = fullSnapshot.TicketId,
+                BatchId = batchId,
+                IsDeltaBatch = true,
+                AnonymousClientId = fullSnapshot.AnonymousClientId,
+                BuildChannel = fullSnapshot.BuildChannel,
+                AppVersion = fullSnapshot.AppVersion,
+                GeneratedAtUtc = fullSnapshot.GeneratedAtUtc,
+                OsVersion = fullSnapshot.OsVersion,
+                DotNetVersion = fullSnapshot.DotNetVersion,
+                CpuModel = fullSnapshot.CpuModel,
+                CpuCodename = fullSnapshot.CpuCodename,
+                PhysicalCores = fullSnapshot.PhysicalCores,
+                LogicalThreads = fullSnapshot.LogicalThreads,
+                GpuModel = fullSnapshot.GpuModel,
+                GpuVendor = fullSnapshot.GpuVendor,
+                GpuSupported = fullSnapshot.GpuSupported,
+                IsAdmin = fullSnapshot.IsAdmin,
+                PawnIoInstalled = fullSnapshot.PawnIoInstalled,
+                ZenStatesLoaded = fullSnapshot.ZenStatesLoaded,
+                SmuLiveReady = fullSnapshot.SmuLiveReady,
+                SmuTimeouts = deltaSmuTimeouts,
+                SmuPipeRecoveries = fullSnapshot.SmuPipeRecoveries,
+                SmuStatus = fullSnapshot.SmuStatus,
+                SmuRawDump = fullSnapshot.SmuRawDump,
+                LastLiveVcore = fullSnapshot.LastLiveVcore,
+                LastLiveTemp = fullSnapshot.LastLiveTemp,
+                RadeonLearnedSummary = fullSnapshot.RadeonLearnedSummary,
+                Perf = new WatchdogPerfMetrics
+                {
+                    TickCount = fullSnapshot.Perf.TickCount,
+                    AvgTickMs = fullSnapshot.Perf.AvgTickMs,
+                    MaxTickMs = fullSnapshot.Perf.MaxTickMs,
+                    SlowTickCount = deltaSlowTicks,
+                    WorkingSetMb = fullSnapshot.Perf.WorkingSetMb,
+                    SessionDurationSec = fullSnapshot.Perf.SessionDurationSec
+                },
+                Issues = deltaIssues,
+                RecentEvents = fullSnapshot.RecentEvents
+            };
+
+            return (delta, unflushedWatermark);
+        }
+    }
+
+    /// <summary>
+    /// P2-05: Advances flushed delta cursors ONLY after an HTTP 2xx acknowledgement and subtracts
+    /// only the events present before upload so concurrent issues raised mid-flight are NEVER dropped.
+    /// </summary>
+    public void AcknowledgeUploadedBatch(DiagnosticSnapshotReport uploadedDelta, int unflushedWatermark, bool isAutoFlush)
+    {
+        lock (_lock)
+        {
+            _lastUploadUtc = DateTime.UtcNow;
+            _unflushedIssueEvents = Math.Max(0, _unflushedIssueEvents - Math.Max(0, unflushedWatermark));
+            _sentHealthyHeartbeat = true;
+            if (_unflushedIssueEvents == 0)
+            {
+                HasRecoveredPendingCrash = false;
+            }
+            if (isAutoFlush) _autoUploadsThisSession++;
+
+            _flushedSlowTickCount += Math.Max(0, uploadedDelta.Perf.SlowTickCount);
+            _flushedSmuTimeouts += Math.Max(0, uploadedDelta.SmuTimeouts);
+            foreach (var iss in uploadedDelta.Issues)
+            {
+                _flushedIssueCountsBySig.TryGetValue(iss.Signature, out int prev);
+                _flushedIssueCountsBySig[iss.Signature] = prev + Math.Max(0, iss.Count);
+            }
+        }
+    }
+
+    public int PendingUnflushedIssueEvents
+    {
+        get { lock (_lock) { return _unflushedIssueEvents; } }
+    }
+
+    /// <summary>
     /// Pushes anonymized error, performance &amp; hardware telemetry to the centralized /watchdog/ingest
     /// aggregator (so ALL PCs feed 1 single permanent /watchdog/feed report without Ticket IDs).
     /// </summary>
@@ -615,25 +735,22 @@ public sealed class DiagnosticWatchdogService
             return (false, "Endpoint telemetria non disponibile.");
         }
 
+        var (payload, unflushedWatermark) = snapshot.IsDeltaBatch
+            ? (snapshot, PendingUnflushedIssueEvents)
+            : PrepareDeltaUploadSnapshot(snapshot);
+
         try
         {
-            string json = JsonSerializer.Serialize(snapshot, JsonOptions);
+            string json = JsonSerializer.Serialize(payload, JsonOptions);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             using var resp = await Http.PostAsync(url, content).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
-                lock (_lock)
-                {
-                    _lastUploadUtc = DateTime.UtcNow;
-                    _unflushedIssueEvents = 0;
-                    _sentHealthyHeartbeat = true;
-                    HasRecoveredPendingCrash = false;
-                    if (isAutoFlush) _autoUploadsThisSession++;
-                }
+                AcknowledgeUploadedBatch(payload, unflushedWatermark, isAutoFlush);
 
                 return (true, isAutoFlush
-                    ? $"✓ Watchdog sincronizzato in automatico ({DateTime.Now:HH:mm}) — {snapshot.Issues.Count} anomalie, tick medio {snapshot.Perf.AvgTickMs:F1} ms."
-                    : $"✓ Telemetria Watchdog inviata al feed centrale ({snapshot.Issues.Count} anomalie, tick medio {snapshot.Perf.AvgTickMs:F1} ms).");
+                    ? $"✓ Watchdog sincronizzato in automatico ({DateTime.Now:HH:mm}) — {payload.Issues.Count} anomalie delta, tick medio {payload.Perf.AvgTickMs:F1} ms."
+                    : $"✓ Telemetria Watchdog inviata al feed centrale ({payload.Issues.Count} anomalie delta, tick medio {payload.Perf.AvgTickMs:F1} ms).");
             }
 
             return (false, $"Feed cloud non ancora aggiornato (HTTP {(int)resp.StatusCode}). Puoi comunque usare 'Esporta Log (.zip)'.");

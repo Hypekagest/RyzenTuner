@@ -179,19 +179,38 @@ public sealed class AllCoreOcAutoTuner
             };
         }
 
+        // P0-05 HARD GUARD: Reject incompatible checkpoints (e.g. SingleCoreTableOc, GamingOc, wrong CPU/topology)
+        // BEFORE reading single-core frequency/voltage or touching hardware!
+        if (resumeFromCrash != null)
+        {
+            var (cpOk, cpStatus, cpReason) = TuningCheckpointService.ValidateCheckpoint(resumeFromCrash, topology);
+            if (!cpOk || !resumeFromCrash.TunerKind.Equals("AllCoreOc", StringComparison.OrdinalIgnoreCase))
+            {
+                string rejectMsg = $"[All-Core Auto-Tuner] Checkpoint rifiutato ({cpStatus}, kind='{resumeFromCrash.TunerKind}'): {cpReason}";
+                Log(rejectMsg);
+                return new AllCoreOcResult
+                {
+                    Success = false,
+                    RecommendedFreqMHz = env.DefaultAllCoreFreqMHz,
+                    RecommendedVoltageV = env.DefaultAllCoreVoltageV,
+                    Summary = rejectMsg
+                };
+            }
+        }
+
         int step = NormalizeStepMHz(stepMHz);
         var (startFreq, ceilingFreq, rawVoltage) = GetPresetParameters(preset, topology);
 
         int safeFreq = env.ClampFrequencyMHz(startFreq);
         int maxTargetFreq = env.ClampFrequencyMHz(ceilingFreq);
-        double safeVolt = resumeFromCrash != null && resumeFromCrash.AttemptedVoltageV > 0.8
-            ? env.ClampVoltage(resumeFromCrash.AttemptedVoltageV)
+        double safeVolt = resumeFromCrash != null && resumeFromCrash.LastStableWasVerified && resumeFromCrash.LastStableVoltageV > 0.8
+            ? env.ClampVoltage(resumeFromCrash.LastStableVoltageV)
             : env.ClampVoltage(rawVoltage);
         int safeThermalAbort = Math.Min(thermalAbortC, env.HardMaxThermalC);
         int stepDurationMs = Math.Clamp(secondsPerStep, 5, 120) * 1000;
 
         int estSteps = Math.Max(2, ((maxTargetFreq - safeFreq) / step) + 3);
-        int bestStableFreq = resumeFromCrash != null && resumeFromCrash.LastStableFreqMHz > 500
+        int bestStableFreq = resumeFromCrash != null && resumeFromCrash.LastStableWasVerified && resumeFromCrash.LastStableFreqMHz > 500
             ? env.ClampFrequencyMHz(resumeFromCrash.LastStableFreqMHz)
             : safeFreq;
         int stepsDone = 0;
@@ -203,6 +222,9 @@ public sealed class AllCoreOcAutoTuner
             Active = true,
             TunerKind = "AllCoreOc",
             CpuModelKey = SiliconMlEngine.ExtractCpuModelKey(topology.ProcessorName),
+            PhysicalCores = topology.PhysicalCores,
+            AppVersion = AutoUpdateService.GetCurrentAppVersion(),
+            LastStableWasVerified = resumeFromCrash?.LastStableWasVerified ?? false,
             StepMHz = step,
             SecondsPerStep = secondsPerStep,
             ThermalAbortC = safeThermalAbort,
@@ -254,6 +276,8 @@ public sealed class AllCoreOcAutoTuner
 
                 bestStableFreq = currentFreq;
                 cp.LastStableFreqMHz = bestStableFreq;
+                cp.LastStableVoltageV = safeVolt;
+                cp.LastStableWasVerified = true;
                 _checkpointService?.SaveCheckpoint(cp);
 
                 Log($"[All-Core] {currentFreq} MHz @ {safeVolt:F3}V SUPERATO (0 WHEA, Pre-Crash Guard OK) -> provo +{step} MHz.");
@@ -390,9 +414,32 @@ public sealed class AllCoreOcAutoTuner
             };
         }
 
-        if (_smuBridge.LiveSmuWriteReady)
+        if (!_smuBridge.LiveSmuWriteReady)
         {
-            _smuBridge.ApplySafeAllCoreOc(finalFreq, safeVolt);
+            return new AllCoreOcResult
+            {
+                Success = false,
+                RecommendedFreqMHz = finalFreq,
+                RecommendedVoltageV = safeVolt,
+                StepsCompleted = stepsDone,
+                DoubleConfirmed = false,
+                Summary = "All-Core OC non certificabile: SMU Live non connesso (modalità simulata)."
+            };
+        }
+
+        var finalApply = _smuBridge.ApplySafeAllCoreOc(finalFreq, safeVolt, ProfileRowScope.AllCoreAvx2);
+        if (!finalApply.IsFullyVerified)
+        {
+            _smuBridge.RevertToSafeStock();
+            return new AllCoreOcResult
+            {
+                Success = false,
+                RecommendedFreqMHz = finalFreq,
+                RecommendedVoltageV = safeVolt,
+                StepsCompleted = stepsDone,
+                DoubleConfirmed = false,
+                Summary = $"All-Core OC fallito/non verificato in applicazione finale ({finalApply.Status}: {finalApply.Message}): ripristinato Stock."
+            };
         }
 
         string confirmTag = " (Doppia verifica 2/2 SUPERATA)";
@@ -420,6 +467,29 @@ public sealed class AllCoreOcAutoTuner
         };
     }
 
+    /// <summary>
+    /// P1-01: Pure evaluator requiring valid loaded CPU windows (clock + real load + live non-cached temp + active workers)
+    /// covering >= 65% of the requested duration before declaring an All-Core step passed.
+    /// </summary>
+    public static (bool Passed, string Reason) EvaluateAllCorePassTelemetry(
+        int validLoadedWindows,
+        int minRequiredWindows,
+        double activeLoadedMs,
+        int requiredDurationMs,
+        bool workerFaulted,
+        string? workerError,
+        bool canceled)
+    {
+        if (canceled) return (false, "Annullato dall'utente");
+        if (workerFaulted) return (false, $"Eccezione worker All-Core: {workerError ?? "errore sconosciuto"}");
+        if (validLoadedWindows < minRequiredWindows)
+            return (false, $"Inconclusive: finestre telemetria sotto carico insufficienti ({validLoadedWindows}/{minRequiredWindows}, richiesti clock>500MHz, carico>=50% e sensori live).");
+        double minActiveMs = Math.Max(500.0, requiredDurationMs * 0.65);
+        if (activeLoadedMs < minActiveMs)
+            return (false, $"Inconclusive: durata utile sotto carico insufficiente ({activeLoadedMs / 1000.0:F1}s su {requiredDurationMs / 1000.0:F1}s richiesti).");
+        return (true, "OK");
+    }
+
     private async Task<(bool Passed, bool ThermalHit, bool ErrorHit, string Reason)> RunSingleAllCorePassAsync(
         CpuTopologyInfo topology,
         int freqMHz,
@@ -434,10 +504,12 @@ public sealed class AllCoreOcAutoTuner
     {
         DateTime stepStartUtc = DateTime.UtcNow;
         var apply = _smuBridge.ApplySafeAllCoreOc(freqMHz, voltV);
-        Log($"[All-Core • {phaseLabel}] Applico {freqMHz} MHz @ {voltV:F3}V ({(apply.SimulatedOnly ? "Validazione" : "SMU Live")})...");
-        if (!apply.Success)
+        Log($"[All-Core • {phaseLabel}] Applico {freqMHz} MHz @ {voltV:F3}V ({(apply.SimulatedOnly ? "Simulato" : "SMU Live")})...");
+        if (!apply.Success || apply.SimulatedOnly)
         {
-            return (false, false, true, $"SMU rifiutato: {apply.Message}");
+            return (false, false, true, apply.SimulatedOnly
+                ? "SMU non disponibile (modalità simulata: certificazione live bloccata)"
+                : $"SMU rifiutato: {apply.Message}");
         }
 
         using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -460,6 +532,9 @@ public sealed class AllCoreOcAutoTuner
 
         var detector = new PreCrashInstabilityDetector();
         var sw = Stopwatch.StartNew();
+        int validLoadedWindows = 0;
+        double activeLoadedMs = 0;
+        long prevLoopTick = Environment.TickCount64;
         try
         {
             while (sw.ElapsedMilliseconds < durationMs && !cancellationToken.IsCancellationRequested)
@@ -467,11 +542,14 @@ public sealed class AllCoreOcAutoTuner
                 await Task.Delay(150, cancellationToken);
 
                 long nowTick = Environment.TickCount64;
+                double dtMs = Math.Clamp(nowTick - prevLoopTick, 50, 1000);
+                prevLoopTick = nowTick;
+
                 bool workerStalled = sw.ElapsedMilliseconds > 1500 &&
                                      heartbeats.Any(hb => (nowTick - Volatile.Read(ref hb)) > 1400);
 
-                double avgClock = freqMHz;
-                double avgLoad = 95.0;
+                double avgClock = 0;
+                double avgLoad = 0;
                 if (_telemetryService != null)
                 {
                     var (currMhz, _, loads) = _telemetryService.SamplePerLogicalProcessor();
@@ -480,6 +558,12 @@ public sealed class AllCoreOcAutoTuner
                 }
 
                 var sensors = _smuBridge.ReadLiveSensors();
+                bool freshTempOk = sensors.IsLiveSmuData && !sensors.IsCachedFallback && sensors.TctlTempC.HasValue;
+                if (avgClock > 500 && avgLoad >= 50.0 && freshTempOk && !workerStalled)
+                {
+                    validLoadedWindows++;
+                    activeLoadedMs += dtMs;
+                }
                 var whea = _wheaMonitor.QueryRecentWheaEvents(topology, stepStartUtc.AddSeconds(-1), 5);
                 bool mismatch = Volatile.Read(ref mismatchFlag) != 0;
 
@@ -495,7 +579,7 @@ public sealed class AllCoreOcAutoTuner
                     checksumMismatch: mismatch,
                     workerStalled: workerStalled,
                     nowTickMs: nowTick,
-                    enforceTargetClockCheck: _smuBridge.LiveSmuWriteReady && sw.ElapsedMilliseconds > 1500);
+                    enforceTargetClockCheck: _smuBridge.LiveSmuWriteReady && avgClock > 500 && sw.ElapsedMilliseconds > 1500);
 
                 if (assessment.InstabilityDetected)
                 {
@@ -509,7 +593,7 @@ public sealed class AllCoreOcAutoTuner
 
                 double stepFrac = Math.Min(1.0, sw.ElapsedMilliseconds / (double)durationMs);
                 double overallPct = Math.Min(98.0, ((stepIndex + stepFrac) / Math.Max(1, totalEstSteps)) * 100.0);
-                string tempText = sensors.TctlTempC.HasValue ? $" • Temp: {sensors.TctlTempC.Value:F1}°C" : "";
+                string tempText = freshTempOk ? $" • Temp: {sensors.TctlTempC!.Value:F1}°C" : " • Temp: N/D";
 
                 ProgressChanged?.Invoke(this, new AllCoreOcStepProgress
                 {
@@ -530,7 +614,12 @@ public sealed class AllCoreOcAutoTuner
             try { await workerTask; } catch { }
         }
 
-        return (!cancellationToken.IsCancellationRequested, false, false, "OK");
+        int minSamples = ConfigCatalogService.Hardware.AutoTunerPolicy.MinTelemetrySamplesPerBurst;
+        var (evalPassed, evalReason) = EvaluateAllCorePassTelemetry(
+            validLoadedWindows, minSamples, activeLoadedMs, durationMs,
+            workerTask.IsFaulted, workerTask.Exception?.GetBaseException().Message,
+            cancellationToken.IsCancellationRequested);
+        return (evalPassed, false, !evalPassed && !cancellationToken.IsCancellationRequested, evalReason);
     }
 
     private void Log(string msg) => LogMessage?.Invoke(this, msg);

@@ -522,6 +522,11 @@ public sealed partial class MainViewModel
             _appSettings.AutoWatchdogTelemetryEnabled = restoredSettings.AutoWatchdogTelemetryEnabled;
             _appSettings.MinimizeToTray = restoredSettings.MinimizeToTray;
             _appSettings.GlobalHotkeysEnabled = restoredSettings.GlobalHotkeysEnabled;
+            _appSettings.TrayLowPowerModeEnabled = restoredSettings.TrayLowPowerModeEnabled;
+            _appSettings.DeadManSwitchEnabled = restoredSettings.DeadManSwitchEnabled;
+            _appSettings.SleepResumeGuardEnabled = restoredSettings.SleepResumeGuardEnabled;
+            _appSettings.HypeBoostBridgeEnabled = restoredSettings.HypeBoostBridgeEnabled;
+            _appSettings.EnableHypeBoostIpcServer = restoredSettings.EnableHypeBoostIpcServer;
             _appSettings.Am5McrEnabled = restoredSettings.Am5McrEnabled;
             _appSettings.Am5PdmEnabled = restoredSettings.Am5PdmEnabled;
 
@@ -533,9 +538,14 @@ public sealed partial class MainViewModel
             InitializeProfilesTable();
             RefreshAutoTunerProfileCards();
 
+            _hypeBoostBridge.Enabled = _appSettings.HypeBoostBridgeEnabled;
+            ApplyHypeBoostIpcServerState(_appSettings.EnableHypeBoostIpcServer);
             foreach (string prop in new[]
             {
-                nameof(MinimizeToTray), nameof(GlobalHotkeysEnabled),
+                nameof(MinimizeToTray), nameof(GlobalHotkeysEnabled), nameof(TrayLowPowerModeEnabled),
+                nameof(DeadManSwitchEnabled), nameof(SleepResumeGuardEnabled),
+                nameof(HypeBoostBridgeEnabled), nameof(HypeBoostBridgeStatusText),
+                nameof(EnableHypeBoostIpcServer), nameof(HypeBoostIpcStatusText),
                 nameof(GameCrashGuardEnabled), nameof(AutoWatchdogTelemetryEnabled), nameof(Am5McrEnabled), nameof(Am5PdmEnabled),
                 nameof(Am5NitroAdvice)
             })

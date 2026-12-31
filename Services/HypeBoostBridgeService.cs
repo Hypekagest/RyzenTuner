@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using Microsoft.Win32;
 
 namespace RyzenTuner.Services;
 
@@ -110,6 +112,78 @@ public sealed class HypeBoostBridgeService : IDisposable
             ActiveProfile = "Stopped",
             OperatingMode = "None"
         }, force: true);
+    }
+
+    public static string? FindInstalledHypeBoostExe()
+    {
+        string baseDir = AppContext.BaseDirectory;
+        string? parentDir = Directory.GetParent(baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.FullName;
+        var candidates = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(parentDir))
+        {
+            candidates.Add(Path.Combine(parentDir, "HypeBoost", "HypeBoost.exe"));
+        }
+
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        candidates.Add(Path.Combine(pf, "HypeSuite", "HypeBoost", "HypeBoost.exe"));
+        candidates.Add(Path.Combine(pf, "HypeBoost", "HypeBoost.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "HypeBoost", "HypeBoost.exe"));
+
+        foreach (string c in candidates)
+        {
+            if (File.Exists(c)) return c;
+        }
+
+        foreach (string subKey in new[]
+        {
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HypeSuite",
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HypeBoost"
+        })
+        {
+            try
+            {
+                using var k = Registry.LocalMachine.OpenSubKey(subKey);
+                string? loc = k?.GetValue("InstallLocation") as string;
+                if (!string.IsNullOrWhiteSpace(loc))
+                {
+                    string direct = Path.Combine(loc, "HypeBoost.exe");
+                    if (File.Exists(direct)) return direct;
+                    string nested = Path.Combine(loc, "HypeBoost", "HypeBoost.exe");
+                    if (File.Exists(nested)) return nested;
+                }
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
+    public static bool TryLaunchHypeBoost(out string message)
+    {
+        string? exe = FindInstalledHypeBoostExe();
+        if (string.IsNullOrWhiteSpace(exe))
+        {
+            message = "HypeBoost non trovato. Installalo tramite HypeSuite-Setup per avere FPS/Stuttermeter, Micro-HUD e OS Game-Boost.";
+            return false;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exe,
+                WorkingDirectory = Path.GetDirectoryName(exe) ?? string.Empty,
+                UseShellExecute = true
+            });
+            message = $"Avviato HypeBoost ({exe}).";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = $"Impossibile avviare HypeBoost: {ex.Message}";
+            return false;
+        }
     }
 
     public void Dispose()

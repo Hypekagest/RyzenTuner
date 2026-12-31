@@ -1578,8 +1578,16 @@ public sealed class RyzenSmuBridge : IDisposable
         string inBase = Path.Combine(AppContext.BaseDirectory, fileName);
         if (File.Exists(inBase)) return inBase;
 
-        string inProgramFiles = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PawnIO", fileName);
-        if (File.Exists(inProgramFiles)) return inProgramFiles;
+        string pfRoot = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        foreach (string candidate in new[]
+        {
+            Path.Combine(pfRoot, "HypeSuite", "RyzenTuner", "Modules", fileName),
+            Path.Combine(pfRoot, "RyzenTuner", "Modules", fileName),
+            Path.Combine(pfRoot, "PawnIO", fileName)
+        })
+        {
+            if (File.Exists(candidate)) return candidate;
+        }
 
         return string.Empty;
     }

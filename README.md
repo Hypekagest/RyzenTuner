@@ -1,4 +1,4 @@
-# RyzenTuner v5.2.2 — Pure Hardware Edition (by Hypekagest © 2026)
+# RyzenTuner v5.2.3 — Pure Hardware Edition & HypeSuite (by Hypekagest © 2026)
 
 > **Copyright © 2026 Hypekagest — Tutti i diritti riservati. È vietata la distribuzione, copia o modifica senza il consenso scritto dell'autore.**
 
@@ -7,6 +7,14 @@ Applicazione desktop Windows (WPF / .NET 10) sviluppata da zero (*clean-room*) d
 > Clean-room Windows Pure-Silicon hardware tuning & stability suite for **AMD Ryzen 3000 / 5000 / 7000 / 9000**, **DDR4 / DDR5 DRAM**, **AMD Radeon RX 6000 / 7000 / 9000 (RDNA 2 / 3 / 4)** and **NVIDIA GeForce GTX 1000 → RTX 5000** — with zero vulnerable kernel drivers (`WinRing0`).
 
 ---
+
+## Novità Principali — v5.2.3 (HypeSuite Unified Suite + Bridge Bidirezionale HypeBoost v4.1.1)
+
+- **Bridge Bidirezionale Opt-In `RyzenTuner Pure ↔ HypeBoost v4.1.1`**:
+  - **Telemetria live (Read-Only)**: pubblica atomicamente profilo/tier Hybrid OC, temperatura CPU, Vdroop, Clock Stretching e WHEA in `%LocalAppData%\RyzenTuner\live_status.json` per la nuova **Silicon Pill `RT`** nel Micro-HUD di HypeBoost (zero doppio polling SMU/ADLX).
+  - **Server Named Pipe IPC (`HypeBoost_RyzenTuner_IPC_v1`, opt-in OFF di default)**: protetto con `PipeOptions.CurrentUserOnly`, riceve `PING`, `ENGAGE_GAMING` (salva snapshot Desktop CPU+GPU e applica profilo Gaming `ALL (GAME)` + GPU) e `DISENGAGE_GAMING` (ripristina esattamente i profili Desktop precedenti).
+- **Lancio Rapido 1-Click tra le due App**: tasto **`🚀 Apri HypeBoost`** nella sidebar di RyzenTuner Pure e **`⚡ Apri RyzenTuner`** in HypeBoost con auto-rilevamento in `HypeSuite` o installazione standalone.
+- **Installer Unificato Modulare `HypeSuite-Setup-v1.0.0.exe`**: installa **RyzenTuner Pure v5.2.3** e **HypeBoost v4.1.1** insieme in `C:\Program Files\HypeSuite\` con scelta modulare, auto-rilevamento CPU AMD/Intel, protezione Zip-Slip e uninstaller unico pulito.
 
 ## Novità Principali — v5.2.2 (CO Auto-Tuner Multi-Regime + GamingSim v2 + y-cruncher)
 

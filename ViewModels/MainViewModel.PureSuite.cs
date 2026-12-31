@@ -23,6 +23,12 @@ public sealed partial class MainViewModel
     private readonly DramMicroBenchmarkService _dramMicroBench = new();
     private readonly IdleCStateVerifierService _idleCStateVerifier = new();
     private readonly HypeBoostBridgeService _hypeBoostBridge = new();
+    private HypeBoostBridgeServer? _hypeBoostIpcServer;
+    private bool _hypeBoostIpcSessionActive;
+    private AppliedCpuSnapshot? _preBridgeCpuSnapshot;
+    private RadeonTuningProfile? _preBridgeRadeonSnapshot;
+    private NvidiaTuningProfile? _preBridgeNvidiaSnapshot;
+    private string _hypeBoostIpcStatusText = "Server IPC disattivato (opt-in — nessuna pipe aperta). Attivalo per sincronizzare CPU/GPU con HypeBoost.";
     private readonly YCruncherIntegrationService _yCruncherService = new();
 
     private YCruncherPresetOption _selectedYCruncherPreset = YCruncherIntegrationService.Presets[0];
@@ -141,8 +147,227 @@ public sealed partial class MainViewModel
     }
 
     public string HypeBoostBridgeStatusText => HypeBoostBridgeEnabled
-        ? $"✓ Bridge attivo → {_hypeBoostBridge.StatusFilePath} (read-only per HypeBoost v4.0, zero doppio polling SMU)"
-        : "Bridge HypeBoost disattivato.";
+        ? $"✓ Telemetria live attiva → {_hypeBoostBridge.StatusFilePath} (Micro-HUD HypeBoost)"
+        : "Telemetria live Micro-HUD disattivata.";
+
+    public bool EnableHypeBoostIpcServer
+    {
+        get => _appSettings.EnableHypeBoostIpcServer;
+        set
+        {
+            if (_appSettings.EnableHypeBoostIpcServer != value)
+            {
+                _appSettings.EnableHypeBoostIpcServer = value;
+                _settingsService.Save(_appSettings);
+                OnPropertyChanged();
+                ApplyHypeBoostIpcServerState(value);
+            }
+        }
+    }
+
+    public string HypeBoostIpcStatusText
+    {
+        get => _hypeBoostIpcStatusText;
+        private set { _hypeBoostIpcStatusText = value; OnPropertyChanged(); }
+    }
+
+    public bool IsHypeBoostIpcRunning => _hypeBoostIpcServer?.IsRunning == true;
+
+    /// <summary>
+    /// Set to true by MainWindow once the WPF UI Dispatcher pump is active.
+    /// Avoids cross-thread DependencyObject access on Application.MainWindow from the IPC pipe thread.
+    /// </summary>
+    public bool IsUiDispatcherRunning { get; set; }
+
+    private void ApplyHypeBoostIpcServerState(bool enabled)
+    {
+        if (_hypeBoostIpcServer == null) return;
+        if (enabled)
+        {
+            _hypeBoostIpcServer.Start();
+            HypeBoostIpcStatusText = "✓ Server IPC attivo in ascolto locale (HypeBoost_RyzenTuner_IPC_v1 — ACL utente corrente/Admin).";
+            AppendLog("[HypeBoost IPC] Server Named Pipe avviato su HypeBoost_RyzenTuner_IPC_v1.");
+        }
+        else
+        {
+            _hypeBoostIpcServer.Stop();
+            HypeBoostIpcStatusText = "Server IPC disattivato (opt-in — nessuna pipe aperta). Attivalo per sincronizzare CPU/GPU con HypeBoost.";
+            AppendLog("[HypeBoost IPC] Server Named Pipe disattivato.");
+        }
+        OnPropertyChanged(nameof(IsHypeBoostIpcRunning));
+    }
+
+    public HypeBoostBridgeResponse HandleHypeBoostIpcRequest(HypeBoostBridgeRequest req)
+    {
+        string version = AutoUpdateService.GetCurrentAppVersion();
+        string action = (req.Action ?? string.Empty).Trim().ToUpperInvariant();
+
+        if (action == "PING")
+        {
+            return new HypeBoostBridgeResponse
+            {
+                Success = true,
+                ServerApp = "RyzenTuner Pure",
+                ServerVersion = version,
+                Message = "Bridge IPC attivo e pronto a sincronizzare CPU/GPU."
+            };
+        }
+
+        if (action == "ENGAGE_GAMING")
+        {
+            HypeBoostBridgeResponse ExecuteEngage()
+            {
+                string gameLabel = string.IsNullOrWhiteSpace(req.GameName) ? "HypeBoost Session" : req.GameName.Trim();
+                bool cpuApplied = false;
+                bool gpuApplied = false;
+
+                if (!_hypeBoostIpcSessionActive)
+                {
+                    _preBridgeCpuSnapshot = CaptureCurrentCpuSnapshot();
+                    _preBridgeRadeonSnapshot = CaptureCurrentRadeonSnapshot();
+                    if (IsNvidiaGpuSupported && NvidiaProfile != null)
+                    {
+                        _preBridgeNvidiaSnapshot = new NvidiaTuningProfile
+                        {
+                            Name = NvidiaProfile.Name,
+                            CoreClockOffsetMHz = NvidiaProfile.CoreClockOffsetMHz,
+                            VramClockOffsetMHz = NvidiaProfile.VramClockOffsetMHz,
+                            PowerLimitPercent = NvidiaProfile.PowerLimitPercent,
+                            MinClockLockMHz = NvidiaProfile.MinClockLockMHz,
+                            FixedFanEnabled = NvidiaProfile.FixedFanEnabled,
+                            FixedFanPercent = NvidiaProfile.FixedFanPercent
+                        };
+                    }
+                }
+
+                if (req.EnableCpuProfile)
+                {
+                    var row = ProfilesTable.FirstOrDefault(r => r.Name.Equals("ALL (GAME)", StringComparison.OrdinalIgnoreCase))
+                              ?? ProfilesTable.FirstOrDefault(r => r.Name.Equals("1T-4T", StringComparison.OrdinalIgnoreCase));
+                    if (row != null)
+                    {
+                        var cpuRes = ApplyProfileTableRowAsSessionOverride(row);
+                        cpuApplied = cpuRes.Success || cpuRes.SimulatedOnly;
+                    }
+                }
+
+                if (req.EnableGpuProfile)
+                {
+                    if (IsRadeonGpuSupported)
+                    {
+                        var gamingRadeon = RadeonSavedProfiles.FirstOrDefault(p =>
+                            !string.IsNullOrWhiteSpace(p.Name) &&
+                            (p.Name.Contains("Gaming", StringComparison.OrdinalIgnoreCase) ||
+                             p.Name.Contains("Game", StringComparison.OrdinalIgnoreCase) ||
+                             p.Name.Contains("OC", StringComparison.OrdinalIgnoreCase)));
+                        if (gamingRadeon != null)
+                        {
+                            LoadRadeonProfileIntoEditor(gamingRadeon, persistActive: false);
+                        }
+                        var gpuRes = ApplyRadeonProfileLive();
+                        gpuApplied = gpuRes.Success || gpuRes.SimulatedOnly;
+                    }
+                    else if (IsNvidiaGpuSupported)
+                    {
+                        var gpuRes = ApplyNvidiaProfileLive();
+                        gpuApplied = gpuRes.Success || gpuRes.SimulatedOnly;
+                    }
+                }
+
+                _hypeBoostIpcSessionActive = true;
+                PublishHypeBoostBridgeTick();
+                string summary = $"Profilo Gaming sincronizzato per '{gameLabel}' (CPU: {(cpuApplied ? "ON" : "skip")}, GPU: {(gpuApplied ? "ON" : "skip")}).";
+                HypeBoostIpcStatusText = $"✓ Connesso · {summary}";
+                AppendLog($"[HypeBoost IPC] {summary}");
+                return new HypeBoostBridgeResponse
+                {
+                    Success = true,
+                    ServerApp = "RyzenTuner Pure",
+                    ServerVersion = version,
+                    CpuProfileApplied = cpuApplied,
+                    GpuProfileApplied = gpuApplied,
+                    Message = summary
+                };
+            }
+
+            var dispatcher = IsUiDispatcherRunning ? Application.Current?.Dispatcher : null;
+            return dispatcher != null && !dispatcher.CheckAccess()
+                ? dispatcher.Invoke(ExecuteEngage)
+                : ExecuteEngage();
+        }
+
+        if (action == "DISENGAGE_GAMING")
+        {
+            HypeBoostBridgeResponse ExecuteDisengage()
+            {
+                if (!_hypeBoostIpcSessionActive)
+                {
+                    return new HypeBoostBridgeResponse
+                    {
+                        Success = true,
+                        ServerApp = "RyzenTuner Pure",
+                        ServerVersion = version,
+                        Message = "Nessuna sessione Bridge attiva da ripristinare."
+                    };
+                }
+
+                _hypeBoostIpcSessionActive = false;
+                if (_preBridgeCpuSnapshot != null)
+                {
+                    var snap = _preBridgeCpuSnapshot;
+                    _preBridgeCpuSnapshot = null;
+                    RollbackCpuToSnapshot(snap, "HypeBoost DISENGAGE_GAMING");
+                }
+                if (_preBridgeRadeonSnapshot != null && IsRadeonGpuSupported)
+                {
+                    var gSnap = _preBridgeRadeonSnapshot;
+                    _preBridgeRadeonSnapshot = null;
+                    RollbackRadeonToSnapshot(gSnap);
+                }
+                if (_preBridgeNvidiaSnapshot != null && IsNvidiaGpuSupported)
+                {
+                    NvidiaProfile = _preBridgeNvidiaSnapshot;
+                    _preBridgeNvidiaSnapshot = null;
+                    ApplyNvidiaProfileLive();
+                }
+
+                PublishHypeBoostBridgeTick();
+                string msg = "Profili CPU & GPU Desktop ripristinati su comando di HypeBoost.";
+                HypeBoostIpcStatusText = $"✓ Server IPC attivo · {msg}";
+                AppendLog($"[HypeBoost IPC] {msg}");
+                return new HypeBoostBridgeResponse
+                {
+                    Success = true,
+                    ServerApp = "RyzenTuner Pure",
+                    ServerVersion = version,
+                    Message = msg
+                };
+            }
+
+            var dispatcher = IsUiDispatcherRunning ? Application.Current?.Dispatcher : null;
+            return dispatcher != null && !dispatcher.CheckAccess()
+                ? dispatcher.Invoke(ExecuteDisengage)
+                : ExecuteDisengage();
+        }
+
+        return new HypeBoostBridgeResponse
+        {
+            Success = false,
+            ServerApp = "RyzenTuner Pure",
+            ServerVersion = version,
+            Message = $"Comando IPC sconosciuto: {action}"
+        };
+    }
+
+    public bool IsHypeBoostInstalled => HypeBoostBridgeService.FindInstalledHypeBoostExe() != null;
+
+    public string LaunchHypeBoostCompanion()
+    {
+        HypeBoostBridgeService.TryLaunchHypeBoost(out string msg);
+        LastSmuActionBanner = msg;
+        AppendLog($"[HypeSuite] {msg}");
+        return msg;
+    }
 
     public bool IsWindowHiddenInTray => _isWindowHiddenInTray;
 
@@ -376,6 +601,8 @@ public sealed partial class MainViewModel
     private void InitializePureSuiteServices()
     {
         _hypeBoostBridge.Enabled = _appSettings.HypeBoostBridgeEnabled;
+        _hypeBoostIpcServer = new HypeBoostBridgeServer(HandleHypeBoostIpcRequest);
+        ApplyHypeBoostIpcServerState(_appSettings.EnableHypeBoostIpcServer);
         _powerResumeGuard.SystemResumed += OnSystemPowerResumed;
         _powerResumeGuard.Attach();
         RefreshYCruncherDetection();
@@ -392,6 +619,8 @@ public sealed partial class MainViewModel
         _idleCStateCts?.Dispose();
         _powerResumeGuard.SystemResumed -= OnSystemPowerResumed;
         _powerResumeGuard.Dispose();
+        _hypeBoostIpcServer?.Dispose();
+        _hypeBoostIpcServer = null;
         _hypeBoostBridge.PublishStopped(AutoUpdateService.GetCurrentAppVersion(), Topology.ProcessorName);
         _hypeBoostBridge.Dispose();
     }

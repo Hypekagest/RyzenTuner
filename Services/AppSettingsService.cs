@@ -27,6 +27,7 @@ public sealed class AppSettings
     public bool DeadManSwitchEnabled { get; set; } = true;
     public bool SleepResumeGuardEnabled { get; set; } = true;
     public bool HypeBoostBridgeEnabled { get; set; } = true;
+    public bool EnableHypeBoostIpcServer { get; set; } = false;
     public bool Am5McrEnabled { get; set; } = true;
     public bool Am5PdmEnabled { get; set; } = true;
     public bool IsEasyMode { get; set; } = true;

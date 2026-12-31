@@ -2325,7 +2325,10 @@ namespace RyzenTuner.SmuHost
 
         private static readonly string[] TrustedZenStatesCoreSha256 = new string[]
         {
-            "f918def302a1375afcc47ef6a780f136ad28c96621893c60f1adb9b671668e7e"
+            // Official SignPath-signed ZenStates-Core.dll bundled with RyzenTuner
+            "f918def302a1375afcc47ef6a780f136ad28c96621893c60f1adb9b671668e7e",
+            // Official SignPath-signed ZenStates-Core.dll from irusanov/ZenTimings v144.797
+            "113dfe1d8865b97872cb1186a80cedd04251468b4d032716c562211760e6d8e7"
         };
 
         /// <summary>

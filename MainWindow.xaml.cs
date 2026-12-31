@@ -74,6 +74,7 @@ public partial class MainWindow : Window
 
         Loaded += async (_, _) =>
         {
+            _vm.IsUiDispatcherRunning = true;
             if (_vm.Loc.IsEnglish)
             {
                 _vm.Loc.ApplyToVisualTree(this);
@@ -1844,4 +1845,13 @@ public partial class MainWindow : Window
 
     private void ApplyCcd0Co_Click(object sender, RoutedEventArgs e) => _vm.ApplyCcdBulkCo(0, _vm.Ccd0BulkCoValue);
     private void ApplyCcd1Co_Click(object sender, RoutedEventArgs e) => _vm.ApplyCcdBulkCo(1, _vm.Ccd1BulkCoValue);
+
+    private void OpenHypeBoost_Click(object sender, RoutedEventArgs e)
+    {
+        string msg = _vm.LaunchHypeBoostCompanion();
+        if (!_vm.IsHypeBoostInstalled)
+        {
+            MessageBox.Show(msg, "HypeSuite — HypeBoost", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
 }

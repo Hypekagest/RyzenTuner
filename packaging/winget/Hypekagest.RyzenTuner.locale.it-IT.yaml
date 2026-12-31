@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
 
 PackageIdentifier: Hypekagest.RyzenTuner
-PackageVersion: 5.2.2.1
+PackageVersion: 5.2.3
 PackageLocale: it-IT
 Publisher: Hypekagest
 PublisherUrl: https://github.com/Hypekagest/RyzenTuner
